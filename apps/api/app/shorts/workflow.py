@@ -76,7 +76,7 @@ NODE_ORDER = (
 
 
 def _utcnow() -> datetime:
-    return datetime.now(UTC)
+    return datetime.now(UTC).replace(tzinfo=None)
 
 
 def _json(value: Any) -> Any:
