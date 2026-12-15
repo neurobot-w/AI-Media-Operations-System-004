@@ -222,7 +222,16 @@ class TrendDiscoveryAgent:
         manual_topics: list[str],
         *,
         max_queries: int,
+        hot_templates: tuple[str, ...] | None = None,
+        evergreen_templates: tuple[str, ...] | None = None,
     ) -> list[str]:
+        """Plan search queries, alternating evergreen and 'hot right now' phrasing.
+
+        Templates come from the active niche preset, so a football niche searches
+        for transfer news and a trading niche for market moves instead of history.
+        """
+        hot_templates = hot_templates or ("{x} latest developments [news:7]",)
+        evergreen_templates = evergreen_templates or ("historical context documentary {x}",)
         limit = max(1, max_queries)
         queries: list[str] = []
 
@@ -237,15 +246,21 @@ class TrendDiscoveryAgent:
             add(topic)
         evergreen: list[str] = []
         hot: list[str] = []
+        index_by_name = 0
         for category in categories:
             name = str(category.get("name", "")).strip()
             if not name:
                 continue
-            evergreen.append(f"historical context documentary {name}")
-            # The collector strips this marker and searches the provider's news
-            # topic with a 7-day recency window, so hot stories are not starved
-            # by evergreen phrasing when the query budget is small.
-            hot.append(f"{name} latest developments [news:7]")
+            # Rotate templates so repeated runs and many categories use varied
+            # phrasing (controversy, breaking, anniversary...) not one pattern.
+            evergreen.append(
+                evergreen_templates[index_by_name % len(evergreen_templates)].format(x=name)
+            )
+            # The collector strips the [news:N] marker and searches the provider's
+            # news topic with an N-day recency window, so hot stories are not
+            # starved by evergreen phrasing when the query budget is small.
+            hot.append(hot_templates[index_by_name % len(hot_templates)].format(x=name))
+            index_by_name += 1
         for index in range(max(len(evergreen), len(hot))):
             if index < len(evergreen):
                 add(evergreen[index])
@@ -564,7 +579,16 @@ class ContentStrategistAgent:
         "viewer would act on in a crowded feed, and when trend_types include "
         "trending_now or recent_context, state the reason to watch now inside "
         "the storytelling promise. Prefer one sharp, specific angle over a "
-        "generic evergreen framing whenever recent signals support it."
+        "generic evergreen framing whenever recent signals support it. "
+        "The context names the active niche, its hook style and its content "
+        "format: write every title, premise and section for THAT niche and "
+        "format (not history or documentaries unless that is the niche). "
+        "Title rules: concrete and specific, a named subject, tension or stakes, "
+        "never clickbait that the evidence cannot back; no 'Introduction to', "
+        "'Overview of' or 'The History of' unless it is a real curiosity gap. "
+        "Provide five distinct title concepts using different hook types "
+        "(question, stakes, contrarian, countdown/number, insider secret). "
+        "Open the storytelling approach with a first-ten-seconds hook."
     )
 
     def __init__(self, router: LLMRouter | None = None) -> None:
@@ -585,8 +609,14 @@ class ContentStrategistAgent:
         competitor_observations: list[str],
         content_gaps: list[str],
         sources: list[AgentEvidence],
+        niche_label: str = "History & Documentaries",
+        hook_style: str = "",
+        content_format: str = "documentary",
     ) -> tuple[DocumentaryProposalContent, str, list[str]]:
         payload = _ProposalAgentInput(
+            niche_label=niche_label,
+            hook_style=hook_style,
+            content_format=content_format,
             topic=topic,
             category=category,
             subcategory=subcategory,
@@ -648,13 +678,22 @@ class ContentStrategistAgent:
             payload.story_angle
             or f"How {topic} developed and why its context merits further research."
         )
-        title_stems = [
-            f"How {short_topic} Changed the Course of History",
-            f"The Decisions That Shaped {short_topic}",
-            f"Why {short_topic} Still Matters Today",
-            f"The Forces Behind {short_topic}",
-            f"{short_topic}: The Story Behind the Turning Point",
-        ]
+        if payload.niche_label.startswith("History"):
+            title_stems = [
+                f"How {short_topic} Changed the Course of History",
+                f"The Decisions That Shaped {short_topic}",
+                f"Why {short_topic} Still Matters Today",
+                f"The Forces Behind {short_topic}",
+                f"{short_topic}: The Story Behind the Turning Point",
+            ]
+        else:
+            title_stems = [
+                f"What Nobody Tells You About {short_topic}",
+                f"{short_topic}: The Real Story Behind the Headlines",
+                f"Why Everyone Is Suddenly Talking About {short_topic}",
+                f"The Biggest Mistake Around {short_topic}",
+                f"Inside {short_topic}: What Really Happened",
+            ]
         titles = [
             ProposalTitle(
                 title=title,
@@ -783,6 +822,9 @@ class ContentStrategistAgent:
 
 
 class _ProposalAgentInput(BaseModel):
+    niche_label: str = "History & Documentaries"
+    hook_style: str = ""
+    content_format: str = "documentary"
     topic: str
     category: str
     subcategory: str | None

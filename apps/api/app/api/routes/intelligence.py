@@ -25,6 +25,8 @@ from app.schemas.intelligence import (
     ManualLeadOut,
     NicheConfigurationOut,
     NicheConfigurationUpdate,
+    NichePresetList,
+    NicheSwitchRequest,
     OpportunityDetail,
     OpportunityList,
     ProposalGenerateRequest,
@@ -127,6 +129,17 @@ async def delete_taxonomy_category(slug: str, request: Request) -> Response:
 @router.get("/niche", response_model=NicheConfigurationOut)
 async def get_niche_configuration(request: Request) -> NicheConfigurationOut:
     return await _service(request).get_niche_configuration()
+
+
+@router.get("/niche/presets", response_model=NichePresetList)
+async def list_niche_presets(request: Request) -> NichePresetList:
+    return await _service(request).list_niche_presets()
+
+
+@router.post("/niche/switch", response_model=NicheConfigurationOut)
+async def switch_niche(payload: NicheSwitchRequest, request: Request) -> NicheConfigurationOut:
+    claim_operation(request, "intelligence_niche_switch")
+    return await _service(request).switch_niche(payload)
 
 
 @router.put("/niche", response_model=NicheConfigurationOut)

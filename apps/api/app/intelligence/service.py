@@ -14,6 +14,14 @@ from app.connectors.registry import ConnectorRegistry
 from app.core.config import Settings
 from app.database.engine import Database
 from app.intelligence.competitors import CompetitorService
+from app.intelligence.niche_presets import (
+    DEFAULT_PRESET_SLUG,
+    PRESETS,
+    NichePreset,
+    preset_for_active,
+    resolve_preset,
+    slugify,
+)
 from app.intelligence.taxonomy import DEFAULT_WEIGHTS, seed_defaults, taxonomy_payload
 from app.models import (
     ApiUsageEvent,
@@ -43,6 +51,9 @@ from app.schemas.intelligence import (
     ManualLeadOut,
     NicheConfigurationOut,
     NicheConfigurationUpdate,
+    NichePresetList,
+    NichePresetOut,
+    NicheSwitchRequest,
     OpportunityDetail,
     OpportunityList,
     OpportunityOut,
@@ -349,7 +360,11 @@ class IntelligenceService:
                 for row in rows
             ]
             assert config is not None
+            preset = preset_for_active(config.active_niche, config.niche_label)
             return NicheConfigurationOut(
+                active_niche=config.active_niche,
+                niche_label=config.niche_label,
+                editing_style=preset.editing_style,
                 target_audience=config.target_audience,
                 target_regions=list(config.target_regions or []),
                 discovery_windows_days=list(config.discovery_windows_days or [7, 14, 30, 90]),
@@ -360,6 +375,51 @@ class IntelligenceService:
                 categories=categories,
                 updated_at=_aware(config.updated_at) or datetime.now(UTC),
             )
+
+    async def list_niche_presets(self) -> NichePresetList:
+        await self.bootstrap()
+        async with self.database.session_factory() as session:
+            config = await session.get(NicheConfiguration, "default")
+            active = config.active_niche if config else DEFAULT_PRESET_SLUG
+        items = [
+            NichePresetOut(
+                slug=preset.slug,
+                name=preset.name,
+                emoji=preset.emoji,
+                tagline=preset.tagline,
+                audience=preset.audience,
+                focus_areas=[name for name, _ in preset.subcategories][:6],
+                editing_style=preset.editing_style,
+                active=preset.slug == active,
+            )
+            for preset in PRESETS
+        ]
+        return NichePresetList(items=items, active_niche=active)
+
+    async def switch_niche(self, payload: NicheSwitchRequest) -> NicheConfigurationOut:
+        """Point the whole pipeline at another niche.
+
+        Categories of other niches are disabled (not deleted), so switching back
+        restores them. The narrator voice is untouched.
+        """
+        await self.bootstrap()
+        preset = resolve_preset(payload.preset_slug, payload.custom_label)
+        if preset is None:
+            raise ValueError("Unknown niche preset.")
+        async with self.database.session_factory() as session:
+            config = await session.get(NicheConfiguration, "default")
+            assert config is not None
+            rows = list((await session.scalars(select(NicheCategory))).all())
+            by_slug = {row.slug: row for row in rows}
+            wanted = await _apply_preset_taxonomy(session, preset, by_slug)
+            for row in rows:
+                row.enabled = row.slug in wanted
+            config.active_niche = preset.slug
+            config.niche_label = preset.name
+            config.target_audience = preset.audience
+            config.updated_at = datetime.now(UTC)
+            await session.commit()
+        return await self.get_niche_configuration()
 
     async def update_niche_configuration(
         self, payload: NicheConfigurationUpdate
@@ -790,6 +850,8 @@ class IntelligenceService:
         parent_slugs = {row.id: row.slug for row in categories}
         return {
             "niche": {
+                "active_niche": niche.active_niche if niche else DEFAULT_PRESET_SLUG,
+                "niche_label": niche.niche_label if niche else "History & Documentaries",
                 "target_audience": niche.target_audience
                 if niche
                 else "Curious documentary viewers",
@@ -1541,3 +1603,49 @@ class IntelligenceService:
             if proposal_out is not None:
                 items.append(proposal_out)
         return ProposalList(items=items, count=len(items), limit=limit, offset=0)
+
+
+async def _apply_preset_taxonomy(
+    session: Any, preset: NichePreset, by_slug: dict[str, Any]
+) -> set[str]:
+    """Create (once) and return the slugs belonging to the preset."""
+    if preset.slug == DEFAULT_PRESET_SLUG:
+        from app.intelligence.taxonomy import TAXONOMY
+
+        return {item.slug for item in TAXONOMY}
+    wanted = {preset.main_slug}
+    main = by_slug.get(preset.main_slug)
+    if main is None:
+        main = NicheCategory(
+            id=uuid.uuid4(),
+            slug=preset.main_slug,
+            name=preset.name,
+            category_type="main",
+            description=preset.tagline,
+            keywords=[preset.name.casefold()],
+            evergreen_potential=70,
+            emerging=True,
+            enabled=True,
+        )
+        session.add(main)
+        await session.flush()
+    for name, keywords in preset.subcategories:
+        slug = f"{preset.slug}-{slugify(name)}"[:100]
+        wanted.add(slug)
+        if slug in by_slug:
+            continue
+        session.add(
+            NicheCategory(
+                id=uuid.uuid4(),
+                slug=slug,
+                name=name,
+                category_type="subcategory",
+                parent_id=main.id,
+                description=f"{name} within {preset.name}.",
+                keywords=list(keywords),
+                evergreen_potential=65,
+                emerging=True,
+                enabled=True,
+            )
+        )
+    return wanted

@@ -202,3 +202,45 @@ def test_split_news_marker_strips_and_clamps_recency_window() -> None:
     assert _split_news_marker("plain evergreen query") == ("plain evergreen query", None)
     assert _split_news_marker("odd window [news:99]") == ("odd window", 30)
     assert _split_news_marker("not a marker [news:x]") == ("not a marker [news:x]", None)
+
+
+def test_plan_queries_uses_niche_templates() -> None:
+    from app.intelligence.agents import TrendDiscoveryAgent
+    from app.intelligence.niche_presets import get_preset
+
+    football = get_preset("football")
+    queries = TrendDiscoveryAgent.plan_queries(
+        [{"name": "Transfer sagas"}, {"name": "Rivalries"}],
+        [],
+        max_queries=4,
+        hot_templates=football.hot_templates,
+        evergreen_templates=football.evergreen_templates,
+    )
+    assert any("latest transfer news" in q for q in queries)
+    assert not any("historical" in q.casefold() for q in queries)
+
+
+def test_watchability_prefers_specific_stakes_over_generic() -> None:
+    from app.intelligence.watchability import score_watchability
+
+    dull = score_watchability("An overview of football")
+    hot = score_watchability("Why Arsenal collapsed: the 2026 title race nobody saw coming")
+    assert hot.score > dull.score + 20
+
+
+@pytest.mark.asyncio
+async def test_switch_niche_changes_active_categories(app) -> None:
+
+    service = app.state.intelligence_service
+    presets = await service.list_niche_presets()
+    assert {"football", "cooking", "trading", "cars"} <= {p.slug for p in presets.items}
+    from app.schemas.intelligence import NicheSwitchRequest
+
+    out = await service.switch_niche(NicheSwitchRequest(preset_slug="football"))
+    assert out.active_niche == "football"
+    enabled = [c.name for c in out.categories if c.enabled]
+    assert "Football" in enabled and "History" not in enabled
+    custom = await service.switch_niche(NicheSwitchRequest(custom_label="Bonsai gardening"))
+    assert custom.niche_label == "Bonsai gardening"
+    back = await service.switch_niche(NicheSwitchRequest(preset_slug="history-documentaries"))
+    assert "History" in [c.name for c in back.categories if c.enabled]

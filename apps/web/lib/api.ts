@@ -13,6 +13,7 @@ import type {
   DiscoveryRunRequest,
   IntelligenceSource,
   NicheConfiguration,
+  NichePresetList,
   NicheConfigurationUpdate,
   OpportunityDetail,
   OpportunityList,
@@ -187,6 +188,17 @@ export function deleteTaxonomyCategory(slug: string): Promise<void> {
 
 export function getNicheConfiguration(): Promise<NicheConfiguration> {
   return request("/api/v1/intelligence/niche");
+}
+
+export function getNichePresets(): Promise<NichePresetList> {
+  return request("/api/v1/intelligence/niche/presets");
+}
+
+export function switchNiche(payload: {
+  preset_slug?: string;
+  custom_label?: string;
+}): Promise<NicheConfiguration> {
+  return mutate("/api/v1/intelligence/niche/switch", "POST", payload);
 }
 
 export function updateNicheConfiguration(

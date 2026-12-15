@@ -25,6 +25,7 @@ from app.intelligence.deduplication import (
     lexical_similarity,
     normalize_topic,
 )
+from app.intelligence.niche_presets import preset_for_active
 from app.intelligence.scoring import DimensionAssessment
 from app.intelligence.service import _aware, _aware_iso
 from app.intelligence.types import (
@@ -34,6 +35,7 @@ from app.intelligence.types import (
     NicheAnalysisInput,
     TrendAnalysisInput,
 )
+from app.intelligence.watchability import score_watchability
 from app.models import (
     CandidateSource,
     DiscoveryRun,
@@ -430,6 +432,12 @@ class DiscoveryWorkflow:
             "manual_topics": manual_topics,
             "categories": category_payload,
             "niche_config": {
+                "active_niche": niche_snapshot.get(
+                    "active_niche", niche.active_niche if niche else "history-documentaries"
+                ),
+                "niche_label": niche_snapshot.get(
+                    "niche_label", niche.niche_label if niche else "History & Documentaries"
+                ),
                 "target_audience": niche_snapshot.get(
                     "target_audience",
                     niche.target_audience
@@ -519,6 +527,8 @@ class DiscoveryWorkflow:
             if str(item.get("title", "")).strip()
         ]
         explicit = [str(item) for item in state.get("request_data", {}).get("explicit_queries", [])]
+        niche_cfg = state.get("niche_config", {})
+        preset = preset_for_active(niche_cfg.get("active_niche"), niche_cfg.get("niche_label"))
         category_queries = self.trend_agent.plan_queries(
             [
                 category
@@ -530,6 +540,8 @@ class DiscoveryWorkflow:
                 self.service.settings.discovery_max_queries,
                 int(state.get("niche_config", {}).get("discovery_batch_size", 8)),
             ),
+            hot_templates=preset.hot_templates,
+            evergreen_templates=preset.evergreen_templates,
         )
         return {"query_plan": category_queries}
 
@@ -1499,6 +1511,8 @@ class DiscoveryWorkflow:
             return {"proposal_ids": []}
         candidate_ids = [uuid.UUID(value) for value in state.get("candidate_ids", [])]
         version = str(state.get("scoring_config", {}).get("version", 1))
+        niche_cfg = state.get("niche_config", {})
+        preset = preset_for_active(niche_cfg.get("active_niche"), niche_cfg.get("niche_label"))
         async with self.database.session_factory() as session:
             pairs = []
             for candidate_id in candidate_ids:
@@ -1514,9 +1528,30 @@ class DiscoveryWorkflow:
                 )
                 if score is not None:
                     pairs.append((candidate, score))
-            pairs.sort(key=lambda item: item[1].total_score or 0, reverse=True)
+
+            # Rank by evidence score blended with "would people watch this" so
+            # strong-evidence but dull topics do not crowd out exciting ones.
+            def _rank(item: Any) -> float:
+                watch = score_watchability(
+                    item[0].working_title,
+                    trend_types=list(item[0].trend_types or []),
+                    source_count=0,
+                ).score
+                return 0.55 * (item[1].total_score or 0) + 0.45 * watch
+
+            pairs.sort(key=_rank, reverse=True)
             batch_size = int(state.get("niche_config", {}).get("discovery_batch_size", 8))
             selected = pairs[: min(batch_size, 8)]
+            if len(pairs) > len(selected):
+                exciting = [
+                    p
+                    for p in selected
+                    if score_watchability(
+                        p[0].working_title, trend_types=list(p[0].trend_types or [])
+                    ).score
+                    >= 45
+                ]
+                selected = exciting or selected
         proposal_ids: list[str] = []
         for candidate, score in selected:
             sources = await self._candidate_evidence(candidate.id)
@@ -1550,6 +1585,9 @@ class DiscoveryWorkflow:
                 and competitor_data.get("tracked_sample_size")
                 else [],
                 sources=sources,
+                niche_label=preset.name,
+                hook_style=preset.hook_style,
+                content_format=preset.content_format,
             )
             if warnings:
                 current_warnings = list(state.get("warnings", []))

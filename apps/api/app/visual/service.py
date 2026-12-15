@@ -404,7 +404,9 @@ class VisualProductionService:
             )
             preference_payload = dict(preferences or {})
             if not preference_payload.get("niche_context"):
-                context = niche_context_text(await load_niche_summary(session))
+                context = niche_context_text(
+                    await load_niche_summary(session), include_editing_style=True
+                )
                 if context:
                     preference_payload["niche_context"] = context
             style_bible = self.style_agent.generate_style_bible(

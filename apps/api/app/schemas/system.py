@@ -63,6 +63,9 @@ class PipelineStage(BaseModel):
 
 
 class NicheSummary(BaseModel):
+    active_niche: str = "history-documentaries"
+    label: str = "History & Documentaries"
+    editing_style: str = ""
     target_audience: str
     category_names: list[str]
     regions: list[str]
