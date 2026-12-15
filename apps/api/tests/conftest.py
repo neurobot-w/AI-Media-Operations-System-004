@@ -1,0 +1,72 @@
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from typing import Any
+
+import httpx
+import pytest
+import pytest_asyncio
+from app.core.config import Settings
+from app.database.engine import Database
+from app.main import create_app
+from app.models import Base
+from app.services.llm.registry import ProviderRegistry
+from apps.api.tests.fakes import FakeProvider
+from pydantic import SecretStr
+
+
+class FakeRedis:
+    async def ping(self) -> bool:
+        return True
+
+    async def aclose(self) -> None:
+        return None
+
+
+@pytest_asyncio.fixture
+async def database() -> AsyncIterator[Database]:
+    db = Database("sqlite+aiosqlite:///:memory:")
+    async with db.engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    yield db
+    await db.dispose()
+
+
+@pytest_asyncio.fixture
+async def app(database: Database) -> AsyncIterator[Any]:
+    openai_provider = FakeProvider("openai", "mock-openai-model")
+    ollama_provider = FakeProvider("ollama", "mock-ollama-model")
+    registry = ProviderRegistry(
+        providers={"openai": openai_provider, "ollama": ollama_provider},
+        primary_provider="openai",
+        fallback_provider="ollama",
+        fallback_enabled=True,
+    )
+    settings = Settings(
+        environment="test",
+        database_url="sqlite+aiosqlite:///:memory:",
+        redis_url="redis://localhost:6379/0",
+        admin_api_token=SecretStr("unit-test-admin-token-0123456789"),
+        llm_max_retries=0,
+        llm_retry_backoff_seconds=0,
+    )
+    application = create_app(
+        settings,
+        database=database,
+        redis_client=FakeRedis(),
+        provider_registry=registry,
+    )
+    application.state.test_providers = {"openai": openai_provider, "ollama": ollama_provider}
+    yield application
+
+
+@pytest_asyncio.fixture
+async def client(app: Any) -> AsyncIterator[httpx.AsyncClient]:
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as async_client:
+        yield async_client
+
+
+@pytest.fixture
+def admin_headers() -> dict[str, str]:
+    return {"X-Admin-Token": "unit-test-admin-token-0123456789"}

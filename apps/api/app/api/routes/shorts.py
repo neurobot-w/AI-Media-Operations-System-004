@@ -1,0 +1,955 @@
+"""Phase 8 API routes — `/api/v1/shorts/...`.
+
+No publishing/upload endpoints exist here by design: publishing belongs to a
+later phase. Responses use the `{"data": ...}` / `{"error": ...}` envelopes;
+storage paths and secrets are never echoed.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC
+from pathlib import Path
+from typing import Any
+from uuid import UUID, uuid4
+
+from fastapi import APIRouter, Request, Response
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import get_settings
+from app.models.shorts import (
+    ShortApproval,
+    ShortCaptionSegment,
+    ShortClip,
+    ShortClipAsset,
+    ShortClipCandidate,
+    ShortClipStory,
+    ShortDiscoveryRun,
+    ShortFormProject,
+    ShortPlatformProfile,
+    ShortPlatformVariant,
+    ShortQaReport,
+    ShortQcFinding,
+    ShortRenderJob,
+    ShortRevision,
+    ShortRightsAssessment,
+)
+from app.schemas.shorts import (
+    ApprovalRequest,
+    CandidateUpdateRequest,
+    PipelineRequest,
+    PlatformValidateRequest,
+    ProjectCreateRequest,
+    RenderRequest,
+    StoryUpdateRequest,
+)
+from app.shorts.errors import ShortsWorkflowError
+from app.shorts.platforms import validate_clip
+from app.shorts.workflow import ShortsService
+from app.video.processing import FFmpegVideoProcessor
+
+router = APIRouter(prefix="/shorts", tags=["shorts"])
+
+
+def _service(request: Request) -> ShortsService:
+    settings = get_settings()
+    processor = FFmpegVideoProcessor(settings)
+    session_factory = request.app.state.database.session_factory
+    return ShortsService(session_factory, settings, processor)
+
+
+def _json(value: Any) -> Any:
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if hasattr(value, "hex"):
+        return str(value)
+    if isinstance(value, dict):
+        return {str(k): _json(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json(v) for v in value]
+    return str(value)
+
+
+def _data(payload: Any, status_code: int = 200) -> Response:
+    return Response(
+        content=json.dumps({"data": _json(payload)}, default=str),
+        status_code=status_code,
+        media_type="application/json",
+    )
+
+
+def _err(exc: ShortsWorkflowError) -> Response:
+    return Response(
+        content=json.dumps({"error": {"code": exc.code, "message": str(exc)}}, default=str),
+        status_code=exc.status_code,
+        media_type="application/json",
+    )
+
+
+async def _project(session: AsyncSession, project_id: str) -> ShortFormProject:
+    try:
+        pid = UUID(str(project_id))
+    except ValueError as exc:
+        raise ShortsWorkflowError("Invalid project id.", status_code=404, code="not_found") from exc
+    project = await session.get(ShortFormProject, pid)
+    if project is None:
+        raise ShortsWorkflowError("Project not found.", status_code=404, code="not_found")
+    return project
+
+
+def _project_dict(project: ShortFormProject) -> dict[str, Any]:
+    cfg = project.config or {}
+    return {
+        "id": project.id,
+        "video_project_id": project.video_project_id,
+        "title": project.title,
+        "status": project.status,
+        "config": cfg,
+        "created_by": project.created_by,
+        "created_at": project.created_at,
+        "updated_at": project.updated_at,
+    }
+
+
+# --------------------------------------------------------------- projects
+
+
+@router.get("/projects")
+async def list_projects(request: Request) -> Response:
+    service = _service(request)
+    async with service.session_factory() as session:
+        rows = (
+            (
+                await session.execute(
+                    select(ShortFormProject).order_by(ShortFormProject.created_at.desc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+        return _data([_project_dict(row) for row in rows])
+
+
+@router.post("/projects", status_code=201)
+async def create_project(request: Request, body: ProjectCreateRequest) -> Response:
+    service = _service(request)
+    try:
+        async with service.session_factory() as session:
+            project = await service.create_project(
+                session,
+                video_project_id=UUID(str(body.video_project_id)),
+                title=body.title,
+                target_platforms=body.target_platforms,
+                actor="api",
+                duration_band=tuple(body.duration_band_seconds),  # type: ignore[arg-type]
+                scoring_weights=body.scoring_weights,
+                candidate_count=body.candidate_count,
+            )
+            await session.commit()
+            return _data(_project_dict(project), 201)
+    except ShortsWorkflowError as exc:
+        return _err(exc)
+
+
+@router.get("/projects/{project_id}")
+async def get_project(request: Request, project_id: str) -> Response:
+    service = _service(request)
+    async with service.session_factory() as session:
+        try:
+            project = await _project(session, project_id)
+        except ShortsWorkflowError as exc:
+            return _err(exc)
+        readiness = await service.readiness(session, project)
+        return _data({**_project_dict(project), "readiness": readiness})
+
+
+@router.get("/projects/{project_id}/readiness")
+async def project_readiness(request: Request, project_id: str) -> Response:
+    service = _service(request)
+    async with service.session_factory() as session:
+        try:
+            project = await _project(session, project_id)
+        except ShortsWorkflowError as exc:
+            return _err(exc)
+        return _data(await service.readiness(session, project))
+
+
+@router.post("/projects/{project_id}/discovery", status_code=202)
+async def run_discovery(request: Request, project_id: str) -> Response:
+    service = _service(request)
+    async with service.session_factory() as session:
+        try:
+            project = await _project(session, project_id)
+            run, rows = await service.run_discovery(session, project, actor="api")
+            await session.commit()
+            return _data(
+                {
+                    "run_id": run.id,
+                    "candidates": [
+                        {
+                            "id": row.id,
+                            "title": row.title,
+                            "score": row.opportunity_score,
+                            "start_frame": row.start_frame,
+                            "end_frame": row.end_frame,
+                        }
+                        for row in rows
+                    ],
+                }
+            )
+        except ShortsWorkflowError as exc:
+            return _err(exc)
+
+
+@router.get("/projects/{project_id}/candidates")
+async def list_candidates(request: Request, project_id: str) -> Response:
+    service = _service(request)
+    async with service.session_factory() as session:
+        try:
+            project = await _project(session, project_id)
+        except ShortsWorkflowError as exc:
+            return _err(exc)
+        rows = (
+            (
+                await session.execute(
+                    select(ShortClipCandidate)
+                    .where(ShortClipCandidate.short_project_id == project.id)
+                    .order_by(ShortClipCandidate.opportunity_score.desc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+        return _data(
+            [
+                {
+                    "id": row.id,
+                    "title": row.title,
+                    "status": row.status,
+                    "score": row.opportunity_score,
+                    "scores": row.score_breakdown,
+                    "rationale": row.context_issues,
+                    "claim_ids": row.claim_ids,
+                    "hook_concept": row.hook_concept,
+                    "start_frame": row.start_frame,
+                    "end_frame": row.end_frame,
+                    "duration_seconds": row.duration_seconds,
+                    "chapter": row.description,
+                    "boundary": row.clip_type,
+                }
+                for row in rows
+            ]
+        )
+
+
+@router.get("/projects/{project_id}/clips")
+async def list_clips(request: Request, project_id: str) -> Response:
+    service = _service(request)
+    async with service.session_factory() as session:
+        try:
+            project = await _project(session, project_id)
+        except ShortsWorkflowError as exc:
+            return _err(exc)
+        rows = (
+            (
+                await session.execute(
+                    select(ShortClip)
+                    .where(ShortClip.short_project_id == project.id)
+                    .order_by(ShortClip.created_at)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        return _data(
+            [
+                {
+                    "id": row.id,
+                    "candidate_id": row.candidate_id,
+                    "title": row.title,
+                    "status": row.status,
+                    "duration_seconds": row.duration_seconds,
+                    "integrity_status": row.integrity_status,
+                    "created_at": row.created_at,
+                }
+                for row in rows
+            ]
+        )
+
+
+@router.get("/candidates/{candidate_id}")
+async def get_candidate(request: Request, candidate_id: str) -> Response:
+    service = _service(request)
+    async with service.session_factory() as session:
+        row = await session.get(ShortClipCandidate, UUID(str(candidate_id)))
+        if row is None:
+            return _err(
+                ShortsWorkflowError("Candidate not found.", status_code=404, code="not_found")
+            )
+        return _data(
+            {
+                "id": row.id,
+                "title": row.title,
+                "status": row.status,
+                "score": row.opportunity_score,
+                "scores": row.score_breakdown,
+                "rationale": row.context_issues,
+                "claim_ids": row.claim_ids,
+                "hook_concept": row.hook_concept,
+                "transcript_excerpt": row.transcript_excerpt,
+                "start_frame": row.start_frame,
+                "end_frame": row.end_frame,
+            }
+        )
+
+
+@router.patch("/candidates/{candidate_id}")
+async def update_candidate(
+    request: Request, candidate_id: str, body: CandidateUpdateRequest
+) -> Response:
+    service = _service(request)
+    async with service.session_factory() as session:
+        row = await session.get(ShortClipCandidate, UUID(str(candidate_id)))
+        if row is None:
+            return _err(
+                ShortsWorkflowError("Candidate not found.", status_code=404, code="not_found")
+            )
+        if body.status is not None:
+            row.status = body.status
+        if body.title is not None:
+            row.title = body.title
+        if body.hook_concept is not None:
+            row.hook_concept = body.hook_concept
+        await session.commit()
+        return _data({"id": row.id, "status": row.status, "title": row.title})
+
+
+# ---------------------------------------------------------------- stories
+
+
+@router.post("/projects/{project_id}/stories")
+async def build_stories(request: Request, project_id: str) -> Response:
+    service = _service(request)
+    async with service.session_factory() as session:
+        try:
+            project = await _project(session, project_id)
+            rows = (
+                (
+                    await session.execute(
+                        select(ShortClipCandidate).where(
+                            ShortClipCandidate.short_project_id == project.id
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            stories = await service.run_storytelling(session, project, rows)
+            await session.commit()
+            return _data(stories)
+        except ShortsWorkflowError as exc:
+            return _err(exc)
+
+
+@router.get("/clips/{clip_id}/story")
+async def get_story(request: Request, clip_id: str) -> Response:
+    service = _service(request)
+    async with service.session_factory() as session:
+        clip = await session.get(ShortClip, UUID(str(clip_id)))
+        if clip is None:
+            return _err(ShortsWorkflowError("Clip not found.", status_code=404, code="not_found"))
+        story = await session.scalar(
+            select(ShortClipStory)
+            .where(ShortClipStory.candidate_id == clip.candidate_id)
+            .order_by(ShortClipStory.version.desc())
+            .limit(1)
+        )
+        return _data(
+            {
+                "clip_id": clip.id,
+                "story": None
+                if story is None
+                else {
+                    "version": story.version,
+                    "structure": story.structure,
+                    "hooks": story.hooks,
+                    "selected_hook_id": story.selected_hook_id,
+                    "narration_text": story.narration_text,
+                    "narration_sentences": story.narration_sentences,
+                    "traceability": story.traceability,
+                    "runtime_target_band": story.runtime_target_band,
+                    "status": story.status,
+                },
+            }
+        )
+
+
+@router.put("/clips/{clip_id}/story")
+async def update_story(request: Request, clip_id: str, body: StoryUpdateRequest) -> Response:
+    service = _service(request)
+    async with service.session_factory() as session:
+        clip = await session.get(ShortClip, UUID(str(clip_id)))
+        if clip is None:
+            return _err(ShortsWorkflowError("Clip not found.", status_code=404, code="not_found"))
+        previous = await session.scalar(
+            select(ShortClipStory)
+            .where(ShortClipStory.candidate_id == clip.candidate_id)
+            .order_by(ShortClipStory.version.desc())
+            .limit(1)
+        )
+        version = (previous.version if previous else 0) + 1
+        content = body.content
+        story = ShortClipStory(
+            id=uuid4(),
+            candidate_id=clip.candidate_id,
+            version=version,
+            narrative_approach=str(content.get("narrative_approach") or "mini_documentary"),
+            structure=content.get("structure") or {},
+            hooks=content.get("hooks") or [],
+            selected_hook_id=str(content.get("selected_hook_id") or ""),
+            narration_text=str(content.get("narration_text") or ""),
+            narration_sentences=content.get("narration_sentences") or [],
+            traceability=content.get("traceability") or {},
+            runtime_target_band=content.get("runtime_target_band") or [],
+            status="draft",
+        )
+        session.add(story)
+        session.add(
+            ShortRevision(
+                id=uuid4(),
+                short_project_id=clip.short_project_id,
+                clip_id=clip.id,
+                candidate_id=clip.candidate_id,
+                kind="story",
+                summary=body.change_summary,
+                author="api",
+                details=content,
+            )
+        )
+        await session.commit()
+        return _data({"clip_id": clip.id, "version": version})
+
+
+# -------------------------------------------------------------- platforms
+
+
+@router.get("/platforms/profiles")
+async def list_profiles(request: Request) -> Response:
+    service = _service(request)
+    async with service.session_factory() as session:
+        rows = (
+            (
+                await session.execute(
+                    select(ShortPlatformProfile).order_by(ShortPlatformProfile.platform_key)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        return _data(
+            [
+                {
+                    "platform_key": row.platform_key,
+                    "name": row.name,
+                    "spec": row.spec,
+                    "documentation_url": row.documentation_url,
+                    "last_verified": row.last_verified,
+                    "spec_version": row.spec_version,
+                    "is_builtin": row.is_builtin,
+                    "warnings": row.warnings,
+                }
+                for row in rows
+            ]
+        )
+
+
+@router.post("/platforms/validate")
+async def validate_platform(request: Request, body: PlatformValidateRequest) -> Response:
+    issues = validate_clip(
+        body.platform_key,
+        body.spec,
+        duration_seconds=body.duration_seconds,
+        width=body.width,
+        height=body.height,
+        fps=body.fps,
+        container=body.container,
+        file_bytes=None,
+        title=body.title,
+        caption=body.caption,
+        hashtag_count=body.hashtag_count,
+        active_rights_claim=body.active_rights_claim,
+    )
+    return _data({"issues": [issue.as_dict() for issue in issues]})
+
+
+@router.post("/projects/{project_id}/platforms")
+async def run_platforms(request: Request, project_id: str) -> Response:
+    service = _service(request)
+    async with service.session_factory() as session:
+        try:
+            project = await _project(session, project_id)
+            stories = await _load_stories(session, project)
+            strategies = await service.run_platforms(session, project, stories)
+            await session.commit()
+            return _data(strategies)
+        except ShortsWorkflowError as exc:
+            return _err(exc)
+
+
+async def _load_stories(
+    session: AsyncSession, project: ShortFormProject
+) -> dict[str, dict[str, Any]]:
+    rows = (
+        (
+            await session.execute(
+                select(ShortClipStory)
+                .join(ShortClipCandidate, ShortClipStory.candidate_id == ShortClipCandidate.id)
+                .where(ShortClipCandidate.short_project_id == project.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    stories: dict[str, dict[str, Any]] = {}
+    for story in rows:
+        candidate = await session.get(ShortClipCandidate, story.candidate_id)
+        if candidate is None:
+            continue
+        stories[candidate.title] = {
+            "candidate_label": candidate.title,
+            "duration_seconds": candidate.duration_seconds or 0.0,
+            "duration_band": (project.config or {}).get("duration_band_seconds") or [15.0, 60.0],
+            "beats": (story.structure or {}).get("beats") or [],
+            "hook_alternatives": story.hooks or [],
+            "chosen_hook_index": 0,
+            "narration_units": story.narration_sentences or [],
+            "integrity_notes": [],
+            "claim_ids": (story.traceability or {}).get("claim_ids") or [],
+            "word_count": len((story.narration_text or "").split()),
+        }
+    return stories
+
+
+# --------------------------------------------------------------- vertical
+
+
+@router.post("/projects/{project_id}/vertical")
+async def run_vertical(request: Request, project_id: str) -> Response:
+    service = _service(request)
+    async with service.session_factory() as session:
+        try:
+            project = await _project(session, project_id)
+            rows = (
+                (
+                    await session.execute(
+                        select(ShortClipCandidate).where(
+                            ShortClipCandidate.short_project_id == project.id
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            adaptations = await service.run_vertical(session, project, rows)
+            return _data(adaptations)
+        except ShortsWorkflowError as exc:
+            return _err(exc)
+
+
+@router.get("/variants/{variant_id}")
+async def get_variant(request: Request, variant_id: str) -> Response:
+    service = _service(request)
+    async with service.session_factory() as session:
+        row = await session.get(ShortPlatformVariant, UUID(str(variant_id)))
+        if row is None:
+            return _err(
+                ShortsWorkflowError("Variant not found.", status_code=404, code="not_found")
+            )
+        return _data(
+            {
+                "id": row.id,
+                "clip_id": row.clip_id,
+                "platform_key": row.platform_key,
+                "composition": row.composition,
+                "caption_style": row.caption_style,
+                "shared_master_group": row.shared_master_group,
+                "reason": row.reason,
+                "status": row.status,
+            }
+        )
+
+
+# -------------------------------------------------------------- captions
+
+
+@router.post("/projects/{project_id}/captions")
+async def run_captions(request: Request, project_id: str) -> Response:
+    service = _service(request)
+    async with service.session_factory() as session:
+        try:
+            project = await _project(session, project_id)
+            stories = await _load_stories(session, project)
+            captions = await service.run_captions(session, project, stories, {})
+            return _data(captions)
+        except ShortsWorkflowError as exc:
+            return _err(exc)
+
+
+@router.get("/clips/{clip_id}/captions")
+async def get_captions(request: Request, clip_id: str) -> Response:
+    service = _service(request)
+    async with service.session_factory() as session:
+        rows = (
+            (
+                await session.execute(
+                    select(ShortCaptionSegment)
+                    .where(ShortCaptionSegment.clip_id == UUID(str(clip_id)))
+                    .order_by(ShortCaptionSegment.order_index)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        return _data(
+            [
+                {
+                    "id": row.id,
+                    "start_frame": row.start_frame,
+                    "end_frame": row.end_frame,
+                    "text": row.text,
+                    "source": row.source,
+                    "order_index": row.order_index,
+                }
+                for row in rows
+            ]
+        )
+
+
+# --------------------------------------------------------------- renders
+
+
+@router.post("/projects/{project_id}/renders", status_code=202)
+async def enqueue_render(request: Request, project_id: str, body: RenderRequest) -> Response:
+    service = _service(request)
+    async with service.session_factory() as session:
+        try:
+            project = await _project(session, project_id)
+            label = body.label
+            if not label:
+                first = await session.scalar(
+                    select(ShortClipCandidate)
+                    .where(ShortClipCandidate.short_project_id == project.id)
+                    .limit(1)
+                )
+                label = first.title if first else ""
+            if not label:
+                raise ShortsWorkflowError(
+                    "No candidate to render.", status_code=409, code="nothing_to_render"
+                )
+            job = await service.enqueue_render(
+                session, project, label=label, mode=body.mode, actor="api"
+            )
+            await session.commit()
+            return _data({"job_id": job.id, "status": job.status, "label": label})
+        except ShortsWorkflowError as exc:
+            return _err(exc)
+
+
+@router.get("/renders/{job_id}")
+async def get_render(request: Request, job_id: str) -> Response:
+    service = _service(request)
+    async with service.session_factory() as session:
+        job = await session.get(ShortRenderJob, UUID(str(job_id)))
+        if job is None:
+            return _err(
+                ShortsWorkflowError("Render job not found.", status_code=404, code="not_found")
+            )
+        return _data(
+            {
+                "id": job.id,
+                "status": job.status,
+                "progress": job.progress,
+                "attempts": job.attempts,
+                "max_attempts": job.max_attempts,
+                "cancel_requested": job.cancel_requested,
+                "error_code": job.error_code,
+                "error_message": job.error_message,
+                "config": job.config,
+                "requested_by": job.requested_by,
+                "created_at": job.created_at,
+                "started_at": job.started_at,
+                "completed_at": job.completed_at,
+            }
+        )
+
+
+@router.post("/renders/{job_id}/retry", status_code=202)
+async def retry_render(request: Request, job_id: str) -> Response:
+    service = _service(request)
+    async with service.session_factory() as session:
+        job = await session.get(ShortRenderJob, UUID(str(job_id)))
+        if job is None:
+            return _err(
+                ShortsWorkflowError("Render job not found.", status_code=404, code="not_found")
+            )
+        job.status = "queued"
+        job.cancel_requested = False
+        job.error_code = None
+        job.error_message = None
+        from datetime import datetime
+
+        job.available_at = datetime.now(UTC)
+        await session.commit()
+        return _data({"id": job.id, "status": job.status})
+
+
+@router.post("/renders/{job_id}/cancel")
+async def cancel_render(request: Request, job_id: str) -> Response:
+    service = _service(request)
+    async with service.session_factory() as session:
+        job = await session.get(ShortRenderJob, UUID(str(job_id)))
+        if job is None:
+            return _err(
+                ShortsWorkflowError("Render job not found.", status_code=404, code="not_found")
+            )
+        job.cancel_requested = True
+        if job.status == "queued":
+            job.status = "cancelled"
+        await session.commit()
+        return _data({"id": job.id, "cancel_requested": True, "status": job.status})
+
+
+@router.get("/renders/{job_id}/output")
+async def render_output(request: Request, job_id: str) -> Response:
+    service = _service(request)
+    async with service.session_factory() as session:
+        job = await session.get(ShortRenderJob, UUID(str(job_id)))
+        if job is None:
+            return _err(
+                ShortsWorkflowError("Render job not found.", status_code=404, code="not_found")
+            )
+        if job.status != "completed":
+            return _err(
+                ShortsWorkflowError(
+                    "Render not completed.",
+                    status_code=409,
+                    code="render_not_completed",
+                )
+            )
+        asset = await session.scalar(
+            select(ShortClipAsset)
+            .where(ShortClipAsset.clip_id == job.clip_id, ShortClipAsset.kind == "video")
+            .limit(1)
+        )
+        if asset is None:
+            return _err(
+                ShortsWorkflowError("Render output missing.", status_code=404, code="not_found")
+            )
+        path = Path(asset.storage_key)
+        if not path.is_file():  # noqa: ASYNC240 - local file check
+            return _err(
+                ShortsWorkflowError(
+                    "Render output missing on disk.",
+                    status_code=404,
+                    code="not_found",
+                )
+            )
+        return Response(
+            content=path.read_bytes(),  # noqa: ASYNC240
+            media_type=asset.content_type or "video/mp4",
+            headers={"Content-Disposition": f'attachment; filename="short-{job_id}.mp4"'},
+        )
+
+
+# ------------------------------------------------------------------- qa
+
+
+@router.get("/clips/{clip_id}/qa")
+async def get_qa(request: Request, clip_id: str) -> Response:
+    service = _service(request)
+    async with service.session_factory() as session:
+        report = await session.scalar(
+            select(ShortQaReport)
+            .where(ShortQaReport.clip_id == UUID(str(clip_id)))
+            .order_by(ShortQaReport.created_at.desc())
+            .limit(1)
+        )
+        if report is None:
+            return _data({"report": None, "findings": []})
+        findings = (
+            (
+                await session.execute(
+                    select(ShortQcFinding).where(ShortQcFinding.qa_report_id == report.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        return _data(
+            {
+                "report": {
+                    "id": report.id,
+                    "status": report.status,
+                    "score": report.score,
+                    "summary": report.summary,
+                    "checks": report.checks,
+                    "reviewer_type": report.reviewer_type,
+                    "created_at": report.created_at,
+                },
+                "findings": [
+                    {
+                        "code": f.code,
+                        "severity": f.severity,
+                        "category": f.category,
+                        "message": f.message,
+                        "status": f.status,
+                    }
+                    for f in findings
+                ],
+            }
+        )
+
+
+@router.post("/clips/{clip_id}/approval")
+async def approve_clip(request: Request, clip_id: str, body: ApprovalRequest) -> Response:
+    """Explicit human approval — automated checks never approve on their own."""
+    service = _service(request)
+    async with service.session_factory() as session:
+        clip = await session.get(ShortClip, UUID(str(clip_id)))
+        if clip is None:
+            return _err(ShortsWorkflowError("Clip not found.", status_code=404, code="not_found"))
+        if body.action not in {"approve", "reject", "request_changes"}:
+            return _err(ShortsWorkflowError("Invalid approval action.", code="invalid_action"))
+        report = await session.scalar(
+            select(ShortQaReport)
+            .where(ShortQaReport.clip_id == clip.id)
+            .order_by(ShortQaReport.created_at.desc())
+            .limit(1)
+        )
+        if body.action == "approve" and (report is None or report.status == "rejected"):
+            return _err(
+                ShortsWorkflowError(
+                    "QA must pass before approval.",
+                    status_code=409,
+                    code="qa_required",
+                )
+            )
+        session.add(
+            ShortApproval(
+                id=uuid4(),
+                clip_id=clip.id,
+                action=body.action,
+                reviewer_id="human",
+                note=body.note,
+                checks=body.checks,
+            )
+        )
+        clip.status = {
+            "approve": "approved",
+            "reject": "rejected",
+            "request_changes": "needs_correction",
+        }[body.action]
+        await session.commit()
+        return _data({"clip_id": clip.id, "status": clip.status, "action": body.action})
+
+
+# --------------------------------------------------------------- pipeline
+
+
+@router.post("/projects/{project_id}/run", status_code=202)
+async def run_pipeline(request: Request, project_id: str, body: PipelineRequest) -> Response:
+    service = _service(request)
+    try:
+        async with service.session_factory() as session:
+            project = await _project(session, project_id)
+        final = await service.run_pipeline(project.id, actor=body.actor, mode=body.mode)
+        return _data(
+            {
+                "project_id": project.id,
+                "chosen_label": final.get("chosen_label"),
+                "candidates": final.get("candidates"),
+                "qa": final.get("qa"),
+                "renders": {
+                    label: {
+                        "video_path": render.get("video_path"),
+                        "probe": render.get("probe"),
+                        "warnings": render.get("warnings"),
+                    }
+                    for label, render in (final.get("renders") or {}).items()
+                },
+            }
+        )
+    except ShortsWorkflowError as exc:
+        return _err(exc)
+
+
+@router.get("/runs/{run_id}")
+async def get_run(request: Request, run_id: str) -> Response:
+    service = _service(request)
+    async with service.session_factory() as session:
+        run = await session.get(ShortDiscoveryRun, UUID(str(run_id)))
+        if run is None:
+            return _err(ShortsWorkflowError("Run not found.", status_code=404, code="not_found"))
+        report = run.report or {}
+        return _data(
+            {
+                "id": run.id,
+                "status": run.status,
+                "config": run.config,
+                "weights": run.weights,
+                "candidate_count": run.candidate_count,
+                "error": report.get("error"),
+                "created_at": run.created_at,
+                "completed_at": run.completed_at,
+                "nodes": sorted((report.get("node_states") or {}).keys()),
+            }
+        )
+
+
+@router.get("/clips/{clip_id}/assets")
+async def clip_assets(request: Request, clip_id: str) -> Response:
+    service = _service(request)
+    async with service.session_factory() as session:
+        rows = (
+            (
+                await session.execute(
+                    select(ShortClipAsset).where(ShortClipAsset.clip_id == UUID(str(clip_id)))
+                )
+            )
+            .scalars()
+            .all()
+        )
+        return _data(
+            [
+                {
+                    "id": row.id,
+                    "kind": row.kind,
+                    "content_type": row.content_type,
+                    "validated": row.validated,
+                    "size_bytes": row.size_bytes,
+                    "sha256": row.sha256,
+                }
+                for row in rows
+            ]
+        )
+
+
+@router.post("/clips/{clip_id}/rights")
+async def set_rights(request: Request, clip_id: str, body: ApprovalRequest) -> Response:
+    service = _service(request)
+    async with service.session_factory() as session:
+        clip = await session.get(ShortClip, UUID(str(clip_id)))
+        if clip is None:
+            return _err(ShortsWorkflowError("Clip not found.", status_code=404, code="not_found"))
+        row = ShortRightsAssessment(
+            id=uuid4(),
+            clip_id=clip.id,
+            status=body.action,
+            sources=[],
+            platform_flags={},
+            notes=body.note,
+        )
+        session.add(row)
+        await session.commit()
+        return _data({"clip_id": clip.id, "rights_status": row.status})

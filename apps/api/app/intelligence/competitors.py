@@ -1,0 +1,483 @@
+from __future__ import annotations
+
+import builtins
+import logging
+import uuid
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+
+from app.connectors.base import ConnectorError
+from app.connectors.youtube.data_api import YouTubeDataAPI
+from app.database.engine import Database
+from app.intelligence.agents import CompetitorAnalysisAgent
+from app.intelligence.types import (
+    CompetitorAnalysisInput,
+    CompetitorChannelObservation,
+    CompetitorVideoObservation,
+)
+from app.models import CompetitorChannel, CompetitorVideo, NicheConfiguration
+from app.schemas.intelligence import (
+    CompetitorAnalysisOut,
+    CompetitorCreate,
+    CompetitorList,
+    CompetitorOut,
+    CompetitorUpdate,
+    CompetitorVideoOut,
+    CompetitorVideosPage,
+)
+
+logger = logging.getLogger(__name__)
+
+
+def _aware(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+def _age_days(published_at: datetime | None, now: datetime) -> float | None:
+    published = _aware(published_at)
+    if published is None:
+        return None
+    return max(0.0, (now - published).total_seconds() / 86400)
+
+
+def _aware_iso(value: datetime | None) -> str | None:
+    aware = _aware(value)
+    return aware.isoformat() if aware is not None else None
+
+
+class CompetitorService:
+    def __init__(self, database: Database, youtube: YouTubeDataAPI, *, retention_days: int) -> None:
+        self.database = database
+        self.youtube = youtube
+        self.retention_days = retention_days
+        self.agent = CompetitorAnalysisAgent()
+
+    async def create(self, payload: CompetitorCreate) -> CompetitorOut:
+        channel_url = str(payload.channel_url).rstrip("/")
+        mode, identifier = self.youtube._channel_identifier(channel_url)
+        external_id = identifier if mode == "id" else None
+        async with self.database.session_factory() as session:
+            existing = await session.scalar(
+                select(CompetitorChannel).where(
+                    CompetitorChannel.platform == "youtube",
+                    CompetitorChannel.channel_url == channel_url,
+                )
+            )
+            if existing is not None:
+                raise ValueError("This channel is already on the competitor watchlist.")
+            row = CompetitorChannel(
+                platform="youtube",
+                external_id=external_id,
+                channel_url=channel_url,
+                handle=identifier if mode == "forHandle" else None,
+                name=payload.name or f"Pending channel {identifier[:50]}",
+                category=payload.category,
+                category_slugs=payload.category_slugs,
+                priority=payload.priority,
+                connector_status="not_tested" if self.youtube.configured else "not_configured",
+            )
+            session.add(row)
+            try:
+                await session.commit()
+            except IntegrityError:
+                await session.rollback()
+                raise ValueError("This channel is already on the competitor watchlist.") from None
+            await session.refresh(row)
+            return self._channel_out(row, 0)
+
+    async def list(self, *, limit: int = 50, offset: int = 0) -> CompetitorList:
+        async with self.database.session_factory() as session:
+            total = int(
+                await session.scalar(select(func.count()).select_from(CompetitorChannel)) or 0
+            )
+            rows = list(
+                (
+                    await session.execute(
+                        select(CompetitorChannel, func.count(CompetitorVideo.id))
+                        .outerjoin(
+                            CompetitorVideo, CompetitorVideo.competitor_id == CompetitorChannel.id
+                        )
+                        .group_by(CompetitorChannel.id)
+                        .order_by(CompetitorChannel.priority.desc(), CompetitorChannel.name.asc())
+                        .limit(limit)
+                        .offset(offset)
+                    )
+                ).all()
+            )
+        return CompetitorList(
+            items=[
+                self._channel_out(channel, int(video_count or 0)) for channel, video_count in rows
+            ],
+            count=total,
+            limit=limit,
+            offset=offset,
+        )
+
+    async def get(self, competitor_id: uuid.UUID) -> CompetitorOut | None:
+        async with self.database.session_factory() as session:
+            row = await session.get(CompetitorChannel, competitor_id)
+            if row is None:
+                return None
+            count = int(
+                await session.scalar(
+                    select(func.count())
+                    .select_from(CompetitorVideo)
+                    .where(CompetitorVideo.competitor_id == competitor_id)
+                )
+                or 0
+            )
+            return self._channel_out(row, count)
+
+    async def update(
+        self, competitor_id: uuid.UUID, payload: CompetitorUpdate
+    ) -> CompetitorOut | None:
+        async with self.database.session_factory() as session:
+            row = await session.get(CompetitorChannel, competitor_id)
+            if row is None:
+                return None
+            for name in ("name", "category", "category_slugs", "priority", "enabled"):
+                if name in payload.model_fields_set:
+                    setattr(row, name, getattr(payload, name))
+            row.updated_at = datetime.now(UTC)
+            await session.commit()
+            await session.refresh(row)
+            count = int(
+                await session.scalar(
+                    select(func.count())
+                    .select_from(CompetitorVideo)
+                    .where(CompetitorVideo.competitor_id == competitor_id)
+                )
+                or 0
+            )
+            return self._channel_out(row, count)
+
+    async def delete(self, competitor_id: uuid.UUID) -> bool:
+        async with self.database.session_factory() as session:
+            row = await session.get(CompetitorChannel, competitor_id)
+            if row is None:
+                return False
+            await session.delete(row)
+            await session.commit()
+            return True
+
+    async def refresh(self, competitor_id: uuid.UUID) -> CompetitorOut | None:
+        async with self.database.session_factory() as session:
+            channel = await session.get(CompetitorChannel, competitor_id)
+            if channel is None:
+                return None
+            channel_url = channel.channel_url
+            retention = await session.get(NicheConfiguration, "default")
+            retention_days = retention.youtube_retention_days if retention else self.retention_days
+        try:
+            metadata = await self.youtube.resolve_channel(channel_url)
+            page = (
+                await self.youtube.list_upload_videos(
+                    metadata.uploads_playlist_id or "", max_pages=self.youtube.max_pages_per_refresh
+                )
+                if metadata.uploads_playlist_id
+                else None
+            )
+            videos = page.items if page else []
+        except ConnectorError as error:
+            async with self.database.session_factory() as session:
+                row = await session.get(CompetitorChannel, competitor_id)
+                if row:
+                    row.connector_status = (
+                        "unavailable"
+                        if error.category not in {"not_configured", "authentication"}
+                        else error.category
+                    )
+                    row.last_refresh_error = error.category[:120]
+                    row.updated_at = datetime.now(UTC)
+                    await session.commit()
+            raise
+
+        now = datetime.now(UTC)
+        expires_at = now + timedelta(days=min(max(retention_days, 1), 30))
+        async with self.database.session_factory() as session:
+            channel = await session.get(CompetitorChannel, competitor_id)
+            if channel is None:
+                return None
+            channel.external_id = metadata.channel_id
+            channel.channel_url = metadata.channel_url
+            channel.handle = metadata.handle or channel.handle
+            channel.name = metadata.title
+            channel.description = metadata.description[:2000] if metadata.description else None
+            channel.thumbnail_url = str(metadata.thumbnail_url) if metadata.thumbnail_url else None
+            channel.connector_status = "available"
+            channel.public_subscriber_count = (
+                None if metadata.hidden_subscriber_count else metadata.subscriber_count
+            )
+            channel.public_view_count = metadata.view_count
+            channel.public_video_count = metadata.video_count
+            channel.last_refreshed_at = now
+            channel.last_refresh_error = None
+            channel.api_metadata = {"subscriber_count_hidden": metadata.hidden_subscriber_count}
+            published_dates = [video.published_at for video in videos if video.published_at]
+            channel.last_published_at = max(published_dates) if published_dates else None
+            channel.updated_at = now
+            for video in videos:
+                current = await session.scalar(
+                    select(CompetitorVideo).where(
+                        CompetitorVideo.platform == "youtube",
+                        CompetitorVideo.external_video_id == video.video_id,
+                    )
+                )
+                values = {
+                    "competitor_id": competitor_id,
+                    "title": video.title[:1000],
+                    "description_excerpt": video.description[:2000] if video.description else None,
+                    "published_at": _aware(video.published_at),
+                    "duration_seconds": video.duration_seconds,
+                    "view_count": video.view_count,
+                    "like_count": video.like_count,
+                    "comment_count": video.comment_count,
+                    "thumbnail_url": str(video.thumbnail_url) if video.thumbnail_url else None,
+                    "category_id": video.category_id,
+                    "video_url": str(video.video_url),
+                    "public_metrics_available": list(video.metrics_available),
+                    "retrieved_at": now,
+                    "expires_at": expires_at,
+                    "external_metadata": {"provider": "youtube_data_api_v3"},
+                }
+                if current is None:
+                    session.add(
+                        CompetitorVideo(
+                            platform="youtube",
+                            external_video_id=video.video_id,
+                            **values,
+                        )
+                    )
+                else:
+                    for key, value in values.items():
+                        setattr(current, key, value)
+            await session.commit()
+            await session.refresh(channel)
+            count = int(
+                await session.scalar(
+                    select(func.count())
+                    .select_from(CompetitorVideo)
+                    .where(CompetitorVideo.competitor_id == competitor_id)
+                )
+                or 0
+            )
+            return self._channel_out(channel, count)
+
+    async def videos(
+        self,
+        competitor_id: uuid.UUID,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> CompetitorVideosPage | None:
+        now = datetime.now(UTC)
+        async with self.database.session_factory() as session:
+            channel = await session.get(CompetitorChannel, competitor_id)
+            if channel is None:
+                return None
+            base = select(CompetitorVideo).where(CompetitorVideo.competitor_id == competitor_id)
+            rows = list(
+                (
+                    await session.scalars(
+                        base.order_by(CompetitorVideo.published_at.desc().nullslast())
+                        .limit(limit)
+                        .offset(offset)
+                    )
+                ).all()
+            )
+            total = int(
+                await session.scalar(
+                    select(func.count())
+                    .select_from(CompetitorVideo)
+                    .where(CompetitorVideo.competitor_id == competitor_id)
+                )
+                or 0
+            )
+        items: list[CompetitorVideoOut] = []
+        for row in rows:
+            age = _age_days(row.published_at, now)
+            views_per_day = (
+                round(row.view_count / max(age, 1.0), 2)
+                if row.view_count is not None and age is not None
+                else None
+            )
+            items.append(
+                CompetitorVideoOut(
+                    id=row.id,
+                    platform=row.platform,
+                    external_video_id=row.external_video_id,
+                    title=row.title,
+                    description_excerpt=row.description_excerpt,
+                    published_at=_aware(row.published_at),
+                    duration_seconds=row.duration_seconds,
+                    view_count=row.view_count,
+                    like_count=row.like_count,
+                    comment_count=row.comment_count,
+                    thumbnail_url=row.thumbnail_url,
+                    category_id=row.category_id,
+                    video_url=row.video_url,
+                    public_metrics_available=list(row.public_metrics_available or []),
+                    retrieved_at=_aware(row.retrieved_at) or now,
+                    expires_at=_aware(row.expires_at) or now,
+                    age_days=round(age, 2) if age is not None else None,
+                    views_per_day_estimate=views_per_day,
+                )
+            )
+        return CompetitorVideosPage(
+            items=items, count=len(items), limit=limit, offset=offset, tracked_total=total
+        )
+
+    async def analysis(
+        self, competitor_id: uuid.UUID, *, discovered_topics: Sequence[str] | None = None
+    ) -> CompetitorAnalysisOut | None:
+        async with self.database.session_factory() as session:
+            channel = await session.get(CompetitorChannel, competitor_id)
+            if channel is None:
+                return None
+            videos = list(
+                (
+                    await session.scalars(
+                        select(CompetitorVideo)
+                        .where(CompetitorVideo.competitor_id == competitor_id)
+                        .order_by(CompetitorVideo.published_at.desc().nullslast())
+                        .limit(500)
+                    )
+                ).all()
+            )
+        observation = CompetitorChannelObservation(
+            channel_id=str(channel.id),
+            channel_name=channel.name,
+            category=channel.category,
+            category_slugs=list(channel.category_slugs or []),
+            channel_url=channel.channel_url,
+            public_subscriber_count=channel.public_subscriber_count,
+            public_video_count=channel.public_video_count,
+            public_view_count=channel.public_view_count,
+            videos=[
+                CompetitorVideoObservation(
+                    video_id=video.external_video_id,
+                    title=video.title,
+                    description_excerpt=video.description_excerpt,
+                    published_at=_aware_iso(video.published_at),
+                    duration_seconds=video.duration_seconds,
+                    view_count=video.view_count,
+                    like_count=video.like_count,
+                    comment_count=video.comment_count,
+                    video_url=video.video_url,
+                )
+                for video in videos
+            ],
+        )
+        result = self.agent.analyze(
+            CompetitorAnalysisInput(
+                channels=[observation],
+                discovered_topics=list(discovered_topics or []),
+            )
+        ).channels[0]
+        return CompetitorAnalysisOut(
+            channel_id=competitor_id,
+            sample_size=result.sample_size,
+            average_views=result.average_views,
+            median_views=result.median_views,
+            median_likes=result.median_likes,
+            median_comments=result.median_comments,
+            median_duration_seconds=result.median_duration_seconds,
+            public_metrics_available=result.public_metrics_available,
+            most_viewed_videos=[item.model_dump(mode="json") for item in result.most_viewed_videos],
+            recent_videos=[item.model_dump(mode="json") for item in result.recent_videos],
+            repeated_subjects=result.repeated_subjects,
+            title_patterns=result.title_patterns,
+            coverage_gaps=result.coverage_gaps,
+            differentiation_angles=result.differentiation_angles,
+            limitations=result.limitations,
+            last_refreshed_at=_aware(channel.last_refreshed_at),
+        )
+
+    async def observations(
+        self, *, limit_videos_per_channel: int = 300
+    ) -> builtins.list[CompetitorChannelObservation]:
+        async with self.database.session_factory() as session:
+            channels = list(
+                (
+                    await session.scalars(
+                        select(CompetitorChannel).where(
+                            CompetitorChannel.enabled.is_(True),
+                            CompetitorChannel.platform == "youtube",
+                        )
+                    )
+                ).all()
+            )
+            observations: list[CompetitorChannelObservation] = []
+            for channel in channels:
+                videos = list(
+                    (
+                        await session.scalars(
+                            select(CompetitorVideo)
+                            .where(
+                                CompetitorVideo.competitor_id == channel.id,
+                                CompetitorVideo.expires_at > datetime.now(UTC),
+                            )
+                            .order_by(CompetitorVideo.published_at.desc().nullslast())
+                            .limit(limit_videos_per_channel)
+                        )
+                    ).all()
+                )
+                observations.append(
+                    CompetitorChannelObservation(
+                        channel_id=str(channel.id),
+                        channel_name=channel.name,
+                        category=channel.category,
+                        category_slugs=list(channel.category_slugs or []),
+                        channel_url=channel.channel_url,
+                        public_subscriber_count=channel.public_subscriber_count,
+                        public_video_count=channel.public_video_count,
+                        public_view_count=channel.public_view_count,
+                        videos=[
+                            CompetitorVideoObservation(
+                                video_id=video.external_video_id,
+                                title=video.title,
+                                description_excerpt=video.description_excerpt,
+                                published_at=_aware_iso(video.published_at),
+                                duration_seconds=video.duration_seconds,
+                                view_count=video.view_count,
+                                like_count=video.like_count,
+                                comment_count=video.comment_count,
+                                video_url=video.video_url,
+                            )
+                            for video in videos
+                        ],
+                    )
+                )
+        return observations
+
+    @staticmethod
+    def _channel_out(row: CompetitorChannel, tracked_video_count: int) -> CompetitorOut:
+        return CompetitorOut(
+            id=row.id,
+            platform=row.platform,
+            external_id=row.external_id,
+            channel_url=row.channel_url,
+            handle=row.handle,
+            name=row.name,
+            description=row.description,
+            thumbnail_url=row.thumbnail_url,
+            category=row.category,
+            category_slugs=list(row.category_slugs or []),
+            priority=row.priority,
+            enabled=row.enabled,
+            connector_status=row.connector_status,
+            public_subscriber_count=row.public_subscriber_count,
+            public_view_count=row.public_view_count,
+            public_video_count=row.public_video_count,
+            tracked_video_count=tracked_video_count,
+            last_published_at=_aware(row.last_published_at),
+            last_refreshed_at=_aware(row.last_refreshed_at),
+            last_refresh_error=row.last_refresh_error,
+            created_at=_aware(row.created_at),
+            updated_at=_aware(row.updated_at),
+        )

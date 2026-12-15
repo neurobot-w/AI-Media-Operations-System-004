@@ -1,0 +1,88 @@
+import { cookies } from "next/headers";
+import { NextRequest, NextResponse } from "next/server";
+
+import { isDashboardSessionValid, SESSION_COOKIE_NAME } from "@/lib/auth";
+
+export const runtime = "nodejs";
+export const maxDuration = 30;
+
+type RouteContext = { params: Promise<{ path: string[] }> };
+
+function error(status: number, code: string, message: string): NextResponse {
+  return NextResponse.json({ error: { code, message } }, { status });
+}
+
+async function proxy(request: NextRequest, context: RouteContext): Promise<Response> {
+  const cookieStore = await cookies();
+  if (!isDashboardSessionValid(cookieStore.get(SESSION_COOKIE_NAME)?.value)) {
+    return error(401, "dashboard_auth_required", "Sign in to access system operations.");
+  }
+
+  const { path } = await context.params;
+  if (
+    path.length < 3 ||
+    path[0] !== "api" ||
+    path[1] !== "v1" ||
+    path.some((segment) => !/^[a-zA-Z0-9_-]+$/.test(segment))
+  ) {
+    return error(404, "route_not_found", "The requested backend route is not available.");
+  }
+
+  const backendUrl =
+    process.env.BACKEND_API_URL ||
+    (process.env.NODE_ENV === "production" ? "" : "http://127.0.0.1:8000");
+  if (!backendUrl) {
+    return error(503, "backend_not_configured", "The backend service URL is not configured.");
+  }
+  if (process.env.NODE_ENV === "production" && !process.env.ADMIN_API_TOKEN) {
+    return error(503, "admin_protection_not_configured", "Backend administrative protection is not configured.");
+  }
+
+  let upstream: URL;
+  try {
+    const base = new URL(backendUrl);
+    upstream = new URL(path.map(encodeURIComponent).join("/"), `${base.origin}/`);
+    upstream.search = request.nextUrl.search;
+  } catch {
+    return error(503, "backend_not_configured", "The backend service URL is invalid.");
+  }
+
+  const headers = new Headers();
+  const accept = request.headers.get("accept");
+  const contentType = request.headers.get("content-type");
+  const requestId = request.headers.get("x-request-id");
+  const idempotencyKey = request.headers.get("idempotency-key");
+  if (accept) headers.set("accept", accept);
+  if (contentType) headers.set("content-type", contentType);
+  if (requestId) headers.set("x-request-id", requestId);
+  if (idempotencyKey) headers.set("idempotency-key", idempotencyKey);
+  if (process.env.ADMIN_API_TOKEN) headers.set("x-admin-token", process.env.ADMIN_API_TOKEN);
+
+  try {
+    const upstreamResponse = await fetch(upstream, {
+      method: request.method,
+      headers,
+      body: request.method === "GET" || request.method === "HEAD" ? undefined : await request.arrayBuffer(),
+      cache: "no-store",
+      redirect: "manual",
+      signal: AbortSignal.timeout(20_000),
+    });
+    const responseHeaders = new Headers();
+    for (const name of ["content-type", "cache-control", "x-request-id", "retry-after"]) {
+      const value = upstreamResponse.headers.get(name);
+      if (value) responseHeaders.set(name, value);
+    }
+    return new Response(upstreamResponse.body, {
+      status: upstreamResponse.status,
+      headers: responseHeaders,
+    });
+  } catch {
+    return error(503, "backend_unavailable", "The backend could not be reached. Check its readiness and try again.");
+  }
+}
+
+export const GET = proxy;
+export const POST = proxy;
+export const PUT = proxy;
+export const PATCH = proxy;
+export const DELETE = proxy;

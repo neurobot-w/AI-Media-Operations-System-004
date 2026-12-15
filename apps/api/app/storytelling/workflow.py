@@ -1,0 +1,615 @@
+from __future__ import annotations
+
+import logging
+import uuid
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
+from typing import Any, TypedDict, cast
+
+from langgraph.graph import END, START, StateGraph
+
+from app.models import ScriptProject, ScriptRun
+from app.services.llm.retry import LLMRouter
+from app.storytelling.agents import (
+    AudienceRetentionEngineeringAgent,
+    ChapterDraft,
+    DocumentaryScriptwriterAgent,
+    EditorialVoiceQualityAgent,
+    NarrativeArchitecture,
+    NarrativeArchitectureAgent,
+    NarrativeResearchBrief,
+    ResearchToNarrativeSynthesisAgent,
+    RetentionBlueprint,
+    SceneAndSequencePlannerAgent,
+    ScriptAgentUnavailable,
+    ScriptIntegrityAgent,
+)
+
+logger = logging.getLogger(__name__)
+
+SCRIPT_STAGES = (
+    "load_context",
+    "research_to_narrative",
+    "narrative_architecture",
+    "audience_retention",
+    "story_approval_checkpoint",
+    "documentary_scriptwriter",
+    "scene_sequence_planner",
+    "editorial_voice_quality",
+    "script_integrity",
+    "persist_version",
+)
+
+
+class ScriptState(TypedDict, total=False):
+    project_id: str
+    run_id: str
+    proposal_id: str
+    dossier_id: str
+    context: dict[str, Any]
+    readiness: dict[str, Any]
+    research_brief: dict[str, Any]
+    architecture: dict[str, Any]
+    retention_blueprint: dict[str, Any]
+    chapters: list[dict[str, Any]]
+    scene_plan: dict[str, Any]
+    editorial_review: dict[str, Any]
+    integrity_report: dict[str, Any]
+    version_id: str
+    revision_version_id: str
+    story_approved: bool
+    completed_nodes: list[str]
+    stage_status: dict[str, str]
+    current_node: str
+    progress: float
+    model_call_count: int
+    input_tokens: int
+    output_tokens: int
+    reserved_output_tokens: int
+    warnings: list[str]
+    paused: bool
+    cancelled: bool
+    integrity_blocked: bool
+    project_status: str
+    error_summary: dict[str, Any]
+
+
+Operation = Callable[[ScriptState], Awaitable[ScriptState]]
+
+
+class ScriptDevelopmentWorkflow:
+    """LangGraph flow with database stage checkpoints and explicit human approval interrupts."""
+
+    def __init__(self, service: Any, router: LLMRouter) -> None:
+        self.service = service
+        self.database = service.database
+        self.router = router
+        self.research_agent = ResearchToNarrativeSynthesisAgent()
+        self.architecture_agent = NarrativeArchitectureAgent()
+        self.retention_agent = AudienceRetentionEngineeringAgent()
+        self.scriptwriter_agent = DocumentaryScriptwriterAgent()
+        self.scene_agent = SceneAndSequencePlannerAgent()
+        self.editor_agent = EditorialVoiceQualityAgent()
+        self.integrity_agent = ScriptIntegrityAgent()
+        operations: dict[str, Operation] = {
+            "load_context": self._load_context,
+            "research_to_narrative": self._research_to_narrative,
+            "narrative_architecture": self._narrative_architecture,
+            "audience_retention": self._audience_retention,
+            "story_approval_checkpoint": self._story_approval_checkpoint,
+            "documentary_scriptwriter": self._documentary_scriptwriter,
+            "scene_sequence_planner": self._scene_sequence_planner,
+            "editorial_voice_quality": self._editorial_voice_quality,
+            "script_integrity": self._script_integrity,
+            "persist_version": self._persist_version,
+        }
+        graph = StateGraph(ScriptState)
+        for name, operation in operations.items():
+            graph.add_node(name, cast(Any, self._node(name, operation)))
+        graph.add_edge(START, "load_context")
+        graph.add_conditional_edges(
+            "load_context",
+            lambda state: "stop" if state.get("integrity_blocked") else "continue",
+            {"continue": "research_to_narrative", "stop": END},
+        )
+        graph.add_edge("research_to_narrative", "narrative_architecture")
+        graph.add_edge("narrative_architecture", "audience_retention")
+        graph.add_edge("audience_retention", "story_approval_checkpoint")
+        graph.add_conditional_edges(
+            "story_approval_checkpoint",
+            lambda state: "continue" if state.get("story_approved") else "stop",
+            {"continue": "documentary_scriptwriter", "stop": END},
+        )
+        graph.add_edge("documentary_scriptwriter", "scene_sequence_planner")
+        graph.add_edge("scene_sequence_planner", "editorial_voice_quality")
+        graph.add_edge("editorial_voice_quality", "script_integrity")
+        graph.add_edge("script_integrity", "persist_version")
+        graph.add_edge("persist_version", END)
+        self.graph = graph.compile()
+
+    async def execute(self, project_id: uuid.UUID) -> ScriptState:
+        readiness = await self.service._validate_project_readiness(project_id)
+        if readiness.get("status") != "ready_for_script_development":
+            await self.service._mark_project_blocked(project_id, readiness)
+            return {"project_id": str(project_id), "integrity_blocked": True}
+        async with self.database.session_factory() as session:
+            project = await session.get(ScriptProject, project_id)
+            if project is None:
+                raise ValueError("The script project was not found.")
+            if project.status in {"cancelled", "rejected", "approved", "paused"}:
+                return {"project_id": str(project_id), "cancelled": project.status == "cancelled"}
+            run = (
+                await session.get(ScriptRun, project.active_run_id)
+                if project.active_run_id
+                else None
+            )
+            if run is None:
+                raise ValueError("The script project has no durable workflow run to resume.")
+            state = cast(ScriptState, dict(run.state_json or {}))
+            state.update(
+                {
+                    "project_id": str(project.id),
+                    "run_id": str(run.id),
+                    "proposal_id": str(project.proposal_id),
+                    "dossier_id": str(project.research_dossier_id),
+                    "stage_status": dict(run.stage_status or {}),
+                    "completed_nodes": [
+                        name
+                        for name, value in dict(run.stage_status or {}).items()
+                        if value == "completed"
+                    ],
+                    "model_call_count": run.model_call_count,
+                    "input_tokens": run.input_tokens,
+                    "output_tokens": run.output_tokens,
+                    "warnings": list(state.get("warnings", [])),
+                }
+            )
+            run.status = "running"
+            run.started_at = run.started_at or datetime.now(UTC)
+            project.status = "running"
+            project.updated_at = datetime.now(UTC)
+            run.state_json = self._json_safe(state)
+            await session.commit()
+        result = await self.graph.ainvoke(
+            state,
+            config={"configurable": {"thread_id": str(project_id)}},
+        )
+        return cast(ScriptState, result)
+
+    def _node(
+        self, name: str, operation: Operation
+    ) -> Callable[[ScriptState], Awaitable[ScriptState]]:
+        async def execute_node(state: ScriptState) -> ScriptState:
+            if state.get("cancelled") or state.get("paused"):
+                return state
+            control = await self._control_state(state)
+            if control is not None:
+                return {**state, **control}
+            status = dict(state.get("stage_status", {}))
+            if status.get(name) == "completed":
+                return state
+            status[name] = "running"
+            active: ScriptState = {**state, "stage_status": status, "current_node": name}
+            await self._save_checkpoint(active, name, "running")
+            try:
+                updates = await operation(active)
+            except Exception as exc:
+                latest = await self._load_latest_state(active)
+                preserved: ScriptState = {**active, **latest}
+                status = dict(preserved.get("stage_status", {}))
+                status[name] = "failed"
+                errors = dict(preserved.get("error_summary", {}))
+                errors[name] = {
+                    "category": "script_agent_unavailable"
+                    if isinstance(exc, ScriptAgentUnavailable)
+                    else "script_workflow_error",
+                    "exception_type": type(exc).__name__,
+                    "message": str(exc)[:500],
+                }
+                failed: ScriptState = {
+                    **preserved,
+                    "stage_status": status,
+                    "error_summary": errors,
+                    "current_node": name,
+                }
+                await self._save_checkpoint(failed, name, "running", project_status="failed")
+                logger.error(
+                    "script_workflow_stage_failed",
+                    extra={
+                        "project_id": state.get("project_id"),
+                        "node": name,
+                        "exception_type": type(exc).__name__,
+                    },
+                )
+                raise
+            latest = await self._load_latest_state(active)
+            combined: ScriptState = {**active, **latest, **updates}
+            status = dict(combined.get("stage_status", {}))
+            status[name] = "completed"
+            combined["stage_status"] = status
+            completed = list(combined.get("completed_nodes", []))
+            if name not in completed:
+                completed.append(name)
+            combined["completed_nodes"] = completed
+            await self._save_checkpoint(
+                combined,
+                name,
+                "completed" if name == "persist_version" else "running",
+                project_status=combined.get("project_status"),
+            )
+            return combined
+
+        return execute_node
+
+    async def _control_state(self, state: ScriptState) -> ScriptState | None:
+        async with self.database.session_factory() as session:
+            project = await session.get(ScriptProject, uuid.UUID(state["project_id"]))
+            if project is None or project.status == "cancelled":
+                return {"cancelled": True, "current_node": "cancelled"}
+            if project.status == "paused":
+                return {"paused": True, "current_node": "paused"}
+        return None
+
+    async def _load_latest_state(self, state: ScriptState) -> ScriptState:
+        async with self.database.session_factory() as session:
+            run = await session.get(ScriptRun, uuid.UUID(state["run_id"]))
+            return cast(ScriptState, dict(run.state_json or {})) if run is not None else {}
+
+    async def _save_checkpoint(
+        self,
+        state: ScriptState,
+        name: str,
+        run_status: str,
+        *,
+        project_status: str | None = None,
+    ) -> None:
+        now = datetime.now(UTC)
+        progress = min(1.0, len(state.get("completed_nodes", [])) / len(SCRIPT_STAGES))
+        async with self.database.session_factory() as session:
+            run = await session.get(ScriptRun, uuid.UUID(state["run_id"]))
+            project = await session.get(ScriptProject, uuid.UUID(state["project_id"]))
+            if run is None or project is None:
+                return
+            if project_status == "awaiting_story_approval":
+                run_status = "awaiting_story_approval"
+            elif project_status == "blocked_research":
+                run_status = "blocked_research"
+            run.status = run_status
+            run.current_node = name[:80]
+            run.progress = progress
+            run.stage_status = dict(state.get("stage_status", {}))
+            run.state_json = self._json_safe(state)
+            run.model_call_count = int(state.get("model_call_count", run.model_call_count))
+            run.input_tokens = int(state.get("input_tokens", run.input_tokens))
+            run.output_tokens = int(state.get("output_tokens", run.output_tokens))
+            if run_status in {"completed", "blocked_research"}:
+                run.completed_at = now
+            elif run_status in {"awaiting_story_approval", "running"}:
+                run.completed_at = None
+            project.current_node = name[:80]
+            project.progress = progress
+            project.updated_at = now
+            if project_status:
+                project.status = project_status
+            elif run_status == "completed" and name == "persist_version":
+                project.status = "awaiting_final_approval"
+            await session.commit()
+
+    async def _load_context(self, state: ScriptState) -> ScriptState:
+        context, readiness = await self.service._build_project_context(
+            uuid.UUID(state["project_id"])
+        )
+        if readiness.get("status") != "ready_for_script_development":
+            await self.service._mark_project_blocked(uuid.UUID(state["project_id"]), readiness)
+            return {
+                "context": context,
+                "readiness": readiness,
+                "integrity_blocked": True,
+                "project_status": "blocked_research",
+            }
+        return {
+            "context": context,
+            "readiness": readiness,
+            "proposal_id": str(context["proposal"]["id"]),
+            "dossier_id": str(context["dossier"]["id"]),
+        }
+
+    async def _research_to_narrative(self, state: ScriptState) -> ScriptState:
+        context = state["context"]
+        result = await self.research_agent.run(
+            context,
+            router=self.router if context["config"].get("allow_model_processing", True) else None,
+            max_output_tokens=self.service.settings.script_max_output_tokens,
+        )
+        self._ensure_call_budget(state, result.analysis_method)
+        await self._record_agent(state, self.research_agent.name, result)
+        return self._result_updates(state, result, "research_brief")
+
+    async def _narrative_architecture(self, state: ScriptState) -> ScriptState:
+        context = state["context"]
+        result = await self.architecture_agent.run(
+            context,
+            NarrativeResearchBrief.model_validate(state["research_brief"]),
+            router=self.router if context["config"].get("allow_model_processing", True) else None,
+            max_output_tokens=self.service.settings.script_max_output_tokens,
+        )
+        self._ensure_call_budget(state, result.analysis_method)
+        await self._record_agent(state, self.architecture_agent.name, result)
+        return self._result_updates(state, result, "architecture")
+
+    async def _audience_retention(self, state: ScriptState) -> ScriptState:
+        context = state["context"]
+        architecture = NarrativeArchitecture.model_validate(state["architecture"])
+        brief = NarrativeResearchBrief.model_validate(state["research_brief"])
+        result = await self.retention_agent.run(
+            context,
+            architecture,
+            brief,
+            router=self.router if context["config"].get("allow_model_processing", True) else None,
+            max_output_tokens=self.service.settings.script_max_output_tokens,
+        )
+        self._ensure_call_budget(state, result.analysis_method)
+        await self._record_agent(state, self.retention_agent.name, result)
+        version_id = await self.service._save_story_version(
+            project_id=uuid.UUID(state["project_id"]),
+            existing_version_id=state.get("revision_version_id") or state.get("version_id"),
+            brief=brief,
+            architecture=architecture,
+            retention=result.output,
+            config=context["config"],
+            research_cutoff_at=context["dossier"]["research_cutoff_at"],
+        )
+        updates = self._result_updates(state, result, "retention_blueprint")
+        updates["version_id"] = str(version_id)
+        return updates
+
+    async def _story_approval_checkpoint(self, state: ScriptState) -> ScriptState:
+        if state.get("story_approved"):
+            return {}
+        await self.service._set_project_status(
+            uuid.UUID(state["project_id"]),
+            "awaiting_story_approval",
+            current_node="story_approval_checkpoint",
+        )
+        return {"project_status": "awaiting_story_approval"}
+
+    async def _documentary_scriptwriter(self, state: ScriptState) -> ScriptState:
+        context = state["context"]
+        if not context["config"].get("allow_model_processing", True):
+            raise ScriptAgentUnavailable(
+                self.scriptwriter_agent.name,
+                (
+                    "Complete narration generation requires model processing; "
+                    "enable a configured provider before starting."
+                ),
+            )
+        architecture = NarrativeArchitecture.model_validate(state["architecture"])
+        brief = NarrativeResearchBrief.model_validate(state["research_brief"])
+        retention = RetentionBlueprint.model_validate(state["retention_blueprint"])
+        chapters = [ChapterDraft.model_validate(item) for item in state.get("chapters", [])]
+        completed = {chapter.chapter_key for chapter in chapters}
+        for chapter in architecture.chapters:
+            if chapter.chapter_key in completed:
+                continue
+            self._ensure_call_budget(state, "llm")
+            max_output = min(
+                self.service.settings.script_max_output_tokens,
+                max(512, min(6000, int(chapter.word_allocation * 2.1) + 700)),
+            )
+            opening_hook = next(
+                (
+                    hook.model_dump(mode="json")
+                    for hook in retention.hook_concepts
+                    if chapter.chapter_key == architecture.chapters[0].chapter_key
+                    and hook.hook_id == retention.selected_hook_id
+                ),
+                None,
+            )
+            result = await self.scriptwriter_agent.write_chapter(
+                chapter,
+                config={**context["config"], "opening_hook": opening_hook},
+                brief=brief,
+                dossier_claims=list(context.get("claims", [])),
+                retention=retention,
+                router=self.router,
+                max_output_tokens=max_output,
+            )
+            normalized_blocks: list[dict[str, Any]] = []
+            for index, block in enumerate(result.output.narration):
+                item = block.model_dump(mode="json")
+                item["block_key"] = f"{chapter.chapter_key}:{block.block_key}"[:100]
+                item["paragraph_order"] = index
+                normalized_blocks.append(item)
+            draft = ChapterDraft(
+                chapter_key=chapter.chapter_key,
+                opening=result.output.narration[0].text[:1000],
+                blocks=normalized_blocks,
+                ending=result.output.chapter_ending or chapter.transition_to_next,
+            )
+            chapter_words = sum(len(block.text.split()) for block in draft.blocks)
+            minimum_words = max(25, int(chapter.word_allocation * 0.35))
+            if chapter_words < minimum_words:
+                raise ScriptAgentUnavailable(
+                    self.scriptwriter_agent.name,
+                    f"Chapter {chapter.chapter_key} is incomplete "
+                    f"({chapter_words} words; allocation {chapter.word_allocation}).",
+                )
+            chapters.append(draft)
+            completed.add(chapter.chapter_key)
+            state = {
+                **state,
+                "chapters": [item.model_dump(mode="json") for item in chapters],
+                "model_call_count": int(state.get("model_call_count", 0)) + 1,
+                "input_tokens": int(state.get("input_tokens", 0)) + result.input_tokens,
+                "output_tokens": int(state.get("output_tokens", 0)) + result.output_tokens,
+                "reserved_output_tokens": int(state.get("reserved_output_tokens", 0)) + max_output,
+                "warnings": self._merge_warnings(state, result.warnings),
+            }
+            await self._record_agent(
+                state, self.scriptwriter_agent.name, result, subtask=chapter.chapter_key
+            )
+            stage_status = dict(state.get("stage_status", {}))
+            stage_status["documentary_scriptwriter"] = "running"
+            state = {
+                **state,
+                "stage_status": stage_status,
+                "current_node": f"scriptwriter:{chapter.chapter_key}",
+            }
+            await self._save_checkpoint(state, f"scriptwriter:{chapter.chapter_key}", "running")
+            if int(
+                state.get("reserved_output_tokens", 0)
+            ) >= self.service.settings.script_model_output_token_budget and len(completed) < len(
+                architecture.chapters
+            ):
+                raise ScriptAgentUnavailable(
+                    self.scriptwriter_agent.name,
+                    (
+                        "The configured output-token budget was exhausted before "
+                        "all chapters were completed."
+                    ),
+                )
+        return {"chapters": [item.model_dump(mode="json") for item in chapters]}
+
+    async def _scene_sequence_planner(self, state: ScriptState) -> ScriptState:
+        context = state["context"]
+        chapters = [ChapterDraft.model_validate(item) for item in state.get("chapters", [])]
+        expected = len(state.get("architecture", {}).get("chapters", []))
+        if len(chapters) < expected:
+            raise ScriptAgentUnavailable(
+                self.scene_agent.name, "The complete script is required before scene planning."
+            )
+        result = await self.scene_agent.run(
+            chapters,
+            NarrativeArchitecture.model_validate(state["architecture"]),
+            router=self.router if context["config"].get("allow_model_processing", True) else None,
+            max_output_tokens=self.service.settings.script_max_output_tokens,
+        )
+        self._ensure_call_budget(state, result.analysis_method)
+        await self._record_agent(state, self.scene_agent.name, result)
+        return self._result_updates(state, result, "scene_plan")
+
+    async def _editorial_voice_quality(self, state: ScriptState) -> ScriptState:
+        context = state["context"]
+        chapters = [ChapterDraft.model_validate(item) for item in state.get("chapters", [])]
+        result = await self.editor_agent.run(
+            chapters,
+            router=self.router if context["config"].get("allow_model_processing", True) else None,
+            max_output_tokens=self.service.settings.script_max_output_tokens,
+        )
+        self._ensure_call_budget(state, result.analysis_method)
+        await self._record_agent(state, self.editor_agent.name, result)
+        edited = {item.block_key: item for item in result.output.revised_blocks}
+        if edited:
+            chapters = [
+                chapter.model_copy(
+                    update={
+                        "blocks": [
+                            edited.get(block.block_key, block).model_copy(
+                                update={
+                                    "claim_ids": block.claim_ids,
+                                    "qualifications": block.qualifications,
+                                    "paragraph_order": block.paragraph_order,
+                                }
+                            )
+                            for block in chapter.blocks
+                        ]
+                    }
+                )
+                for chapter in chapters
+            ]
+        updates = self._result_updates(state, result, "editorial_review")
+        updates["chapters"] = [item.model_dump(mode="json") for item in chapters]
+        return updates
+
+    async def _script_integrity(self, state: ScriptState) -> ScriptState:
+        context = state["context"]
+        chapters = [ChapterDraft.model_validate(item) for item in state.get("chapters", [])]
+        result = await self.integrity_agent.run(
+            chapters,
+            list(context.get("claims", [])),
+            router=self.router if context["config"].get("allow_model_processing", True) else None,
+            max_output_tokens=self.service.settings.script_max_output_tokens,
+        )
+        self._ensure_call_budget(state, result.analysis_method)
+        await self._record_agent(state, self.integrity_agent.name, result)
+        report = result.output.model_dump(mode="json")
+        await self.service._persist_integrity_requests(
+            project_id=uuid.UUID(state["project_id"]),
+            version_id=uuid.UUID(state["version_id"]),
+            requests=report.get("open_research_requests", []),
+            issues=report.get("issues", []),
+        )
+        updates = self._result_updates(state, result, "integrity_report")
+        updates["integrity_blocked"] = report["status"] in {
+            "REQUIRES_CORRECTION",
+            "BLOCKED_PENDING_ADDITIONAL_RESEARCH",
+        }
+        return updates
+
+    async def _persist_version(self, state: ScriptState) -> ScriptState:
+        await self.service._persist_script_package(
+            project_id=uuid.UUID(state["project_id"]),
+            version_id=uuid.UUID(state["version_id"]),
+            config=state["context"]["config"],
+            chapters=[ChapterDraft.model_validate(item) for item in state.get("chapters", [])],
+            scene_plan=state.get("scene_plan", {}),
+            editorial_review=state.get("editorial_review", {}),
+            integrity_report=state.get("integrity_report", {}),
+        )
+        status = await self.service._current_project_status(uuid.UUID(state["project_id"]))
+        return {"project_status": status}
+
+    async def _record_agent(
+        self, state: ScriptState, name: str, result: Any, *, subtask: str = ""
+    ) -> None:
+        await self.service._record_agent_run(
+            run_id=uuid.UUID(state["run_id"]),
+            agent_name=name,
+            subtask=subtask,
+            result=result,
+        )
+
+    def _ensure_call_budget(self, state: ScriptState, analysis_method: str) -> None:
+        if (
+            analysis_method == "llm"
+            and int(state.get("model_call_count", 0))
+            >= self.service.settings.script_max_model_calls
+        ):
+            raise ScriptAgentUnavailable(
+                "phase4_model_budget", "The per-run model-call budget was exhausted."
+            )
+
+    def _result_updates(self, state: ScriptState, result: Any, state_key: str) -> ScriptState:
+        llm_call = result.analysis_method == "llm"
+        return cast(
+            ScriptState,
+            {
+                state_key: result.output.model_dump(mode="json"),
+                "warnings": self._merge_warnings(state, result.warnings),
+                "model_call_count": int(state.get("model_call_count", 0)) + int(llm_call),
+                "input_tokens": int(state.get("input_tokens", 0)) + result.input_tokens,
+                "output_tokens": int(state.get("output_tokens", 0)) + result.output_tokens,
+            },
+        )
+
+    @staticmethod
+    def _merge_warnings(state: ScriptState, warnings: tuple[str, ...]) -> list[str]:
+        return list(dict.fromkeys(list(state.get("warnings", [])) + list(warnings)))[-100:]
+
+    @staticmethod
+    def _json_safe(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {
+                str(key): ScriptDevelopmentWorkflow._json_safe(item) for key, item in value.items()
+            }
+        if isinstance(value, (list, tuple)):
+            return [ScriptDevelopmentWorkflow._json_safe(item) for item in value]
+        if isinstance(value, uuid.UUID):
+            return str(value)
+        if isinstance(value, datetime):
+            return (
+                value.astimezone(UTC).isoformat()
+                if value.tzinfo
+                else value.replace(tzinfo=UTC).isoformat()
+            )
+        return value

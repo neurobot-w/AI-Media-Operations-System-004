@@ -1,0 +1,248 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-documentary_ai}
+      POSTGRES_USER: ${POSTGRES_USER:-documentary}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+    restart: unless-stopped
+
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  migrate:
+    build:
+      context: apps/api
+    command: ["alembic", "upgrade", "head"]
+    environment: &backend_environment
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://documentary:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-documentary_ai}}
+      DATABASE_POOL_SIZE: ${DATABASE_POOL_SIZE:-5}
+      DATABASE_MAX_OVERFLOW: ${DATABASE_MAX_OVERFLOW:-0}
+      DATABASE_POOL_TIMEOUT_SECONDS: ${DATABASE_POOL_TIMEOUT_SECONDS:-30}
+      REDIS_URL: redis://redis:6379/0
+      ADMIN_API_TOKEN: ${ADMIN_API_TOKEN:?Set ADMIN_API_TOKEN in .env}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+      LLM_PRIMARY_PROVIDER: ${LLM_PRIMARY_PROVIDER:-openai}
+      LLM_FALLBACK_PROVIDER: ${LLM_FALLBACK_PROVIDER:-ollama}
+      LLM_FALLBACK_ENABLED: ${LLM_FALLBACK_ENABLED:-true}
+      LLM_REQUEST_TIMEOUT: ${LLM_REQUEST_TIMEOUT:-30}
+      LLM_MAX_RETRIES: ${LLM_MAX_RETRIES:-1}
+      LLM_RETRY_BACKOFF_SECONDS: ${LLM_RETRY_BACKOFF_SECONDS:-0.25}
+      LLM_SECONDARY_PROVIDER: ${LLM_SECONDARY_PROVIDER:-none}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-}
+      GEMINI_BASE_URL: ${GEMINI_BASE_URL:-https://generativelanguage.googleapis.com/v1beta}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-}
+      OLLAMA_API_KEY: ${OLLAMA_API_KEY:-}
+      DIAGNOSTIC_CONTENT_LOGGING: ${DIAGNOSTIC_CONTENT_LOGGING:-false}
+      YOUTUBE_DATA_API_KEY: ${YOUTUBE_DATA_API_KEY:-}
+      YOUTUBE_REQUEST_TIMEOUT_SECONDS: ${YOUTUBE_REQUEST_TIMEOUT_SECONDS:-15}
+      YOUTUBE_MAX_PAGES_PER_REFRESH: ${YOUTUBE_MAX_PAGES_PER_REFRESH:-3}
+      YOUTUBE_CACHE_TTL_SECONDS: ${YOUTUBE_CACHE_TTL_SECONDS:-1800}
+      YOUTUBE_DATA_RETENTION_DAYS: ${YOUTUBE_DATA_RETENTION_DAYS:-29}
+      YOUTUBE_DAILY_QUOTA_LIMIT: ${YOUTUBE_DAILY_QUOTA_LIMIT:-}
+      YOUTUBE_QUOTA_UNIT_COSTS_JSON: ${YOUTUBE_QUOTA_UNIT_COSTS_JSON:-}
+      WEB_SEARCH_PROVIDER: ${WEB_SEARCH_PROVIDER:-tavily}
+      TAVILY_API_KEY: ${TAVILY_API_KEY:-}
+      TAVILY_REQUEST_TIMEOUT_SECONDS: ${TAVILY_REQUEST_TIMEOUT_SECONDS:-15}
+      TAVILY_MAX_RESULTS: ${TAVILY_MAX_RESULTS:-5}
+      TAVILY_CACHE_TTL_SECONDS: ${TAVILY_CACHE_TTL_SECONDS:-1800}
+      DISCOVERY_MAX_QUERIES: ${DISCOVERY_MAX_QUERIES:-8}
+      DISCOVERY_MAX_SIGNALS: ${DISCOVERY_MAX_SIGNALS:-80}
+      SOURCE_RETENTION_DAYS: ${SOURCE_RETENTION_DAYS:-29}
+      INTELLIGENCE_WORKER_ENABLED: ${INTELLIGENCE_WORKER_ENABLED:-true}
+      INTELLIGENCE_WORKER_POLL_SECONDS: ${INTELLIGENCE_WORKER_POLL_SECONDS:-3}
+      INTELLIGENCE_WORKER_LEASE_SECONDS: ${INTELLIGENCE_WORKER_LEASE_SECONDS:-300}
+      INTELLIGENCE_MAX_ATTEMPTS: ${INTELLIGENCE_MAX_ATTEMPTS:-2}
+      INTELLIGENCE_MIN_RUN_INTERVAL_SECONDS: ${INTELLIGENCE_MIN_RUN_INTERVAL_SECONDS:-60}
+      INTELLIGENCE_SCHEDULE_ENABLED: ${INTELLIGENCE_SCHEDULE_ENABLED:-false}
+      META_API_ENABLED: ${META_API_ENABLED:-false}
+      META_ACCESS_TOKEN: ${META_ACCESS_TOKEN:-}
+      TIKTOK_RESEARCH_ENABLED: ${TIKTOK_RESEARCH_ENABLED:-false}
+      TIKTOK_RESEARCH_APPROVED: ${TIKTOK_RESEARCH_APPROVED:-false}
+      TIKTOK_CLIENT_KEY: ${TIKTOK_CLIENT_KEY:-}
+      TIKTOK_CLIENT_SECRET: ${TIKTOK_CLIENT_SECRET:-}
+      OPENAI_EMBEDDING_MODEL: ${OPENAI_EMBEDDING_MODEL:-}
+      VISUAL_STORAGE_ROOT: /data/visual-assets
+      AUDIO_STORAGE_ROOT: /data/audio-assets
+      AUDIO_PRIMARY_TTS_PROVIDER: ${AUDIO_PRIMARY_TTS_PROVIDER:-none}
+      AUDIO_SECONDARY_TTS_PROVIDER: ${AUDIO_SECONDARY_TTS_PROVIDER:-none}
+      AUDIO_MUSIC_PROVIDER: ${AUDIO_MUSIC_PROVIDER:-none}
+      AUDIO_SFX_PROVIDER: ${AUDIO_SFX_PROVIDER:-none}
+      AUDIO_GENERATION_ENABLED: ${AUDIO_GENERATION_ENABLED:-false}
+      AUDIO_VOICESTUDIO_ENABLED: ${AUDIO_VOICESTUDIO_ENABLED:-false}
+      AUDIO_VOICESTUDIO_BASE_URL: ${AUDIO_VOICESTUDIO_BASE_URL:-http://voicestudio:3900/v1}
+      AUDIO_VOICESTUDIO_API_KEY: ${VOICESTUDIO_API_KEY:-}
+      AUDIO_VOICESTUDIO_MODEL: ${AUDIO_VOICESTUDIO_MODEL:-tts-1}
+      AUDIO_OPENVERSE_ENABLED: ${AUDIO_OPENVERSE_ENABLED:-false}
+      AUDIO_OPENVERSE_LICENSE_FILTER: ${AUDIO_OPENVERSE_LICENSE_FILTER:-cc0,by}
+      AUDIO_EARSHOT_ENABLED: ${AUDIO_EARSHOT_ENABLED:-false}
+      VIDEO_STORAGE_ROOT: /data/video-outputs
+      SHORTS_STORAGE_ROOT: /data/shorts
+      VISUAL_S3_ENDPOINT_URL: ${VISUAL_S3_ENDPOINT_URL:-}
+      VISUAL_S3_BUCKET: ${VISUAL_S3_BUCKET:-}
+      VISUAL_S3_REGION: ${VISUAL_S3_REGION:-us-east-1}
+      VISUAL_S3_ACCESS_KEY_ID: ${VISUAL_S3_ACCESS_KEY_ID:-}
+      VISUAL_S3_SECRET_ACCESS_KEY: ${VISUAL_S3_SECRET_ACCESS_KEY:-}
+      VISUAL_OPENAI_ENABLED: ${VISUAL_OPENAI_ENABLED:-false}
+      VISUAL_OPENAI_API_KEY: ${VISUAL_OPENAI_API_KEY:-}
+      VISUAL_OPENAI_IMAGE_MODEL: ${VISUAL_OPENAI_IMAGE_MODEL:-}
+      VISUAL_IMAGE_REQUEST_TIMEOUT_SECONDS: ${VISUAL_IMAGE_REQUEST_TIMEOUT_SECONDS:-120}
+      VISUAL_IMAGE_MAX_GENERATION_BYTES: ${VISUAL_IMAGE_MAX_GENERATION_BYTES:-20000000}
+      VISUAL_WORKER_ENABLED: ${VISUAL_WORKER_ENABLED:-true}
+      VISUAL_WORKER_POLL_SECONDS: ${VISUAL_WORKER_POLL_SECONDS:-3}
+      VISUAL_WORKER_LEASE_SECONDS: ${VISUAL_WORKER_LEASE_SECONDS:-300}
+      VISUAL_WORKER_MAX_ATTEMPTS: ${VISUAL_WORKER_MAX_ATTEMPTS:-2}
+      VISUAL_WORKER_CONCURRENCY: ${VISUAL_WORKER_CONCURRENCY:-1}
+      VISUAL_MAX_RENDER_SECONDS: ${VISUAL_MAX_RENDER_SECONDS:-900}
+      VISUAL_MAX_RESOLUTION_WIDTH: ${VISUAL_MAX_RESOLUTION_WIDTH:-3840}
+      VISUAL_MAX_RESOLUTION_HEIGHT: ${VISUAL_MAX_RESOLUTION_HEIGHT:-2160}
+      VISUAL_DEFAULT_WIDTH: ${VISUAL_DEFAULT_WIDTH:-1920}
+      VISUAL_DEFAULT_HEIGHT: ${VISUAL_DEFAULT_HEIGHT:-1080}
+      VISUAL_DEFAULT_FRAME_RATE: ${VISUAL_DEFAULT_FRAME_RATE:-24}
+      VISUAL_MAX_FRAME_COUNT: ${VISUAL_MAX_FRAME_COUNT:-1800}
+      VISUAL_MAX_UPLOAD_BYTES: ${VISUAL_MAX_UPLOAD_BYTES:-25000000}
+      VISUAL_BLENDER_EXECUTABLE: ${VISUAL_BLENDER_EXECUTABLE:-blender}
+      VISUAL_MANIM_EXECUTABLE: ${VISUAL_MANIM_EXECUTABLE:-manim}
+      VISUAL_FFMPEG_EXECUTABLE: ${VISUAL_FFMPEG_EXECUTABLE:-ffmpeg}
+      VISUAL_SMITHSONIAN_ENABLED: ${VISUAL_SMITHSONIAN_ENABLED:-false}
+      AUDIO_WORKER_ENABLED: ${AUDIO_WORKER_ENABLED:-false}
+      VIDEO_WORKER_ENABLED: ${VIDEO_WORKER_ENABLED:-false}
+      SHORTS_WORKER_ENABLED: ${SHORTS_WORKER_ENABLED:-false}
+      PUBLISHING_WORKER_ENABLED: ${PUBLISHING_WORKER_ENABLED:-false}
+      ANALYTICS_WORKER_ENABLED: ${ANALYTICS_WORKER_ENABLED:-false}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build:
+      context: apps/api
+    environment: *backend_environment
+    ports:
+      - "${API_PORT:-8000}:8000"
+    volumes:
+      - visual_assets:/data/visual-assets
+      - audio_assets:/data/audio-assets
+      - video_assets:/data/video-outputs
+      - shorts_assets:/data/shorts
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=2)"
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
+  intelligence-worker:
+    build:
+      context: apps/api
+    command: ["python", "-m", "app.intelligence.worker"]
+    environment: *backend_environment
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  visual-render-worker:
+    build:
+      context: apps/api
+    command: ["python", "-m", "app.visual.worker"]
+    environment: *backend_environment
+    volumes:
+      - visual_assets:/data/visual-assets
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    mem_limit: 2g
+    cpus: 1.0
+    restart: unless-stopped
+
+  voicestudio:
+    image: ghcr.io/debpalash/voicestudio:stable
+    profiles: ["audio"]
+    environment:
+      OMNIVOICE_API_KEY: ${VOICESTUDIO_API_KEY:?Set VOICESTUDIO_API_KEY in .env}
+      OMNIVOICE_DATA_DIR: /app/omnivoice_data
+    ports:
+      - "127.0.0.1:3900:3900"
+    volumes:
+      - voicestudio_data:/app/omnivoice_data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:3900/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
+    restart: unless-stopped
+
+  web:
+    build:
+      context: apps/web
+      target: development
+    command: ["npm", "run", "dev", "--", "--hostname", "0.0.0.0", "--port", "3000"]
+    environment:
+      NODE_ENV: development
+      BACKEND_API_URL: http://api:8000
+      ADMIN_API_TOKEN: ${ADMIN_API_TOKEN:?Set ADMIN_API_TOKEN in .env}
+      DASHBOARD_ACCESS_PASSWORD: ${DASHBOARD_ACCESS_PASSWORD:-}
+      SESSION_SECRET: ${SESSION_SECRET:-}
+    ports:
+      - "${WEB_PORT:-3000}:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  visual_assets:
+  audio_assets:
+  video_assets:
+  shorts_assets:
+  voicestudio_data:
