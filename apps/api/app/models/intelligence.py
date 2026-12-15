@@ -62,6 +62,18 @@ class NicheConfiguration(Base):
         nullable=False,
         default="Curious adults interested in history, geopolitics and world affairs",
     )
+    active_niche: Mapped[str] = mapped_column(
+        String(80),
+        nullable=False,
+        default="history-documentaries",
+        server_default="history-documentaries",
+    )
+    niche_label: Mapped[str] = mapped_column(
+        String(80),
+        nullable=False,
+        default="History & Documentaries",
+        server_default="History & Documentaries",
+    )
     target_regions: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     discovery_windows_days: Mapped[list[int]] = mapped_column(
         JSON, nullable=False, default=lambda: [7, 14, 30, 90]

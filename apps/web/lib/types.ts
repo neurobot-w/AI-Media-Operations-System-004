@@ -29,6 +29,9 @@ export interface PipelineStage {
 }
 
 export interface NicheSummary {
+  active_niche?: string;
+  label?: string;
+  editing_style?: string;
   target_audience: string;
   category_names: string[];
   regions: string[];
@@ -226,7 +229,26 @@ export interface TaxonomyList {
   count: number;
 }
 
+export interface NichePreset {
+  slug: string;
+  name: string;
+  emoji: string;
+  tagline: string;
+  audience: string;
+  focus_areas: string[];
+  editing_style: string;
+  active: boolean;
+}
+
+export interface NichePresetList {
+  items: NichePreset[];
+  active_niche: string;
+}
+
 export interface NicheConfiguration {
+  active_niche: string;
+  niche_label: string;
+  editing_style: string;
   target_audience: string;
   target_regions: string[];
   discovery_windows_days: number[];
@@ -238,7 +260,10 @@ export interface NicheConfiguration {
   updated_at: string;
 }
 
-export type NicheConfigurationUpdate = Omit<NicheConfiguration, "categories" | "updated_at">;
+export type NicheConfigurationUpdate = Omit<
+  NicheConfiguration,
+  "categories" | "updated_at" | "active_niche" | "niche_label" | "editing_style"
+>;
 
 export interface ScoringConfiguration {
   weights: Record<string, number>;

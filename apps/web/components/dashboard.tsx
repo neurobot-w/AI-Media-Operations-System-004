@@ -32,6 +32,8 @@ import {
   X,
 } from "lucide-react";
 import Link from "next/link";
+
+import NicheSwitcher from "@/components/niche-switcher";
 import { useCallback, useEffect, useState } from "react";
 
 import {
@@ -251,6 +253,7 @@ export default function Dashboard() {
     loading: true,
     refreshing: false,
   });
+  const [nicheOpen, setNicheOpen] = useState(false);
   const [providerBusy, setProviderBusy] = useState<ProviderName | null>(null);
   const [providerTest, setProviderTest] = useState<ProviderTestResult | null>(null);
   const [providerFeedback, setProviderFeedback] = useState<{ provider: ProviderName; message: string } | null>(null);
@@ -364,6 +367,12 @@ export default function Dashboard() {
     .map((stage) => ({ stage, ...stageAttention(stage) }))
     .filter((item) => item.count > 0);
   const attentionTotal = attentionItems.reduce((sum, item) => sum + item.count, 0);
+  const stages = pipeline?.stages ?? [];
+  const funnelMax = Math.max(0, ...stages.map((stage) => stage.total));
+  const funnelTotals = {
+    total: stages.reduce((sum, stage) => sum + stage.total, 0),
+    inFlight: stages.reduce((sum, stage) => sum + countMatching(stage, IN_FLIGHT_PATTERN), 0),
+  };
   const footerNiche = niche
     ? niche.category_names.join(" · ") || niche.target_audience
     : "History · Geopolitics · World Affairs";
@@ -373,7 +382,7 @@ export default function Dashboard() {
       <aside className="sidebar">
         <div className="brand-lockup">
           <div className="brand-mark"><Orbit size={22} strokeWidth={1.65} /></div>
-          <div className="brand-copy"><span>NEURO</span><small>DOCUMENTARY AI</small></div>
+          <div className="brand-copy"><span>NEURO</span><small>CONTENT AI</small></div>
         </div>
         <div className="sidebar-divider" />
         <p className="nav-section-label">WORKSPACE</p>
@@ -438,7 +447,18 @@ export default function Dashboard() {
               <h1>Production overview</h1>
               <p className="page-subtitle">One glance at what is moving through the pipeline — and what is waiting on you.</p>
             </div>
+            <button className="niche-toggle" data-testid="niche-toggle" onClick={() => setNicheOpen((open) => !open)} type="button">
+              <Orbit size={15} />
+              <span><small>ACTIVE NICHE</small><strong>{niche?.label ?? "Not set"}</strong></span>
+              <span className="niche-toggle-action">{nicheOpen ? "Close" : "Switch"}</span>
+            </button>
           </section>
+          {nicheOpen ? (
+            <section className="panel niche-drawer" aria-label="Switch niche">
+              <p className="section-description">Pick a niche and research, proposals and editing style adapt at once. The narrator voice never changes.</p>
+              <NicheSwitcher onSwitched={() => void refreshDashboard(true)} />
+            </section>
+          ) : null}
 
           {dashboard.overview.error && !overview ? (
             <div className="notice notice-error" role="alert"><AlertTriangle size={17} /><span>{dashboard.overview.error}</span></div>
@@ -477,41 +497,56 @@ export default function Dashboard() {
             </section>
           ) : null}
 
-          <section className="panel pipeline-section" aria-labelledby="pipeline-heading">
-            <div className="section-heading section-heading-compact">
+          <section className="panel funnel-section" aria-labelledby="pipeline-heading">
+            <div className="funnel-hud">
               <div>
                 <p className="eyebrow">PIPELINE FUNNEL</p>
-                <h2 id="pipeline-heading">What is happening</h2>
+                <h2 id="pipeline-heading">From idea to published</h2>
               </div>
-              <span className="pipeline-updated">{pipeline ? "Live counts" : dashboard.loading ? "Loading" : "Unavailable"}</span>
+              <div className="funnel-kpis">
+                <div className="funnel-kpi"><span>IN PIPELINE</span><strong data-testid="kpi-total">{funnelTotals.total}</strong></div>
+                <div className="funnel-kpi is-flow"><span>IN MOTION</span><strong>{funnelTotals.inFlight}</strong></div>
+                <div className={`funnel-kpi ${attentionTotal ? "is-alert" : ""}`}><span>NEEDS YOU</span><strong>{attentionTotal}</strong></div>
+              </div>
             </div>
             {dashboard.pipeline.error && !pipeline ? (
               <div className="inline-error" role="alert"><AlertTriangle size={15} />{dashboard.pipeline.error}</div>
             ) : null}
-            <div className="pipeline-grid">
-              {(pipeline?.stages ?? []).map((stage) => {
+            <ol className="funnel" data-testid="pipeline-funnel">
+              {stages.map((stage, index) => {
                 const attention = stageAttention(stage).count;
                 const inFlight = countMatching(stage, IN_FLIGHT_PATTERN);
-                const card = (
+                const next = stages[index + 1];
+                const width = 100 - index * (58 / Math.max(stages.length - 1, 1));
+                const share = funnelMax ? Math.max(4, Math.round((stage.total / funnelMax) * 100)) : 4;
+                const advance = next && stage.total > 0 ? Math.min(100, Math.round((next.total / stage.total) * 100)) : null;
+                const body = (
                   <>
-                    <div className="pipeline-card-top">
-                      <span className="card-label">{stage.label}</span>
-                      {attention > 0 ? <span className="stage-badge">{attention}</span> : null}
-                    </div>
-                    <strong className="stage-total">{stage.total}</strong>
-                    <span className="stage-detail">{inFlight > 0 ? `${inFlight} in progress` : "Nothing in progress"}</span>
+                    <span className="funnel-index">{String(index + 1).padStart(2, "0")}</span>
+                    <span className="funnel-name">{stage.label}</span>
+                    <span className="funnel-meter" aria-hidden="true"><i style={{ width: `${share}%` }} /></span>
+                    <span className="funnel-state">
+                      {inFlight > 0 ? <em className="chip-flow"><b />{inFlight} running</em> : null}
+                      {attention > 0 ? <em className="chip-alert">{attention} to review</em> : null}
+                    </span>
+                    <strong className="funnel-total">{stage.total}</strong>
                   </>
                 );
-                return stage.href ? (
-                  <Link className="pipeline-card" href={stage.href} key={stage.key}>{card}</Link>
-                ) : (
-                  <article className="pipeline-card pipeline-card-static" key={stage.key}>{card}</article>
+                return (
+                  <li className="funnel-step" key={stage.key} style={{ width: `${width}%` }}>
+                    {stage.href ? (
+                      <Link className={`funnel-tier ${attention ? "has-alert" : ""} ${inFlight ? "has-flow" : ""}`} href={stage.href}>{body}</Link>
+                    ) : (
+                      <div className="funnel-tier is-static">{body}</div>
+                    )}
+                    {advance !== null ? <span className="funnel-link"><span className="funnel-beam" />{advance}% advance</span> : null}
+                  </li>
                 );
               })}
               {!pipeline && dashboard.loading ? (
                 <div className="pipeline-loading" aria-label="Loading pipeline"><span /><span /><span /></div>
               ) : null}
-            </div>
+            </ol>
           </section>
 
           <section className="panel provider-panel" aria-labelledby="provider-heading">

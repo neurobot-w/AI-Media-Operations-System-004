@@ -1,5 +1,6 @@
 "use client";
 
+import NicheSwitcher from "@/components/niche-switcher";
 import Link from "next/link";
 import {
   Activity,
@@ -1480,6 +1481,10 @@ function IntelligenceSettings() {
   return (
     <div className="intel-page-single intel-settings-page">
       {feedback ? <Notice message={feedback.message} tone={feedback.tone} onDismiss={() => setFeedback(null)} /> : null}
+      <Panel>
+        <PanelHeading eyebrow="ACTIVE NICHE" title="Switch niche" description={`Currently: ${niche.data?.niche_label ?? "…"}. Research, proposals and editing style follow the niche you pick; the narrator voice stays the same.`} />
+        <NicheSwitcher onSwitched={() => { setNicheDraft(null); setRegionsOverride(null); niche.refresh(); taxonomy.refresh(); }} />
+      </Panel>
       <div className="settings-grid">
         <Panel>
           <PanelHeading eyebrow="RESEARCH SCOPE" title="Niche configuration" description="These settings are snapshotted into each queued run." />

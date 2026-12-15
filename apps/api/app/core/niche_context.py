@@ -32,7 +32,13 @@ async def load_niche_summary(session: AsyncSession) -> dict[str, Any] | None:
             )
         ).all()
     )
+    from app.intelligence.niche_presets import preset_for_active
+
+    preset = preset_for_active(niche.active_niche, niche.niche_label)
     return {
+        "active_niche": niche.active_niche,
+        "label": niche.niche_label,
+        "editing_style": preset.editing_style,
         "target_audience": " ".join((niche.target_audience or "").split()),
         "category_names": [row.name for row in categories if row.name][:MAX_CATEGORY_NAMES],
         "regions": [str(value) for value in (niche.target_regions or [])],
@@ -40,11 +46,19 @@ async def load_niche_summary(session: AsyncSession) -> dict[str, Any] | None:
     }
 
 
-def niche_context_text(summary: dict[str, Any] | None, *, max_len: int = 600) -> str:
+def niche_context_text(
+    summary: dict[str, Any] | None, *, max_len: int = 600, include_editing_style: bool = False
+) -> str:
     """Render a niche summary as a compact style/voice context string."""
     if not summary:
         return ""
     parts: list[str] = []
+    label = str(summary.get("label") or "").strip()
+    if label:
+        parts.append(f"niche: {label}")
+    style = str(summary.get("editing_style") or "").strip()
+    if style and include_editing_style:  # never for audio: narrator voice stays constant
+        parts.append(f"editing style: {style}")
     audience = str(summary.get("target_audience") or "").strip()
     if audience:
         parts.append(f"audience: {audience}")

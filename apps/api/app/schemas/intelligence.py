@@ -123,7 +123,39 @@ class TaxonomyCategoryList(BaseModel):
     count: int
 
 
+class NichePresetOut(BaseModel):
+    slug: str
+    name: str
+    emoji: str
+    tagline: str
+    audience: str
+    focus_areas: list[str]
+    editing_style: str
+    active: bool = False
+
+
+class NichePresetList(BaseModel):
+    items: list[NichePresetOut]
+    active_niche: str
+
+
+class NicheSwitchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    preset_slug: str | None = Field(default=None, max_length=80)
+    custom_label: str | None = Field(default=None, min_length=2, max_length=60)
+
+    @model_validator(mode="after")
+    def need_one(self) -> NicheSwitchRequest:
+        if not self.preset_slug and not (self.custom_label or "").strip():
+            raise ValueError("Choose a preset or type a custom niche.")
+        return self
+
+
 class NicheConfigurationOut(BaseModel):
+    active_niche: str = "history-documentaries"
+    niche_label: str = "History & Documentaries"
+    editing_style: str = ""
     target_audience: str
     target_regions: list[str]
     discovery_windows_days: list[int]
