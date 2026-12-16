@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from typing import Any
 
@@ -15,6 +16,28 @@ from app.services.llm.schema import strict_json_schema
 
 DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 FALLBACK_MODEL = "gemini-flash-latest"
+ROTATION_MODELS = (
+    "gemini-flash-latest",
+    "gemini-3-flash-preview",
+    "gemini-flash-lite-latest",
+    "gemini-3.1-flash-lite-preview",
+)
+# Process-wide: model name -> epoch seconds until it may be tried again.
+_exhausted_until: dict[str, float] = {}
+
+
+def _is_quota_exhausted(response: httpx.Response) -> bool:
+    text = response.text[:4000].lower()
+    return "quota" in text or "resource_exhausted" in text
+
+
+def _retry_seconds(response: httpx.Response) -> float:
+    match = re.search(r"retry in (?:(\d+)h)?(?:(\d+)m)?([\d.]+)s", response.text)
+    if not match:
+        return 3600.0
+    hours, minutes, seconds = (float(part or 0) for part in match.groups())
+    return max(60.0, hours * 3600 + minutes * 60 + seconds)
+
 
 logger = logging.getLogger(__name__)
 
@@ -98,22 +121,7 @@ class GeminiProvider:
         client = self._get_client()
         started = time.perf_counter()
         try:
-            response = await client.post(
-                self._endpoint,
-                headers=self._headers(),
-                json=self._body(request),
-            )
-            if response.status_code == 404 and self.model_name != FALLBACK_MODEL:
-                logger.warning(
-                    "gemini_model_unavailable_using_fallback",
-                    extra={"model": self.model_name, "fallback_model": FALLBACK_MODEL},
-                )
-                self.model_name = FALLBACK_MODEL
-                response = await client.post(
-                    self._endpoint,
-                    headers=self._headers(),
-                    json=self._body(request),
-                )
+            response = await self._post_with_model_rotation(client, request)
             self._raise_for_status(response)
             payload = response.json()
         except ProviderError:
@@ -156,6 +164,43 @@ class GeminiProvider:
             input_tokens=_optional_token_count(usage.get("promptTokenCount")),
             output_tokens=_optional_token_count(usage.get("candidatesTokenCount")),
         )
+
+    async def _post_with_model_rotation(
+        self, client: httpx.AsyncClient, request: LLMRequest
+    ) -> httpx.Response:
+        """POST generateContent, moving to another model on 404 or quota 429.
+
+        Free-tier quotas are counted per model (about 20 requests a day each),
+        so a model that hits its quota is parked until its retry window and the
+        next model in ROTATION_MODELS is tried.
+        """
+        body = self._body(request)
+        tried: set[str] = set()
+        response: httpx.Response | None = None
+        while True:
+            if _exhausted_until.get(self.model_name, 0.0) > time.time():
+                response = None
+            else:
+                tried.add(self.model_name)
+                response = await client.post(self._endpoint, headers=self._headers(), json=body)
+                if response.status_code == 404:
+                    logger.warning("gemini_model_unavailable", extra={"model": self.model_name})
+                    _exhausted_until[self.model_name] = time.time() + 7 * 86400
+                elif response.status_code == 429 and _is_quota_exhausted(response):
+                    logger.warning("gemini_model_quota_exhausted", extra={"model": self.model_name})
+                    _exhausted_until[self.model_name] = time.time() + _retry_seconds(response)
+                else:
+                    return response
+            candidates = [
+                model
+                for model in ROTATION_MODELS
+                if model not in tried and _exhausted_until.get(model, 0.0) <= time.time()
+            ]
+            if not candidates:
+                if response is not None:
+                    return response
+                raise ProviderError(self.name, ErrorCategory.RATE_LIMIT, retryable=False)
+            self.model_name = candidates[0]
 
     async def check_connection(self) -> None:
         client = self._get_client()
