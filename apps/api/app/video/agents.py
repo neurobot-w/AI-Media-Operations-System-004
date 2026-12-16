@@ -16,6 +16,7 @@ from app.core.config import Settings
 from app.video.processing import FFmpegVideoProcessor, VideoProcessingError
 from app.video.subtitles import validate_segments
 from app.video.timeline import (
+    ClipSpec,
     CompiledRenderPlan,
     Finding,
     TimelineDocument,
@@ -697,6 +698,8 @@ class PacingContinuityAgent(BaseAgent):
                         )
                     )
 
+        result.findings.extend(_edit_craft_findings(ctx.timeline, plan.fps, result.data))
+
         # carry technical continuity findings (gaps/overlaps)
         for finding in plan.findings:
             if finding.code in {
@@ -713,6 +716,79 @@ class PacingContinuityAgent(BaseAgent):
             if last_boundary.get("kind") not in {"cut", "dissolve"}:
                 pass  # endings with fades are fine
         return result
+
+
+# Editing craft from the rough-cut, storyboard and ytb-edit-kit references:
+# a fresh visual every few seconds, the payoff on screen by ~0:15, no dead air
+# in the narration. These are advisory notes for the editor, never blockers.
+HELD_SHOT_SECONDS = 8.0
+OPENING_SHOT_SECONDS = 15.0
+DEAD_AIR_SECONDS = 1.2
+
+
+def _edit_craft_findings(
+    timeline: TimelineDocument, fps: float, data: dict[str, Any]
+) -> list[Finding]:
+    findings: list[Finding] = []
+    if fps <= 0:
+        return findings
+    main = sorted(timeline.main_video_clips(), key=lambda clip: clip.start_frame)
+    cutaways = timeline.clips_of_kinds(["b_roll", "graphics", "overlay"])
+
+    def covered(clip: ClipSpec) -> bool:
+        return any(
+            other.start_frame < clip.end_frame and other.end_frame > clip.start_frame
+            for other in cutaways
+        )
+
+    held = [
+        clip
+        for clip in main
+        if clip.duration_frames / fps > HELD_SHOT_SECONDS
+        and not clip.transform.get("motion")
+        and not covered(clip)
+    ]
+    data["held_shots"] = len(held)
+    if held:
+        findings.append(
+            _finding(
+                "info",
+                "visual",
+                "long_held_shots",
+                f"{len(held)} shot(s) hold over {HELD_SHOT_SECONDS:.0f}s with no motion, "
+                "b-roll or graphic; add a cutaway or a slow push so something new "
+                "appears every few seconds.",
+                clips=[clip.label or clip.id for clip in held[:10]],
+            )
+        )
+    if main and main[0].duration_frames / fps > OPENING_SHOT_SECONDS and not covered(main[0]):
+        findings.append(
+            _finding(
+                "info",
+                "narrative",
+                "slow_open",
+                "The opening shot runs past 15s; show the hook's promise on screen before 0:15.",
+            )
+        )
+    narration = sorted(timeline.clips_of_kinds(["narration"]), key=lambda clip: clip.start_frame)
+    gaps = [
+        (current.start_frame - previous.end_frame) / fps
+        for previous, current in zip(narration, narration[1:], strict=False)
+        if (current.start_frame - previous.end_frame) / fps > DEAD_AIR_SECONDS
+    ]
+    data["narration_dead_air_gaps"] = len(gaps)
+    if gaps:
+        findings.append(
+            _finding(
+                "info",
+                "audio",
+                "narration_dead_air",
+                f"{len(gaps)} pause(s) in the narration longer than "
+                f"{DEAD_AIR_SECONDS}s (longest {max(gaps):.1f}s); tighten them or "
+                "cover them with music or ambience.",
+            )
+        )
+    return findings
 
 
 class RenderingDeliveryAgent(BaseAgent):

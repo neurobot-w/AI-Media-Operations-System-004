@@ -60,6 +60,8 @@ from app.storytelling.agents import (
     NarrativeArchitecture,
     NarrativeResearchBrief,
     RetentionBlueprint,
+    SceneAndSequencePlannerAgent,
+    _fallback_chapter,
     estimated_runtime_minutes,
     word_count,
 )
@@ -84,6 +86,34 @@ def _failure_reason(error_summary: dict[str, Any] | None) -> str:
             label = str(stage).replace("_", " ")
             return f"The {label} stage failed: {message or 'no detail recorded'}."[:600]
     return "No failure detail was recorded."
+
+
+def _draft_chapters_from_structure(state: dict[str, Any]) -> list[ChapterDraft]:
+    """Structural narration for every chapter when the model wrote none."""
+    try:
+        architecture = NarrativeArchitecture.model_validate(state["architecture"])
+        brief = NarrativeResearchBrief.model_validate(state["research_brief"])
+        retention = RetentionBlueprint.model_validate(state["retention_blueprint"])
+    except (KeyError, ValueError):
+        return []
+    drafts: list[ChapterDraft] = []
+    for chapter in architecture.chapters:
+        narration = _fallback_chapter(chapter, brief, retention)
+        blocks = []
+        for index, block in enumerate(narration.narration):
+            item = block.model_dump(mode="json")
+            item["block_key"] = f"{chapter.chapter_key}:{block.block_key}"[:100]
+            item["paragraph_order"] = index
+            blocks.append(item)
+        drafts.append(
+            ChapterDraft(
+                chapter_key=chapter.chapter_key,
+                opening=narration.narration[0].text[:1000],
+                blocks=blocks,
+                ending=narration.chapter_ending or chapter.transition_to_next,
+            )
+        )
+    return drafts
 
 
 class ScriptNotFound(LookupError):
@@ -936,15 +966,26 @@ class DocumentaryScriptService:
                     f"A script that is '{project.status}' cannot be approved; wait for "
                     "the run to stop first."
                 )
+            run = (
+                await session.get(ScriptRun, project.active_run_id)
+                if project.active_run_id
+                else None
+            )
+            state = dict(run.state_json or {}) if run else {}
+            reason = _failure_reason(
+                project.error_summary
+                or state.get("error_summary")
+                or (dict(run.error_summary or {}) if run else {})
+            )
             if project.active_version_id is None:
                 raise ScriptConflict(
                     "Nothing was written yet, so there is nothing to approve. "
-                    + _failure_reason(project.error_summary)
+                    + reason
                     + " Retry the run once the issue is fixed."
                 )
             advisories: list[str] = []
             if project.status == "failed":
-                advisories.append("run failed: " + _failure_reason(project.error_summary))
+                advisories.append("run failed: " + reason)
                 chapter_count = int(
                     await session.scalar(
                         select(func.count())
@@ -954,44 +995,50 @@ class DocumentaryScriptService:
                     or 0
                 )
                 if not chapter_count:
-                    run = (
-                        await session.get(ScriptRun, project.active_run_id)
-                        if project.active_run_id
-                        else None
-                    )
-                    state = dict(run.state_json or {}) if run else {}
                     drafts = [
                         ChapterDraft.model_validate(item) for item in state.get("chapters", [])
                     ]
+                    written_by_model = bool(drafts)
+                    if not drafts:
+                        drafts = _draft_chapters_from_structure(state)
                     if not drafts:
                         raise ScriptConflict(
-                            "The run failed before any narration was written, so there is "
-                            "nothing to approve. "
-                            + _failure_reason(project.error_summary)
-                            + " Retry the run once the issue is fixed."
+                            "The run stopped before the story structure existed, so there "
+                            "is nothing to approve. " + reason + " Retry the run."
                         )
+                    scene_plan = dict(state.get("scene_plan") or {})
+                    if not scene_plan.get("scenes") and state.get("architecture"):
+                        planned = await SceneAndSequencePlannerAgent().run(
+                            drafts,
+                            NarrativeArchitecture.model_validate(state["architecture"]),
+                            router=None,
+                            max_output_tokens=self.settings.script_max_output_tokens,
+                        )
+                        scene_plan = planned.output.model_dump(mode="json")
+                    version_id = uuid.UUID(
+                        str(state.get("version_id") or project.active_version_id)
+                    )
+                    project_config = dict(project.config or {})
                     await session.rollback()
                     await self._persist_script_package(
                         project_id=project_id,
-                        version_id=uuid.UUID(
-                            str(state.get("version_id") or project.active_version_id)
-                        ),
-                        config=dict(project.config or {}),
+                        version_id=version_id,
+                        config=project_config,
                         chapters=drafts,
-                        scene_plan=dict(state.get("scene_plan") or {}),
+                        scene_plan=scene_plan,
                         editorial_review=dict(state.get("editorial_review") or {}),
                         integrity_report=dict(state.get("integrity_report") or {}),
                     )
+                    note_suffix = (
+                        "\n[Approved after a failed run: " + reason + "]"
+                        if written_by_model
+                        else "\n[Approved after a failed run: " + reason + " The narration is "
+                        "a structural draft written without a language model; rewrite it "
+                        "before recording.]"
+                    )
                     return await self.approve_project(
                         project_id,
-                        ScriptApprovalIn(
-                            note=(
-                                payload.note.strip()
-                                + "\n[Approved after a failed run: "
-                                + _failure_reason(project.error_summary)
-                                + "]"
-                            )[:3000]
-                        ),
+                        ScriptApprovalIn(note=(payload.note.strip() + note_suffix)[:3000]),
                     )
             elif project.status != "awaiting_final_approval":
                 advisories.append(f"approved while '{project.status}'")

@@ -110,7 +110,7 @@ function toMixDraft(settings: AudioProject["settings"]): MixDraft {
     sample_rate: sampleRate === 44100 || sampleRate === 96000 ? sampleRate : 48000,
     bit_depth: bitDepth === 16 ? 16 : 24,
     target_loudness_lufs:
-      typeof settings.target_loudness_lufs === "number" ? settings.target_loudness_lufs : -16,
+      typeof settings.target_loudness_lufs === "number" ? settings.target_loudness_lufs : -14,
     true_peak_dbtp: typeof settings.true_peak_dbtp === "number" ? settings.true_peak_dbtp : -1.5,
     loudness_range_lu:
       typeof settings.loudness_range_lu === "number" ? settings.loudness_range_lu : 11,

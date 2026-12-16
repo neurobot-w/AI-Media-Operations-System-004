@@ -205,7 +205,7 @@ class Settings(BaseSettings):
     audio_default_sample_rate: int = Field(default=48000, ge=8000, le=192000)
     audio_default_bit_depth: Literal[16, 24] = 24
     audio_default_mp3_bitrate: Literal["96k", "128k", "192k", "256k", "320k"] = "192k"
-    audio_default_loudness_lufs: float = Field(default=-16.0, ge=-36, le=-5)
+    audio_default_loudness_lufs: float = Field(default=-14.0, ge=-36, le=-5)
     audio_default_true_peak_dbtp: float = Field(default=-1.5, ge=-9, le=0)
     audio_default_loudness_range_lu: float = Field(default=11.0, ge=1, le=20)
     audio_max_attempts_per_block: int = Field(default=3, ge=1, le=10)

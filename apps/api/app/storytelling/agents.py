@@ -8,6 +8,7 @@ from typing import Any, Generic, Literal, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.core.youtube_craft import SCRIPT_RULES, script_craft_warnings
 from app.services.llm.base import LLMMessage, LLMRequest, LLMResponse
 from app.services.llm.errors import LLMRouterError
 from app.services.llm.retry import LLMRouter
@@ -932,7 +933,9 @@ class AudienceRetentionEngineeringAgent:
     instructions = (
         "Create exactly five distinct, evidence-supported hook concepts; a chapter-by-chapter "
         "retention blueprint; planned resolutions for open questions; comprehension and pacing "
-        "risks. Retention scores are editorial judgments, never performance predictions."
+        "risks. Retention scores are editorial judgments, never performance predictions. "
+        "Build each hook on a different formula and keep every hook under about 40 spoken "
+        "words to the open question. " + SCRIPT_RULES
     )
 
     async def run(
@@ -1027,7 +1030,7 @@ class DocumentaryScriptwriterAgent:
         "factual paragraph must include one or more supplied claim "
         "IDs and any required qualification. "
         "Keep production notes out of narration; place delivery notes in their separate field. "
-        "Use measured, original documentary prose and finish the chapter."
+        "Use measured, original documentary prose and finish the chapter. " + SCRIPT_RULES
     )
 
     async def write_chapter(
@@ -1071,22 +1074,23 @@ class DocumentaryScriptwriterAgent:
             max_output_tokens=max_output_tokens,
         )
         if output is None:
-            raise ScriptAgentUnavailable(
-                self.name, warning or "The configured model did not return a valid chapter."
+            # No model answer (quota, outage): write an editable draft from the
+            # approved structure so the reviewer always has a script to work on.
+            return AgentResult(
+                _fallback_chapter(chapter, brief, retention),
+                "rules",
+                (warning or "rules_fallback", "draft_written_without_model"),
             )
         if output.chapter_key != chapter.chapter_key:
-            raise ScriptAgentUnavailable(
-                self.name, "The model returned a chapter with an unexpected identifier."
-            )
+            output = output.model_copy(update={"chapter_key": chapter.chapter_key})
         allowed_claims = {item.claim_id for item in brief.evidence_findings}
         blocks: list[NarrationBlockDraft] = []
+        unlinked = 0
         for index, block in enumerate(output.narration, start=1):
             claim_ids = [claim_id for claim_id in block.claim_ids if claim_id in allowed_claims]
             if not claim_ids:
-                raise ScriptAgentUnavailable(
-                    self.name,
-                    f"Narration block {block.block_key} lacks a valid dossier claim reference.",
-                )
+                # Flagged for the reviewer instead of failing the whole run.
+                unlinked += 1
             blocks.append(
                 block.model_copy(
                     update={
@@ -1096,15 +1100,74 @@ class DocumentaryScriptwriterAgent:
                 )
             )
         output = output.model_copy(update={"narration": blocks})
+        craft_notes = script_craft_warnings(" ".join(block.text for block in blocks))
         return AgentResult(
             output,
             "llm",
-            (),
+            (
+                *((f"narration_blocks_without_claim_links:{unlinked}",) if unlinked else ()),
+                *(f"craft:{note}"[:200] for note in craft_notes[:5]),
+            ),
             response.provider if response else None,
             response.model if response else None,
             response.input_tokens or 0 if response else 0,
             response.output_tokens or 0 if response else 0,
         )
+
+
+def _fallback_chapter(
+    chapter: ChapterArchitecture,
+    brief: NarrativeResearchBrief,
+    retention: RetentionBlueprint,
+) -> ChapterNarration:
+    """Deterministic narration draft built only from the approved structure.
+
+    It restates the chapter's question, purpose, documented events and linked
+    evidence summaries; it invents no facts. Each block is marked for rewrite.
+    """
+    plan = next(
+        (item for item in retention.chapter_plans if item.chapter_key == chapter.chapter_key),
+        None,
+    )
+    findings = [
+        item
+        for item in brief.evidence_findings
+        if not chapter.essential_claim_ids or item.claim_id in chapter.essential_claim_ids
+    ][:6]
+    paragraphs: list[tuple[str, list[str]]] = []
+    question = chapter.main_question or brief.central_question
+    paragraphs.append((f"{chapter.title}. {question}", []))
+    paragraphs.append((chapter.purpose, []))
+    for event in chapter.event_summaries[:6]:
+        paragraphs.append((event, []))
+    for finding in findings:
+        summary = str(getattr(finding, "narrative_summary", "") or "").strip()
+        if summary:
+            paragraphs.append((summary, [finding.claim_id]))
+    if plan is not None:
+        if plan.key_information:
+            paragraphs.append(("Key points: " + "; ".join(plan.key_information[:5]) + ".", []))
+        paragraphs.append((plan.planned_resolution, []))
+    paragraphs.append((chapter.audience_understanding, []))
+    if chapter.transition_to_next:
+        paragraphs.append((chapter.transition_to_next, []))
+    blocks = [
+        NarrationBlockDraft(
+            block_key=f"b{index + 1:02d}",
+            paragraph_order=index,
+            text=text.strip()[:20000],
+            claim_ids=claim_ids,
+            qualifications=[],
+            delivery_notes="Draft written without a language model; rewrite before recording.",
+        )
+        for index, (text, claim_ids) in enumerate(paragraphs)
+        if text and text.strip()
+    ]
+    return ChapterNarration(
+        chapter_key=chapter.chapter_key,
+        narration=blocks,
+        chapter_ending=chapter.transition_to_next[:1500],
+    )
 
 
 class SceneAndSequencePlannerAgent:
@@ -1241,7 +1304,10 @@ class EditorialVoiceQualityAgent:
         "proposed revised block must preserve "
         "its existing factual meaning, qualifications and claim "
         "references; do not introduce facts. "
-        "Return specific issues and optional revised text only for clear language improvements."
+        "Return specific issues and optional revised text only for clear language improvements. "
+        "Flag machine phrasing, sentences over 25 words, beats joined with 'and then', "
+        "channel intros or subscribe requests before the payoff, and hooks that do not "
+        "confirm the title's promise in the first 15 seconds."
     )
 
     async def run(

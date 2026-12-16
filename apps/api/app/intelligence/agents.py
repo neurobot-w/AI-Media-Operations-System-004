@@ -9,6 +9,13 @@ from typing import TypeVar
 
 from pydantic import BaseModel
 
+from app.core.youtube_craft import (
+    TITLE_RULES,
+    clean_subject,
+    fit_title,
+    lint_title,
+    rank_titles,
+)
 from app.intelligence.deduplication import lexical_similarity
 from app.intelligence.scoring import (
     DimensionAssessment,
@@ -597,7 +604,7 @@ class ContentStrategistAgent:
         "'Overview of' or 'The History of' unless it is a real curiosity gap. "
         "Provide five distinct title concepts using different hook types "
         "(question, stakes, contrarian, countdown/number, insider secret). "
-        "Open the storytelling approach with a first-ten-seconds hook."
+        "Open the storytelling approach with a first-ten-seconds hook. " + TITLE_RULES
     )
 
     def __init__(self, router: LLMRouter | None = None) -> None:
@@ -651,8 +658,20 @@ class ContentStrategistAgent:
         if model_output is not None:
             valid_refs = _filter_evidence(model_output.evidence_ids, allowed)
             valid_research_refs = _filter_evidence(model_output.research_plan.evidence_ids, allowed)
+            ranked = sorted(
+                (
+                    concept.model_copy(update={"title": fit_title(concept.title)})
+                    for concept in model_output.title_concepts
+                ),
+                key=lambda concept: -lint_title(concept.title).score,
+            )
+            working_title = fit_title(model_output.working_title)
+            if ranked and lint_title(working_title).score < lint_title(ranked[0].title).score:
+                working_title = ranked[0].title
             result = model_output.model_copy(
                 update={
+                    "working_title": working_title,
+                    "title_concepts": ranked,
                     "evidence_ids": valid_refs,
                     "research_plan": model_output.research_plan.model_copy(
                         update={"evidence_ids": valid_research_refs}
@@ -682,27 +701,36 @@ class ContentStrategistAgent:
     @staticmethod
     def _template_fallback(payload: _ProposalAgentInput) -> DocumentaryProposalContent:
         topic = payload.topic.strip()[:480]
-        short_topic = topic[:45].rstrip() or "History"
+        short_topic = clean_subject(topic) or "History"
         focus = (
             payload.story_angle
             or f"How {topic} developed and why its context merits further research."
         )
+        year_match = re.search(r"\b(1[0-9]{3}|20[0-9]{2})\b", topic)
+        year = year_match.group(1) if year_match else ""
         if payload.niche_label.startswith("History"):
-            title_stems = [
-                f"How {short_topic} Changed the Course of History",
-                f"The Decisions That Shaped {short_topic}",
-                f"Why {short_topic} Still Matters Today",
-                f"The Forces Behind {short_topic}",
-                f"{short_topic}: The Story Behind the Turning Point",
+            candidates = [
+                f"{year}: The Year {short_topic} Changed Everything" if year else "",
+                f"Why {short_topic} Happened (And Who Paid)",
+                f"{short_topic}: The Decision Nobody Saw Coming",
+                f"What Really Happened at {short_topic}?",
+                f"{short_topic} in {year}: What the Records Show" if year else "",
+                f"The Hidden Cost of {short_topic}",
+                f"The Untold Story of {short_topic}",
+                f"Who Really Decided {short_topic}?",
             ]
         else:
-            title_stems = [
+            candidates = [
+                f"{short_topic}: What the Evidence Really Shows",
+                f"Can {short_topic} Be Explained? We Checked",
+                f"The {short_topic} Story Everyone Gets Wrong",
+                f"Why {short_topic} Is Back in the News",
                 f"What Nobody Tells You About {short_topic}",
-                f"{short_topic}: The Real Story Behind the Headlines",
-                f"Why Everyone Is Suddenly Talking About {short_topic}",
-                f"The Biggest Mistake Around {short_topic}",
-                f"Inside {short_topic}: What Really Happened",
+                f"{short_topic}: The Questions Still Unanswered",
             ]
+        title_stems = [
+            check.title for check in rank_titles([fit_title(item) for item in candidates if item])
+        ][:5]
         titles = [
             ProposalTitle(
                 title=title,
