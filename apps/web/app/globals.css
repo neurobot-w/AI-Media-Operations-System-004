@@ -1406,3 +1406,29 @@ a.mc-queue-item:hover { border-color: #5c4f35; transform: translateX(2px); }
 @media (prefers-reduced-motion: reduce) {
   .mc-hero-grid, .mc-gauge, .mc-node-ring, .mc-link i, .mc-kpi::after { animation: none !important; }
 }
+
+/* Discovery pulse: live status of the niche's fresh-opportunity search */
+.discovery-pulse {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 18px;
+  padding: 14px 18px;
+  border: 1px solid rgba(94, 234, 212, 0.22);
+  border-radius: 14px;
+  background: linear-gradient(110deg, rgba(20, 184, 166, 0.10), rgba(15, 23, 42, 0.35) 60%);
+}
+.discovery-pulse[data-state="failed"],
+.discovery-pulse[data-state="partial"] { border-color: rgba(251, 191, 36, 0.35); }
+.discovery-pulse-icon {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  color: #5eead4;
+  background: rgba(94, 234, 212, 0.10);
+}
+.discovery-pulse-copy { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.discovery-pulse-copy strong { font-size: 14px; }
+.discovery-pulse-copy span { font-size: 12px; opacity: 0.7; }

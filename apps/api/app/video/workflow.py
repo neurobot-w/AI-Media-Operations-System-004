@@ -1987,11 +1987,11 @@ class VideoEditingService:
                     status_code=409,
                     code="no_final_render",
                 )
+            advisories: list[str] = []
+            # QA and packaging findings are advisory: the reviewer sees why and decides.
             if qa_report is None or str(qa_report.status) not in {"passed", "needs_attention"}:
-                raise VideoWorkflowError(
-                    "Final QA has not passed; the video cannot be approved yet.",
-                    status_code=409,
-                    code="qa_not_passed",
+                advisories.append(
+                    "final QA " + (str(qa_report.status) if qa_report is not None else "not run")
                 )
             package = await self.db.scalar(
                 select(VideoDeliveryPackage).where(
@@ -2000,11 +2000,14 @@ class VideoEditingService:
                 )
             )
             if package is None:
-                raise VideoWorkflowError(
-                    "Delivery package missing; build it before approval.",
-                    status_code=409,
-                    code="package_missing",
-                )
+                advisories.append("delivery package not built")
+            if advisories:
+                note = (
+                    (note or "").strip()
+                    + "\n[Approved with advisories: "
+                    + "; ".join(advisories)
+                    + "]"
+                ).strip()
         approval = VideoApproval(
             id=uuid.uuid4(),
             video_project_id=project.id,

@@ -224,8 +224,13 @@ class TrendDiscoveryAgent:
         max_queries: int,
         hot_templates: tuple[str, ...] | None = None,
         evergreen_templates: tuple[str, ...] | None = None,
+        rotation: int = 0,
     ) -> list[str]:
         """Plan search queries, alternating evergreen and 'hot right now' phrasing.
+
+        ``rotation`` (the number of earlier runs in this niche) shifts which
+        categories lead and which phrasing each gets, so every refresh searches
+        new angles instead of repeating the first run's queries.
 
         Templates come from the active niche preset, so a football niche searches
         for transfer news and a trading niche for market moves instead of history.
@@ -246,7 +251,11 @@ class TrendDiscoveryAgent:
             add(topic)
         evergreen: list[str] = []
         hot: list[str] = []
-        index_by_name = 0
+        index_by_name = max(0, rotation)
+        named = [c for c in categories if str(c.get("name", "")).strip()]
+        if named:
+            shift = (max(0, rotation) * max(1, limit // 2)) % len(named)
+            categories = named[shift:] + named[:shift]
         for category in categories:
             name = str(category.get("name", "")).strip()
             if not name:

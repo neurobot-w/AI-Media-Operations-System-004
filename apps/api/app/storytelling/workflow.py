@@ -428,11 +428,12 @@ class ScriptDevelopmentWorkflow:
             )
             chapter_words = sum(len(block.text.split()) for block in draft.blocks)
             minimum_words = max(25, int(chapter.word_allocation * 0.35))
+            short_warning: tuple[str, ...] = ()
             if chapter_words < minimum_words:
-                raise ScriptAgentUnavailable(
-                    self.scriptwriter_agent.name,
-                    f"Chapter {chapter.chapter_key} is incomplete "
-                    f"({chapter_words} words; allocation {chapter.word_allocation}).",
+                # A short chapter is flagged for the reviewer, not a run failure.
+                short_warning = (
+                    f"chapter_{chapter.chapter_key}_short:{chapter_words}_of_"
+                    f"{chapter.word_allocation}_words",
                 )
             chapters.append(draft)
             completed.add(chapter.chapter_key)
@@ -443,7 +444,7 @@ class ScriptDevelopmentWorkflow:
                 "input_tokens": int(state.get("input_tokens", 0)) + result.input_tokens,
                 "output_tokens": int(state.get("output_tokens", 0)) + result.output_tokens,
                 "reserved_output_tokens": int(state.get("reserved_output_tokens", 0)) + max_output,
-                "warnings": self._merge_warnings(state, result.warnings),
+                "warnings": self._merge_warnings(state, result.warnings + short_warning),
             }
             await self._record_agent(
                 state, self.scriptwriter_agent.name, result, subtask=chapter.chapter_key
@@ -461,22 +462,29 @@ class ScriptDevelopmentWorkflow:
             ) >= self.service.settings.script_model_output_token_budget and len(completed) < len(
                 architecture.chapters
             ):
-                raise ScriptAgentUnavailable(
-                    self.scriptwriter_agent.name,
-                    (
-                        "The configured output-token budget was exhausted before "
-                        "all chapters were completed."
+                # Keep what was written and let the reviewer decide.
+                state = {
+                    **state,
+                    "warnings": self._merge_warnings(
+                        state, ("output_token_budget_exhausted_before_all_chapters",)
                     ),
-                )
-        return {"chapters": [item.model_dump(mode="json") for item in chapters]}
+                }
+                break
+        return {
+            "chapters": [item.model_dump(mode="json") for item in chapters],
+            "warnings": list(state.get("warnings", [])),
+            "model_call_count": int(state.get("model_call_count", 0)),
+            "input_tokens": int(state.get("input_tokens", 0)),
+            "output_tokens": int(state.get("output_tokens", 0)),
+            "reserved_output_tokens": int(state.get("reserved_output_tokens", 0)),
+        }
 
     async def _scene_sequence_planner(self, state: ScriptState) -> ScriptState:
         context = state["context"]
         chapters = [ChapterDraft.model_validate(item) for item in state.get("chapters", [])]
-        expected = len(state.get("architecture", {}).get("chapters", []))
-        if len(chapters) < expected:
+        if not chapters:
             raise ScriptAgentUnavailable(
-                self.scene_agent.name, "The complete script is required before scene planning."
+                self.scene_agent.name, "No chapters were written, so there is nothing to plan."
             )
         result = await self.scene_agent.run(
             chapters,

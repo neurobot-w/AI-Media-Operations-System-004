@@ -317,6 +317,17 @@ async def enqueue_discovery(
     return run
 
 
+@router.post(
+    "/discovery/refresh", response_model=DiscoveryRunOut, status_code=http_status.HTTP_202_ACCEPTED
+)
+async def refresh_discovery(
+    request: Request,
+    force: bool = Query(default=True),
+) -> DiscoveryRunOut:
+    """Search for fresh opportunities in the active niche (reuses an active run)."""
+    return await _service(request).refresh_discovery(force=force)
+
+
 @router.get("/discovery/runs", response_model=DiscoveryRunList)
 async def list_discovery_runs(
     request: Request,
