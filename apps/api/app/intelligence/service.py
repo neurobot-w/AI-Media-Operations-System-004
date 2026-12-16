@@ -22,6 +22,7 @@ from app.intelligence.niche_presets import (
     resolve_preset,
     slugify,
 )
+from app.intelligence.niche_scope import _niche_run_ids, active_niche_slug
 from app.intelligence.taxonomy import DEFAULT_WEIGHTS, seed_defaults, taxonomy_payload
 from app.models import (
     ApiUsageEvent,
@@ -922,6 +923,7 @@ class IntelligenceService:
             config_snapshot = await self._configuration_snapshot(session)
             run = DiscoveryRun(
                 status="queued",
+                niche_slug=str(config_snapshot["niche"]["active_niche"]),
                 triggered_by=triggered_by,
                 request_data=self._safe_request_data(request_data),
                 config_snapshot=config_snapshot,
@@ -977,11 +979,20 @@ class IntelligenceService:
     async def list_runs(self, *, limit: int = 20, offset: int = 0) -> DiscoveryRunList:
         await self.bootstrap()
         async with self.database.session_factory() as session:
-            total = int(await session.scalar(select(func.count()).select_from(DiscoveryRun)) or 0)
+            active = await active_niche_slug(session)
+            total = int(
+                await session.scalar(
+                    select(func.count())
+                    .select_from(DiscoveryRun)
+                    .where(DiscoveryRun.niche_slug == active)
+                )
+                or 0
+            )
             rows = list(
                 (
                     await session.scalars(
                         select(DiscoveryRun)
+                        .where(DiscoveryRun.niche_slug == active)
                         .order_by(DiscoveryRun.created_at.desc())
                         .limit(limit)
                         .offset(offset)
@@ -1074,6 +1085,7 @@ class IntelligenceService:
                     key = f"schedule:{schedule.id}:{due_at.isoformat()}"
                     run = DiscoveryRun(
                         status="queued",
+                        niche_slug=str(config_snapshot["niche"]["active_niche"]),
                         triggered_by="schedule",
                         request_data=self._safe_request_data(schedule.config or {}),
                         config_snapshot=config_snapshot,
@@ -1102,6 +1114,8 @@ class IntelligenceService:
                                 select(CompetitorChannel.id).where(
                                     CompetitorChannel.enabled.is_(True),
                                     CompetitorChannel.platform == "youtube",
+                                    CompetitorChannel.niche_slug
+                                    == str(config_snapshot["niche"]["active_niche"]),
                                 )
                             )
                         ).all()
@@ -1231,6 +1245,9 @@ class IntelligenceService:
     ) -> OpportunityList:
         await self.bootstrap()
         filters = []
+        async with self.database.session_factory() as session:
+            active = await active_niche_slug(session)
+        filters.append(TopicCandidate.run_id.in_(_niche_run_ids(active)))
         if run_id is not None:
             filters.append(TopicCandidate.run_id == run_id)
         if category_slug:
@@ -1409,8 +1426,11 @@ class IntelligenceService:
         candidate_id: uuid.UUID | None = None,
     ) -> ProposalList:
         await self.bootstrap()
-        statement = select(DocumentaryProposal)
-        count_statement = select(func.count()).select_from(DocumentaryProposal)
+        async with self.database.session_factory() as session:
+            active = await active_niche_slug(session)
+        niche_filter = DocumentaryProposal.run_id.in_(_niche_run_ids(active))
+        statement = select(DocumentaryProposal).where(niche_filter)
+        count_statement = select(func.count()).select_from(DocumentaryProposal).where(niche_filter)
         if status:
             statement = statement.where(DocumentaryProposal.status == status)
             count_statement = count_statement.where(DocumentaryProposal.status == status)

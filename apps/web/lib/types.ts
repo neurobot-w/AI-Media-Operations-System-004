@@ -2198,3 +2198,23 @@ export interface ShortsRun {
   completed_at: string | null;
   nodes: string[];
 }
+
+export interface CompetitorSuggestion {
+  channel_id: string;
+  channel_url: string;
+  name: string;
+  handle: string | null;
+  thumbnail_url: string | null;
+  subscriber_count: number | null;
+  matched_videos: number;
+  sample_titles: string[];
+}
+
+export interface CompetitorSuggestionList {
+  niche_slug: string;
+  niche_label: string;
+  query: string;
+  configured: boolean;
+  items: CompetitorSuggestion[];
+  message: string | null;
+}

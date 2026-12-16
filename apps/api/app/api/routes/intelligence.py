@@ -14,6 +14,7 @@ from app.schemas.intelligence import (
     CompetitorCreate,
     CompetitorList,
     CompetitorOut,
+    CompetitorSuggestionList,
     CompetitorUpdate,
     CompetitorVideosPage,
     ConnectorStatusResponse,
@@ -209,6 +210,11 @@ async def list_competitors(
     offset: int = Query(default=0, ge=0),
 ) -> CompetitorList:
     return await _competitors(_service(request)).list(limit=limit, offset=offset)
+
+
+@router.get("/competitors/suggestions", response_model=CompetitorSuggestionList)
+async def suggest_competitors(request: Request) -> CompetitorSuggestionList:
+    return await _competitors(_service(request)).suggest()
 
 
 @router.post("/competitors", response_model=CompetitorOut, status_code=http_status.HTTP_201_CREATED)

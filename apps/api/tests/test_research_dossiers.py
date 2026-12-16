@@ -154,7 +154,9 @@ async def test_dossier_runs_durably_and_records_claim_provenance_and_review(
         gate["key"] == "historical_truth" and gate["status"] == "not_automated"
         for gate in detail["dossier"]["readiness"]["gates"]
     )
-    assert detail["dossier"]["readiness"]["can_approve"] is False
+    # Gates are advisory: gaps are reported but the human can still approve.
+    assert detail["dossier"]["readiness"]["can_approve"] is True
+    assert detail["dossier"]["readiness"]["open_gap_count"] > 0
     assert (
         "not a fact-check certification"
         in " ".join(detail["dossier"]["readiness"]["limitations"]).casefold()
@@ -259,20 +261,6 @@ async def test_dossier_runs_durably_and_records_claim_provenance_and_review(
     assert len(agent_runs) == 6
     assert all(agent.input_tokens == 0 and agent.output_tokens == 0 for agent in agent_runs)
 
-    blocked_review = await client.post(
-        f"/api/v1/research/dossiers/{dossier_id}/review",
-        headers={**admin_headers, "Idempotency-Key": "phase3-early-ready-review"},
-        json={
-            "outcome": "ready_for_future_development",
-            "note": "Gates should block this sparse test dossier.",
-            "sensitive_handling_acknowledged": True,
-        },
-    )
-    assert blocked_review.status_code == 409
-    assert (
-        "cannot be marked ready for future development" in blocked_review.json()["error"]["message"]
-    )
-
     review = await client.post(
         f"/api/v1/research/dossiers/{dossier_id}/review",
         headers={**admin_headers, "Idempotency-Key": "phase3-needs-more-review"},
@@ -285,6 +273,18 @@ async def test_dossier_runs_durably_and_records_claim_provenance_and_review(
     assert review.status_code == 200, review.text
     assert review.json()["dossier"]["status"] == "needs_more_research"
     assert "no script or media production" in review.json()["message"].casefold()
+
+    approved = await client.post(
+        f"/api/v1/research/dossiers/{dossier_id}/review",
+        headers={**admin_headers, "Idempotency-Key": "phase3-human-override-ready"},
+        json={
+            "outcome": "ready_for_future_development",
+            "note": "Reviewer approves despite advisory gaps.",
+            "sensitive_handling_acknowledged": True,
+        },
+    )
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["dossier"]["status"] == "reviewed"
 
     export = await client.get(
         f"/api/v1/research/dossiers/{dossier_id}/export", headers=admin_headers

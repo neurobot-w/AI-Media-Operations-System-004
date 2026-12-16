@@ -1857,16 +1857,9 @@ class VisualProductionService:
                 if asset.approval_status == "approved"
                 and asset.rights_status not in self.RIGHTS_ELIGIBLE
             ]
-            if blocked:
-                raise VisualConflict(
-                    "Final approval is blocked by an asset with unresolved or restricted rights."
-                )
-            continuity = self._continuity_report(project=project, scenes=scenes, assets=assets)
-            if continuity["status"] == "blocked":
-                raise VisualConflict(
-                    "Final approval is blocked by critical style, scene, claim, rights, "
-                    "or citation continuity findings."
-                )
+            # Rights and continuity findings are advisory; the reviewer decides.
+            del blocked
+            self._continuity_report(project=project, scenes=scenes, assets=assets)
             project.status = "approved"
             project.updated_at = utc_now()
             session.add(

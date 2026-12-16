@@ -1,6 +1,7 @@
 "use client";
 
 import NicheSwitcher from "@/components/niche-switcher";
+import ProviderControls from "@/components/provider-controls";
 import Link from "next/link";
 import {
   Activity,
@@ -29,6 +30,7 @@ import {
   RefreshCw,
   Scissors,
   Search,
+  Trash2,
   Send,
   Settings2,
   ShieldCheck,
@@ -45,6 +47,8 @@ import {
   ApiError,
   cancelDiscoveryRun,
   createCompetitor,
+  deleteCompetitor,
+  suggestCompetitors,
   createTaxonomyCategory,
   enqueueDiscovery,
   generateProposals,
@@ -81,6 +85,7 @@ import VisualProductionStudio from "@/components/visual-production-studio";
 import type {
   Competitor,
   CompetitorAnalysis,
+  CompetitorSuggestionList,
   CompetitorVideo,
   DiscoveryRun,
   DiscoveryRunDetail,
@@ -252,6 +257,27 @@ function statusLabel(value: string): string {
   return value.replaceAll("_", " ");
 }
 
+function ActiveNicheBadge() {
+  const [label, setLabel] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    const load = () => {
+      void getNicheConfiguration()
+        .then((config) => { if (active) setLabel(config.niche_label); })
+        .catch(() => undefined);
+    };
+    load();
+    window.addEventListener("niche-switched", load);
+    return () => { active = false; window.removeEventListener("niche-switched", load); };
+  }, []);
+  if (!label) return null;
+  return (
+    <span className="niche-scope-badge" data-testid="niche-scope-badge" title="Every section shows data for this niche only">
+      <span className="niche-scope-dot" />Niche · {label}
+    </span>
+  );
+}
+
 function AppShell({
   section,
   children,
@@ -333,7 +359,7 @@ function AppShell({
         <p className="nav-section-label">WORKSPACE</p>
         <nav aria-label="Main navigation" className="main-navigation">
           <Link className="nav-link" href="/">
-            <Gauge size={17} strokeWidth={1.8} /><span>System Dashboard</span>
+            <Gauge size={17} strokeWidth={1.8} /><span>Mission Control</span>
           </Link>
         </nav>
         <p className="nav-section-label intel-nav-label">INTELLIGENCE</p>
@@ -367,6 +393,7 @@ function AppShell({
             <Link href="/">Workspace</Link><ChevronRight size={14} /><strong>{meta.title}</strong>
           </div>
           <div className="topbar-actions">
+            <ActiveNicheBadge />
             <span className="environment-tag"><span />{environmentTag}</span>
             {onRefresh ? (
               <button
@@ -768,12 +795,15 @@ function CompetitorObservatory() {
   const competitors = useRemote(loadCompetitors);
   const [channelUrl, setChannelUrl] = useState("");
   const [channelName, setChannelName] = useState("");
-  const [category, setCategory] = useState("History and geopolitics");
+  const [category, setCategory] = useState("");
   const [priority, setPriority] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ tone: "success" | "error"; message: string } | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [suggestions, setSuggestions] = useState<CompetitorSuggestionList | null>(null);
+  const [suggesting, setSuggesting] = useState(false);
+  const [addingUrl, setAddingUrl] = useState<string | null>(null);
   const [detailResult, setDetailResult] = useState<{
     id: string;
     videos?: CompetitorVideo[];
@@ -809,7 +839,7 @@ function CompetitorObservatory() {
       const result = await createCompetitor({
         channel_url: channelUrl.trim(),
         name: channelName.trim() || undefined,
-        category: category.trim() || "Uncategorised",
+        category: category.trim() || suggestions?.niche_label || "Uncategorised",
         priority,
       });
       setChannelUrl("");
@@ -821,6 +851,49 @@ function CompetitorObservatory() {
       setFeedback({ tone: "error", message: errorMessage(reason) });
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handleRemove(competitorId: string, name: string) {
+    if (!window.confirm(`Stop tracking ${name}? Its stored video sample is removed too.`)) return;
+    setBusyId(competitorId);
+    setFeedback(null);
+    try {
+      await deleteCompetitor(competitorId);
+      if (selectedId === competitorId) setSelectedId(null);
+      setFeedback({ tone: "success", message: `${name} was removed from the watchlist.` });
+      competitors.refresh();
+    } catch (reason) {
+      setFeedback({ tone: "error", message: errorMessage(reason) });
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleSuggest() {
+    setSuggesting(true);
+    setFeedback(null);
+    try {
+      setSuggestions(await suggestCompetitors());
+    } catch (reason) {
+      setFeedback({ tone: "error", message: errorMessage(reason) });
+    } finally {
+      setSuggesting(false);
+    }
+  }
+
+  async function handleAddSuggestion(url: string, name: string) {
+    setAddingUrl(url);
+    setFeedback(null);
+    try {
+      await createCompetitor({ channel_url: url, name, category: suggestions?.niche_label ?? "Uncategorised" });
+      setSuggestions((current) => current ? { ...current, items: current.items.filter((item) => item.channel_url !== url) } : current);
+      setFeedback({ tone: "success", message: `${name} was added to the watchlist.` });
+      competitors.refresh();
+    } catch (reason) {
+      setFeedback({ tone: "error", message: errorMessage(reason) });
+    } finally {
+      setAddingUrl(null);
     }
   }
 
@@ -853,7 +926,7 @@ function CompetitorObservatory() {
           />
           {competitors.loading && !competitors.data ? <LoadingRows /> : null}
           {!competitors.loading && competitors.data?.items.length === 0 ? (
-            <EmptyState icon={Users} title="No tracked channels yet" description="Add a public YouTube channel URL. A refresh only occurs when you request it or an enabled schedule runs." />
+            <EmptyState icon={Users} title="No tracked channels in this niche yet" description="Find channels for the active niche, or add a public YouTube channel URL yourself." />
           ) : null}
           <div className="competitor-list">
             {(competitors.data?.items ?? []).map((competitor) => (
@@ -863,6 +936,7 @@ function CompetitorObservatory() {
                 key={competitor.id}
                 onDetails={() => setSelectedId((current) => current === competitor.id ? null : competitor.id)}
                 onRefresh={() => void handleRefresh(competitor.id)}
+                onRemove={() => void handleRemove(competitor.id, competitor.name)}
                 refreshing={busyId === competitor.id}
               />
             ))}
@@ -895,11 +969,34 @@ function CompetitorObservatory() {
       </div>
       <div className="intel-side-column">
         <Panel>
+          <PanelHeading eyebrow="NICHE DISCOVERY" title="Find competitors in this niche" description="Searches recent YouTube uploads for the active niche and groups them by channel." />
+          <button className="primary-button intel-primary-button" data-testid="suggest-competitors" disabled={suggesting} onClick={() => void handleSuggest()} type="button">
+            {suggesting ? <LoaderCircle className="spin" size={15} /> : <Search size={15} />}
+            {suggesting ? "Searching…" : "Find niche competitors"}
+          </button>
+          {suggestions?.message ? <p className="intel-muted suggestion-message">{suggestions.message}</p> : null}
+          {suggestions?.items.length ? (
+            <ul className="competitor-suggestions">
+              {suggestions.items.map((item) => (
+                <li key={item.channel_id}>
+                  <div>
+                    <strong>{item.name}</strong>
+                    <span className="intel-muted">{item.matched_videos} matching uploads · {formatCount(item.subscriber_count)} subscribers</span>
+                  </div>
+                  <button className="intel-secondary-button" disabled={addingUrl === item.channel_url} onClick={() => void handleAddSuggestion(item.channel_url, item.name)} type="button">
+                    {addingUrl === item.channel_url ? <LoaderCircle className="spin" size={14} /> : <Plus size={14} />}Track
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </Panel>
+        <Panel>
           <PanelHeading eyebrow="WATCHLIST MANAGEMENT" title="Add a competitor" description="Add a public channel URL; metadata refresh is a separate action." />
           <form className="intel-form" onSubmit={(event) => void handleCreate(event)}>
             <label>Public YouTube channel URL<input autoComplete="url" onChange={(event) => setChannelUrl(event.target.value)} placeholder="https://www.youtube.com/@channel" required type="url" value={channelUrl} /></label>
             <label>Display name <span>optional</span><input maxLength={300} onChange={(event) => setChannelName(event.target.value)} placeholder="Channel name" value={channelName} /></label>
-            <label>Research category<input maxLength={120} onChange={(event) => setCategory(event.target.value)} value={category} /></label>
+            <label>Research category <span>optional</span><input maxLength={120} onChange={(event) => setCategory(event.target.value)} placeholder="Defaults to the active niche" value={category} /></label>
             <label className="intel-checkbox-label"><input checked={priority} onChange={(event) => setPriority(event.target.checked)} type="checkbox" /> Mark as a priority channel</label>
             <button className="primary-button intel-primary-button" disabled={submitting} type="submit">
               {submitting ? <LoaderCircle className="spin" size={15} /> : <Plus size={15} />}
@@ -925,12 +1022,14 @@ function CompetitorCard({
   detailOpen,
   refreshing,
   onRefresh,
+  onRemove,
   onDetails,
 }: {
   competitor: Competitor;
   detailOpen: boolean;
   refreshing: boolean;
   onRefresh: () => void;
+  onRemove: () => void;
   onDetails: () => void;
 }) {
   return (
@@ -952,6 +1051,9 @@ function CompetitorCard({
           <button className="intel-secondary-button" disabled={refreshing} onClick={onRefresh} type="button">
             {refreshing ? <LoaderCircle className="spin" size={14} /> : <RefreshCw size={14} />}
             Refresh
+          </button>
+          <button aria-label={`Remove ${competitor.name}`} className="intel-secondary-button competitor-remove-button" data-testid="remove-competitor" disabled={refreshing} onClick={onRemove} type="button">
+            <Trash2 size={14} />Remove
           </button>
           <button aria-expanded={detailOpen} className="intel-text-button" onClick={onDetails} type="button">
             {detailOpen ? "Hide sample" : "View sample"}<ArrowRight size={13} />
@@ -1485,6 +1587,7 @@ function IntelligenceSettings() {
         <PanelHeading eyebrow="ACTIVE NICHE" title="Switch niche" description={`Currently: ${niche.data?.niche_label ?? "…"}. Research, proposals and editing style follow the niche you pick; the narrator voice stays the same.`} />
         <NicheSwitcher onSwitched={() => { setNicheDraft(null); setRegionsOverride(null); niche.refresh(); taxonomy.refresh(); }} />
       </Panel>
+      <ProviderControls />
       <div className="settings-grid">
         <Panel>
           <PanelHeading eyebrow="RESEARCH SCOPE" title="Niche configuration" description="These settings are snapshotted into each queued run." />

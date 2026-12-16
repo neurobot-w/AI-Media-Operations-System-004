@@ -13,6 +13,8 @@ from app.connectors.base import ConnectorError
 from app.connectors.youtube.data_api import YouTubeDataAPI
 from app.database.engine import Database
 from app.intelligence.agents import CompetitorAnalysisAgent
+from app.intelligence.niche_presets import preset_for_active
+from app.intelligence.niche_scope import active_niche_slug
 from app.intelligence.types import (
     CompetitorAnalysisInput,
     CompetitorChannelObservation,
@@ -24,6 +26,8 @@ from app.schemas.intelligence import (
     CompetitorCreate,
     CompetitorList,
     CompetitorOut,
+    CompetitorSuggestion,
+    CompetitorSuggestionList,
     CompetitorUpdate,
     CompetitorVideoOut,
     CompetitorVideosPage,
@@ -68,10 +72,20 @@ class CompetitorService:
                     CompetitorChannel.channel_url == channel_url,
                 )
             )
+            active = await active_niche_slug(session)
             if existing is not None:
-                raise ValueError("This channel is already on the competitor watchlist.")
+                if existing.niche_slug == active:
+                    raise ValueError("This channel is already on the competitor watchlist.")
+                # The channel is tracked for another niche: move it to the active one.
+                existing.niche_slug = active
+                existing.enabled = True
+                existing.updated_at = datetime.now(UTC)
+                await session.commit()
+                await session.refresh(existing)
+                return self._channel_out(existing, 0)
             row = CompetitorChannel(
                 platform="youtube",
+                niche_slug=active,
                 external_id=external_id,
                 channel_url=channel_url,
                 handle=identifier if mode == "forHandle" else None,
@@ -92,8 +106,14 @@ class CompetitorService:
 
     async def list(self, *, limit: int = 50, offset: int = 0) -> CompetitorList:
         async with self.database.session_factory() as session:
+            active = await active_niche_slug(session)
             total = int(
-                await session.scalar(select(func.count()).select_from(CompetitorChannel)) or 0
+                await session.scalar(
+                    select(func.count())
+                    .select_from(CompetitorChannel)
+                    .where(CompetitorChannel.niche_slug == active)
+                )
+                or 0
             )
             rows = list(
                 (
@@ -102,6 +122,7 @@ class CompetitorService:
                         .outerjoin(
                             CompetitorVideo, CompetitorVideo.competitor_id == CompetitorChannel.id
                         )
+                        .where(CompetitorChannel.niche_slug == active)
                         .group_by(CompetitorChannel.id)
                         .order_by(CompetitorChannel.priority.desc(), CompetitorChannel.name.asc())
                         .limit(limit)
@@ -155,6 +176,67 @@ class CompetitorService:
                 or 0
             )
             return self._channel_out(row, count)
+
+    async def suggest(self, *, limit: int = 8) -> CompetitorSuggestionList:
+        """Channels publishing in the active niche that are not watched yet."""
+        async with self.database.session_factory() as session:
+            config = await session.get(NicheConfiguration, "default")
+            active = await active_niche_slug(session)
+            preset = preset_for_active(active, config.niche_label if config else None)
+            watched = set(
+                (
+                    await session.scalars(
+                        select(CompetitorChannel.external_id).where(
+                            CompetitorChannel.niche_slug == active,
+                            CompetitorChannel.external_id.is_not(None),
+                        )
+                    )
+                ).all()
+            )
+        keywords = [preset.name, *preset.default_keywords[:2]]
+        query = " ".join(dict.fromkeys(word for word in keywords if word))[:200]
+        base = CompetitorSuggestionList(
+            niche_slug=active, niche_label=preset.name, query=query, configured=False, items=[]
+        )
+        if not self.youtube.configured:
+            base.message = (
+                "Add YOUTUBE_DATA_API_KEY to search YouTube for channels in this niche. "
+                "You can still add competitors manually."
+            )
+            return base
+        base.configured = True
+        try:
+            videos = await self.youtube.search_videos(
+                query, max_results=50, published_after=datetime.now(UTC) - timedelta(days=90)
+            )
+        except ConnectorError as exc:
+            base.message = exc.safe_message
+            return base
+        grouped: dict[str, list[str]] = {}
+        for video in videos:
+            if video.channel_id and video.channel_id not in watched:
+                grouped.setdefault(video.channel_id, []).append(video.title)
+        ranked = sorted(grouped.items(), key=lambda item: len(item[1]), reverse=True)[:limit]
+        for channel_id, titles in ranked:
+            try:
+                channel = await self.youtube.resolve_channel(channel_id)
+            except ConnectorError:
+                continue
+            base.items.append(
+                CompetitorSuggestion(
+                    channel_id=channel.channel_id,
+                    channel_url=channel.channel_url,
+                    name=channel.title,
+                    handle=channel.handle,
+                    thumbnail_url=str(channel.thumbnail_url) if channel.thumbnail_url else None,
+                    subscriber_count=channel.subscriber_count,
+                    matched_videos=len(titles),
+                    sample_titles=titles[:3],
+                )
+            )
+        if not base.items:
+            base.message = "No new channels found for this niche in the last 90 days."
+        return base
 
     async def delete(self, competitor_id: uuid.UUID) -> bool:
         async with self.database.session_factory() as session:
@@ -402,12 +484,14 @@ class CompetitorService:
         self, *, limit_videos_per_channel: int = 300
     ) -> builtins.list[CompetitorChannelObservation]:
         async with self.database.session_factory() as session:
+            active = await active_niche_slug(session)
             channels = list(
                 (
                     await session.scalars(
                         select(CompetitorChannel).where(
                             CompetitorChannel.enabled.is_(True),
                             CompetitorChannel.platform == "youtube",
+                            CompetitorChannel.niche_slug == active,
                         )
                     )
                 ).all()

@@ -469,3 +469,23 @@ class TrendList(BaseModel):
     count: int
     limit: int
     offset: int
+
+
+class CompetitorSuggestion(BaseModel):
+    channel_id: str
+    channel_url: str
+    name: str
+    handle: str | None = None
+    thumbnail_url: str | None = None
+    subscriber_count: int | None = None
+    matched_videos: int
+    sample_titles: list[str]
+
+
+class CompetitorSuggestionList(BaseModel):
+    niche_slug: str
+    niche_label: str
+    query: str
+    configured: bool
+    items: list[CompetitorSuggestion]
+    message: str | None = None

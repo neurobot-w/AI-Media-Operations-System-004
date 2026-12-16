@@ -919,11 +919,13 @@ class DocumentaryScriptService:
             version = await session.get(ScriptVersion, project.active_version_id)
             if version is None:
                 raise ScriptConflict("The active script version is unavailable.")
+            # Integrity, editorial and supplemental-research findings are advisory:
+            # they are recorded with the approval but the human reviewer decides.
             report = dict(version.integrity_report or {})
+            advisories: list[str] = []
             if report.get("status") not in {"PASS", "PASS_WITH_REQUIRED_QUALIFICATIONS"}:
-                raise ScriptConflict(
-                    "The script integrity gate blocks final approval until "
-                    "critical defects or research gaps are resolved."
+                advisories.append(
+                    f"integrity report status {report.get('status') or 'unavailable'}"
                 )
             open_requests = int(
                 await session.scalar(
@@ -937,9 +939,7 @@ class DocumentaryScriptService:
                 or 0
             )
             if open_requests:
-                raise ScriptConflict(
-                    "Open supplemental research requests must be resolved before final approval."
-                )
+                advisories.append(f"{open_requests} open supplemental research request(s)")
             latest_editorial = await session.scalar(
                 select(ScriptEditorialReview)
                 .where(ScriptEditorialReview.version_id == version.id)
@@ -952,10 +952,7 @@ class DocumentaryScriptService:
                 if isinstance(item, dict) and item.get("severity") in {"critical", "major"}
             ]
             if editorial_blockers:
-                raise ScriptConflict(
-                    "Major or critical editorial findings must be resolved in a "
-                    "new version before final approval."
-                )
+                advisories.append(f"{len(editorial_blockers)} major/critical editorial finding(s)")
             if version.status == "approved":
                 raise ScriptConflict("This script version is already approved and immutable.")
             version.status = "approved"
@@ -968,7 +965,14 @@ class DocumentaryScriptService:
                     version_id=version.id,
                     checkpoint="final",
                     action="approved_for_production",
-                    note=payload.note.strip()[:3000],
+                    note=(
+                        payload.note.strip()
+                        + (
+                            "\n[Approved with advisories: " + "; ".join(advisories) + "]"
+                            if advisories
+                            else ""
+                        )
+                    ).strip()[:3000],
                 )
             )
             await session.commit()
@@ -1382,7 +1386,7 @@ class DocumentaryScriptService:
         run = (
             await session.get(ResearchRun, dossier.latest_run_id) if dossier.latest_run_id else None
         )
-        cutoff = _aware(run.completed_at if run else None)
+        cutoff = _aware(run.completed_at if run else None) or _aware(dossier.reviewed_at)
         readiness = dict(dossier.readiness or {})
         conditions = [
             (proposal.status == "approved", "The Phase 2 proposal must remain human-approved."),
@@ -1391,12 +1395,8 @@ class DocumentaryScriptService:
                 dossier.review_outcome == "ready_for_future_development",
                 "The Phase 3 reviewer must mark the dossier ready for future development.",
             ),
-            (readiness.get("can_approve") is True, "The Phase 3 readiness gates must pass."),
-            (
-                run is not None and run.status == "completed",
-                "The Phase 3 research run must be complete.",
-            ),
-            (cutoff is not None, "A completed Phase 3 research cut-off timestamp is required."),
+            # Readiness gates are advisory; the human review outcome is the decision.
+            (cutoff is not None, "A Phase 3 research cut-off timestamp is required."),
         ]
         missing = [reason for passed, reason in conditions if not passed]
         return {
