@@ -273,3 +273,23 @@ export function approveVisualProject(projectId: string, note: string): Promise<V
 export function visualAssetFileUrl(assetId: string): string {
   return `/api/backend/api/v1/visual/assets/${encodeURIComponent(assetId)}/file`;
 }
+
+export type VisualAutopilotResult = {
+  project_id: string;
+  scene_count: number;
+  render_jobs_queued: number;
+  archival_stills_added: number;
+  style_auto_approved: boolean;
+  notes: string[];
+};
+
+export function runVisualAutopilot(projectId: string): Promise<VisualAutopilotResult> {
+  return send(`/projects/${encodeURIComponent(projectId)}/autopilot`);
+}
+
+export function approveGeneratedVisuals(
+  projectId: string,
+  note = "",
+): Promise<{ approved: number; skipped: { id: string; reason: string }[] }> {
+  return send(`/projects/${encodeURIComponent(projectId)}/assets/approve-generated`, { note });
+}

@@ -373,6 +373,7 @@ class MotionGraphicsAgent:
             "duration_seconds": duration,
             "title": str(payload.get("title", ""))[:160],
             "subtitle": str(payload.get("subtitle", ""))[:240],
+            "kicker": str(payload.get("kicker", ""))[:120],
             "source_reference": str(payload.get("source_reference", ""))[:600],
             "date_context": str(payload.get("date_context", ""))[:160],
             "boundary_status": str(payload.get("boundary_status", ""))[:240],

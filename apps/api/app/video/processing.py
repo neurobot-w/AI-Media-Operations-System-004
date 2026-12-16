@@ -813,9 +813,13 @@ class FFmpegVideoProcessor:
             )
             return inputs, chain, input_index + 1
 
-        # moving video sources
+        # moving video sources; short animated cards loop to fill their slot
         rate = clip.playback_rate if clip.playback_rate > 0 else 1.0
-        inputs = ["-i", clip.source_uri]
+        inputs = (
+            ["-stream_loop", "-1", "-i", clip.source_uri]
+            if clip.metadata.get("loop")
+            else ["-i", clip.source_uri]
+        )
         chain = (
             f"[{input_index}:v]trim=start={_fmt(source_in)}:end={_fmt(source_out)},"
             f"setpts=(PTS-STARTPTS)/{rate:.6f},"
@@ -899,6 +903,8 @@ class FFmpegVideoProcessor:
         for clip in [*plan.video_segments, *plan.audio_clips]:
             if clip.source_kind in {"image", "still"} or not clip.source_uri:
                 continue
+            if (getattr(clip, "metadata", None) or {}).get("loop"):
+                continue  # looping cards repeat to fill their slot
             needed = frames_to_seconds(clip.source_out_frame, plan.fps_num, plan.fps_den)
             if needed <= 0:
                 continue

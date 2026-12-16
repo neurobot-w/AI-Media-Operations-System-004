@@ -8,6 +8,8 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, R
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_database_session
+from app.audio import autopilot as audio_autopilot
+from app.audio.autopilot import AutopilotError
 from app.audio.processing import AudioProcessingError
 from app.audio.providers import AudioProviderError, AudioProviderNotConfigured
 from app.audio.workflow import AudioProductionService, AudioWorkflowError, utcnow
@@ -66,6 +68,11 @@ AudioService = Depends(_get_service)
 
 
 def _raise_audio_error(error: Exception) -> None:
+    if isinstance(error, AutopilotError):
+        raise HTTPException(
+            status_code=error.status_code,
+            detail={"code": "audio_autopilot_error", "message": str(error)},
+        ) from None
     if isinstance(error, AudioWorkflowError):
         raise HTTPException(
             status_code=error.status_code,
@@ -848,3 +855,119 @@ async def cancel_audio_job(
     except Exception as exc:
         _raise_audio_error(exc)
     raise RuntimeError("Unreachable audio job cancellation state.")
+
+
+# ------------------------------------------------------------------ autopilot
+@router.post("/projects/{project_id}/autopilot")
+async def run_audio_autopilot(
+    project_id: uuid.UUID, service: AudioProductionService = AudioService
+) -> dict[str, Any]:
+    """Configure narrator, narration takes, music beds and effects from the script."""
+    try:
+        return await audio_autopilot.auto_configure(service, project_id)
+    except Exception as exc:
+        _raise_audio_error(exc)
+    raise RuntimeError("Unreachable audio autopilot state.")
+
+
+@router.post("/projects/{project_id}/approve-all")
+async def audio_approve_all(
+    project_id: uuid.UUID,
+    payload: dict[str, Any] | None = None,
+    service: AudioProductionService = AudioService,
+) -> dict[str, Any]:
+    """Approve every generated take and cue with recorded rights, lay out, and mix."""
+    body = payload or {}
+    try:
+        return await audio_autopilot.approve_all(
+            service,
+            project_id,
+            note=str(body.get("note") or "")[:2000],
+            mix=bool(body.get("mix", True)),
+        )
+    except Exception as exc:
+        _raise_audio_error(exc)
+    raise RuntimeError("Unreachable audio bulk approval state.")
+
+
+@router.get("/house-voice")
+async def get_house_voice(service: AudioProductionService = AudioService) -> dict[str, Any]:
+    voice = await audio_autopilot.get_house_voice(service)
+    return audio_autopilot.house_voice_dict(voice, service)
+
+
+@router.post("/house-voice", status_code=status.HTTP_201_CREATED)
+async def save_house_voice(
+    request: Request,
+    service: AudioProductionService = AudioService,
+    filename: str = Header(default="voice-sample.webm", alias="X-Audio-Filename", max_length=255),
+    name: str = Header(default="My voice", alias="X-Voice-Name", max_length=200),
+    consent: str = Header(default="false", alias="X-Voice-Consent", max_length=10),
+    clone: str = Header(default="true", alias="X-Voice-Clone", max_length=10),
+) -> dict[str, Any]:
+    """Store the owner's consented voice sample for every project; clone it when possible."""
+    try:
+        content = await _read_limited_upload(request, service.settings.audio_max_upload_bytes)
+        content_type = request.headers.get("content-type", "audio/webm").split(";", 1)[0]
+        voice = await audio_autopilot.save_house_voice(
+            service,
+            content=content,
+            filename=filename.replace("\\", "/").split("/")[-1],
+            content_type=content_type,
+            name=name,
+            consent=consent.strip().casefold() == "true",
+            clone=clone.strip().casefold() == "true",
+        )
+        return audio_autopilot.house_voice_dict(voice, service)
+    except Exception as exc:
+        _raise_audio_error(exc)
+    raise RuntimeError("Unreachable house voice state.")
+
+
+@router.post("/house-voice/clone")
+async def clone_house_voice(service: AudioProductionService = AudioService) -> dict[str, Any]:
+    try:
+        voice = await audio_autopilot.get_house_voice(service)
+        if voice is None:
+            raise AutopilotError("Record your voice first.", 404)
+        voice = await audio_autopilot.clone_house_voice(service, voice)
+        return audio_autopilot.house_voice_dict(voice, service)
+    except Exception as exc:
+        _raise_audio_error(exc)
+    raise RuntimeError("Unreachable house voice clone state.")
+
+
+@router.get("/house-voice/sample")
+async def house_voice_sample(service: AudioProductionService = AudioService) -> Response:
+    voice = await audio_autopilot.get_house_voice(service)
+    if voice is None or not voice.sample_storage_key:
+        raise HTTPException(status_code=404, detail={"code": "not_found", "message": "No sample."})
+    data = await service.storage.read(voice.sample_storage_key)
+    return Response(content=data, media_type=voice.sample_content_type or "audio/webm")
+
+
+@router.post("/projects/{project_id}/narrations/record", status_code=status.HTTP_201_CREATED)
+async def record_narration_take(
+    project_id: uuid.UUID,
+    request: Request,
+    narration_id: uuid.UUID | None = Query(default=None),
+    enhance: bool = Query(default=True),
+    service: AudioProductionService = AudioService,
+    filename: str = Header(default="take.webm", alias="X-Audio-Filename", max_length=255),
+) -> dict[str, Any]:
+    """Attach a take recorded in your own voice to one block, or the whole script."""
+    try:
+        content = await _read_limited_upload(request, service.settings.audio_max_upload_bytes)
+        content_type = request.headers.get("content-type", "audio/webm").split(";", 1)[0]
+        return await audio_autopilot.upload_narration_take(
+            service,
+            project_id,
+            narration_id=narration_id,
+            content=content,
+            filename=filename.replace("\\", "/").split("/")[-1],
+            content_type=content_type,
+            enhance=enhance,
+        )
+    except Exception as exc:
+        _raise_audio_error(exc)
+    raise RuntimeError("Unreachable narration recording state.")

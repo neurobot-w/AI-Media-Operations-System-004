@@ -368,3 +368,123 @@ export function cancelAudioJob(projectId: string, jobId: string): Promise<{ id: 
     `/projects/${encodeURIComponent(projectId)}/jobs/${encodeURIComponent(jobId)}/cancel`,
   );
 }
+
+export type AudioAutopilotResult = {
+  project_id: string;
+  narrator: string;
+  voice_profile_id: string | null;
+  narration_blocks: number;
+  narration_jobs_queued: number;
+  cue_jobs_queued: number;
+  notes: string[];
+};
+
+export type AudioApproveAllResult = {
+  approved_narrations: number;
+  approved_cues: number;
+  timeline: { narration_seconds: number; narration_entries: number; music_entries: number };
+  mix_job_id: string | null;
+  skipped: string[];
+};
+
+export type HouseVoiceState = {
+  voice: {
+    id: string;
+    name: string;
+    provider: string;
+    cloned: boolean;
+    clone_status: string;
+    clone_error: string | null;
+    sample_duration_seconds: number | null;
+    has_sample: boolean;
+    consent_attested_at: string | null;
+    updated_at: string | null;
+  } | null;
+  cloning_available: boolean;
+};
+
+export function runAudioAutopilot(projectId: string): Promise<AudioAutopilotResult> {
+  return send(`/projects/${encodeURIComponent(projectId)}/autopilot`);
+}
+
+export function approveAllAudio(projectId: string, note = ""): Promise<AudioApproveAllResult> {
+  return send(`/projects/${encodeURIComponent(projectId)}/approve-all`, { note, mix: true });
+}
+
+export function getHouseVoice(): Promise<HouseVoiceState> {
+  return audioRequest("/house-voice");
+}
+
+export function cloneHouseVoice(): Promise<HouseVoiceState> {
+  return send("/house-voice/clone");
+}
+
+export const houseVoiceSampleUrl = "/api/backend/api/v1/audio/house-voice/sample";
+
+async function postAudioBlob<T>(path: string, blob: Blob, headers: Record<string, string>): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(`/api/backend/api/v1/audio${path}`, {
+      method: "POST",
+      cache: "no-store",
+      headers: {
+        "Content-Type": blob.type || "audio/webm",
+        "Idempotency-Key": makeKey(),
+        ...headers,
+      },
+      body: blob,
+    });
+  } catch {
+    throw new ApiError("The dashboard could not reach its audio-production API.", 0, {});
+  }
+  const payload = (await response.json().catch(() => ({}))) as T & {
+    detail?: string | { message?: string };
+  };
+  if (!response.ok) {
+    const detail = typeof payload.detail === "string" ? payload.detail : payload.detail?.message;
+    throw new ApiError(detail ?? "The recording could not be saved.", response.status, payload);
+  }
+  return payload;
+}
+
+function extensionFor(blob: Blob): string {
+  if (blob.type.includes("ogg")) return "ogg";
+  if (blob.type.includes("mp4") || blob.type.includes("aac")) return "m4a";
+  if (blob.type.includes("wav")) return "wav";
+  if (blob.type.includes("mpeg")) return "mp3";
+  return "webm";
+}
+
+export function saveHouseVoice(
+  blob: Blob,
+  options: { name: string; consent: boolean; clone: boolean; filename?: string },
+): Promise<HouseVoiceState> {
+  return postAudioBlob("/house-voice", blob, {
+    "X-Audio-Filename": options.filename ?? `voice-sample.${extensionFor(blob)}`,
+    "X-Voice-Name": options.name,
+    "X-Voice-Consent": String(options.consent),
+    "X-Voice-Clone": String(options.clone),
+  });
+}
+
+export function recordNarrationTake(
+  projectId: string,
+  blob: Blob,
+  options: { narrationId?: string | null; enhance?: boolean; filename?: string } = {},
+): Promise<{
+  narration_id: string;
+  asset_id: string;
+  duration_seconds: number | null;
+  enhancement: string;
+  full_take: boolean;
+  blocks_covered_by_full_take: number;
+}> {
+  const query = new URLSearchParams();
+  if (options.narrationId) query.set("narration_id", options.narrationId);
+  query.set("enhance", String(options.enhance ?? true));
+  return postAudioBlob(
+    `/projects/${encodeURIComponent(projectId)}/narrations/record?${query.toString()}`,
+    blob,
+    { "X-Audio-Filename": options.filename ?? `take.${extensionFor(blob)}` },
+  );
+}

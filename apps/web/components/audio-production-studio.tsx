@@ -21,8 +21,11 @@ import {
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
 
+import { HouseVoicePanel } from "@/components/house-voice-panel";
 import { ApiError, listScriptProjects } from "@/lib/api";
 import {
+  approveAllAudio,
+  runAudioAutopilot,
   addPronunciation,
   addVoiceProfile,
   approveAudioStyle,
@@ -162,6 +165,7 @@ export default function AudioProductionStudio() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [autopilotNotes, setAutopilotNotes] = useState<string[]>([]);
 
   const [stylePreferences, setStylePreferences] = useState("");
   const [voiceProvider, setVoiceProvider] = useState("");
@@ -688,6 +692,69 @@ export default function AudioProductionStudio() {
               </form>
             ) : null}
           </section>
+
+          {project ? (
+            <section className="audio-panel studio-autopilot">
+              <div>
+                <span className="eyebrow">AUTOPILOT</span>
+                <h2>Let the studio set up the sound</h2>
+                <p>
+                  Picks the narrator (your recorded voice first), prepares every narration block,
+                  finds background music and sound effects that fit each chapter, and lays them on
+                  the timeline. You review, swap or add anything, then approve it all and mix.
+                </p>
+              </div>
+              <div className="studio-autopilot-actions">
+                <button
+                  className="audio-primary-button"
+                  disabled={busy}
+                  onClick={() =>
+                    void runAction(async () => {
+                      const result = await runAudioAutopilot(project.id);
+                      setAutopilotNotes([
+                        `Narrator: ${result.narrator}. ${result.narration_blocks} narration blocks, ${result.narration_jobs_queued} voice jobs and ${result.cue_jobs_queued} music/effect jobs queued.`,
+                        ...result.notes,
+                      ]);
+                    }, "Audio configured from the script. Jobs run in the background; review below as they finish.")
+                  }
+                  type="button"
+                >
+                  <Sparkles size={13} /> Auto-configure audio
+                </button>
+                <button
+                  className="audio-secondary-button"
+                  disabled={busy}
+                  onClick={() =>
+                    void runAction(async () => {
+                      const result = await approveAllAudio(project.id);
+                      setAutopilotNotes([
+                        `Approved ${result.approved_narrations} narration takes and ${result.approved_cues} cues; ${result.timeline.narration_seconds}s of narration on the timeline.${result.mix_job_id ? " Mix queued." : ""}`,
+                        ...result.skipped,
+                      ]);
+                    }, "Approved what the studio prepared and started the mix.")
+                  }
+                  type="button"
+                >
+                  <Check size={13} /> Approve all & mix
+                </button>
+              </div>
+              {autopilotNotes.length ? (
+                <ul className="studio-autopilot-notes">
+                  {autopilotNotes.map((note) => (
+                    <li key={note}>{note}</li>
+                  ))}
+                </ul>
+              ) : null}
+            </section>
+          ) : null}
+
+          {project ? (
+            <HouseVoicePanel
+              narrations={narrations}
+              onChanged={() => refreshSnapshot(project.id)}
+              projectId={project.id}
+            />
+          ) : null}
 
           {project ? (
             <div className="audio-layout-grid">

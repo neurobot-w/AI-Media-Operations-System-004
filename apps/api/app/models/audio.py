@@ -702,3 +702,32 @@ class AudioProviderHealth(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now
     )
+
+
+class HouseVoice(Base):
+    """The channel's own narrator voice, reused by every audio project and niche.
+
+    A recorded sample of the owner's voice is stored with a consent attestation. When a
+    cloning provider is configured, the provider voice ID is kept so narration can be
+    synthesized in that voice; otherwise the owner records narration takes directly.
+    """
+
+    __tablename__ = "audio_house_voices"
+    __table_args__ = (Index("ix_audio_house_voices_status", "status", "updated_at"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    name: Mapped[str] = mapped_column(String(240), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="active")
+    provider: Mapped[str] = mapped_column(String(80), nullable=False, default="self_recorded")
+    provider_voice_id: Mapped[str | None] = mapped_column(String(240), nullable=True)
+    sample_storage_key: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    sample_content_type: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    sample_duration_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
+    language: Mapped[str] = mapped_column(String(48), nullable=False, default="en")
+    consent_statement: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    consent_attested_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    clone_status: Mapped[str] = mapped_column(String(40), nullable=False, default="not_requested")
+    clone_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utc_now)

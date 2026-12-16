@@ -205,9 +205,19 @@ class PillowMotionGraphicsRenderer:
             progress = frame_index / max(frame_count - 1, 1)
             canvas = Image.new("RGB", (width, height), background)
             draw = ImageDraw.Draw(canvas)
+            # A title card carries its own headline; the page header shows only a
+            # small chapter label so the same words never appear twice on screen.
+            kicker = str(spec.get("kicker") or "").strip()
+            if kicker.casefold() == str(spec.get("title") or "").strip().casefold():
+                kicker = ""
+            header_spec = (
+                {**spec, "title": kicker or " ", "subtitle": ""}
+                if spec["template"] == "title_card"
+                else spec
+            )
             self._draw_header(
                 draw,
-                spec,
+                header_spec,
                 width=width,
                 height=height,
                 progress=progress,

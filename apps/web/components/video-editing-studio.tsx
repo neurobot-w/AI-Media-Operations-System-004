@@ -46,6 +46,7 @@ import {
   restoreVideoVersion,
   retryVideoRender,
   runVideoAnalysis,
+  runVideoAutopilot,
   saveVideoTimeline,
   updateVideoFinding,
   videoPackageFileUrl,
@@ -136,6 +137,7 @@ export default function VideoEditingStudio() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [autopilotNotes, setAutopilotNotes] = useState<string[]>([]);
   const [timelineNote, setTimelineNote] = useState("");
   const [draftDoc, setDraftDoc] = useState<VideoTimelineDocument | null>(null);
   const [previewJobId, setPreviewJobId] = useState<string>("");
@@ -624,6 +626,51 @@ export default function VideoEditingStudio() {
               </button>
             ))}
           </nav>
+
+          <section className="audio-panel studio-autopilot">
+            <div>
+              <span className="eyebrow">AUTOPILOT</span>
+              <h2>Assemble the first cut</h2>
+              <p>
+                Places every scene&apos;s visuals for exactly as long as its narration runs, adds slow
+                motion to stills, and lays the audio mix (or the approved takes, music and effects)
+                underneath. Adjust anything on the timeline, then render a preview.
+              </p>
+            </div>
+            <div className="studio-autopilot-actions">
+              <button
+                className="audio-primary-button"
+                disabled={busy}
+                onClick={() =>
+                  void run(async () => {
+                    const result = await runVideoAutopilot(projectId);
+                    const audio =
+                      result.audio_source === "programme_mix"
+                        ? "the audio mix"
+                        : result.audio_source === "approved_takes"
+                          ? "the approved takes, music and effects"
+                          : "no audio yet";
+                    setAutopilotNotes([
+                      `${result.scene_clips} clips, ${result.duration_seconds}s, with ${audio}. ${result.renderable ? "Ready to render." : "Check the timeline warnings before rendering."}`,
+                      ...result.scenes_without_visuals.map((title) => `No visual yet: ${title}`),
+                    ]);
+                    await loadProjectData(projectId);
+                    setTab("timeline");
+                  }, "First cut assembled.")
+                }
+                type="button"
+              >
+                <Sparkles size={14} /> Assemble first cut
+              </button>
+            </div>
+            {autopilotNotes.length ? (
+              <ul className="studio-autopilot-notes">
+                {autopilotNotes.slice(0, 12).map((note) => (
+                  <li key={note}>{note}</li>
+                ))}
+              </ul>
+            ) : null}
+          </section>
 
           {/* ------------------------------------------------------ dashboard */}
           {tab === "dashboard" ? (

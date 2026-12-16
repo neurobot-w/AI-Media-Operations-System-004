@@ -1,0 +1,323 @@
+"""Video autopilot: assemble the first cut from the approved script, visuals and audio.
+
+Every scene gets its visual for as long as its narration runs. A scene with both an
+animated card and a licensed still opens on the card, then moves to the still with a
+slow push-in. When the audio department has a programme master (narration, music and
+effects mixed), it is laid under the whole cut; otherwise the approved narration takes
+and cues are placed exactly where the audio timeline put them.
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import TYPE_CHECKING, Any
+
+from app.models import (
+    AudioAsset,
+    AudioNarration,
+    AudioProject,
+    AudioTimelineEntry,
+    ScriptChapter,
+    ScriptScene,
+    VisualAsset,
+    VisualProject,
+)
+from app.video.timeline import ClipSpec, TimelineDocument, TrackSpec, seconds_to_frames
+from sqlalchemy import select
+
+if TYPE_CHECKING:
+    from app.video.workflow import VideoEditingService
+
+CARD_SECONDS = 4.0
+MIN_SCENE_SECONDS = 3.0
+MOTIONS = ("zoom_in", "pan_right", "zoom_out", "pan_left")
+_USABLE = {"approved", "draft", "ready"}
+
+
+def _rank(asset: VisualAsset) -> tuple[int, str]:
+    return (0 if asset.approval_status == "approved" else 1, str(asset.created_at or ""))
+
+
+async def _resolve_links(service: VideoEditingService, project: Any) -> None:
+    if project.visual_project_id and project.audio_project_id:
+        return
+    if project.script_version_id is None:
+        return
+    if project.visual_project_id is None:
+        visual = await service.db.scalar(
+            select(VisualProject).where(
+                VisualProject.script_version_id == project.script_version_id
+            )
+        )
+        if visual is not None:
+            project.visual_project_id = visual.id
+    if project.audio_project_id is None:
+        audio = await service.db.scalar(
+            select(AudioProject).where(AudioProject.script_version_id == project.script_version_id)
+        )
+        if audio is not None:
+            project.audio_project_id = audio.id
+
+
+async def auto_assemble(service: VideoEditingService, project_id: uuid.UUID) -> dict[str, Any]:
+    project = await service.get_project(project_id, for_update=True)
+    await _resolve_links(service, project)
+    profile = dict(project.output_profile or {})
+    fps_num = int(profile.get("fps_num") or service.settings.video_default_fps_num)
+    fps_den = int(profile.get("fps_den") or service.settings.video_default_fps_den)
+
+    def frames(seconds: float) -> int:
+        return seconds_to_frames(max(seconds, 0.0), fps_num, fps_den)
+
+    # Scene order_index restarts in every chapter, so order by chapter first.
+    scenes = list(
+        await service.db.scalars(
+            select(ScriptScene)
+            .join(ScriptChapter, ScriptChapter.id == ScriptScene.chapter_id)
+            .where(ScriptScene.version_id == project.script_version_id)
+            .order_by(ScriptChapter.order_index, ScriptScene.order_index)
+        )
+    )
+    if not scenes:
+        raise ValueError("The approved script has no scenes to assemble.")
+
+    # ---- audio: where each scene's narration sits in time
+    narration_windows: dict[str, list[float]] = {}
+    audio_clips: list[tuple[str, ClipSpec]] = []
+    master: AudioAsset | None = None
+    audio_project = (
+        await service.db.get(AudioProject, project.audio_project_id)
+        if project.audio_project_id
+        else None
+    )
+    if audio_project is not None:
+        entries = list(
+            await service.db.scalars(
+                select(AudioTimelineEntry).where(
+                    AudioTimelineEntry.audio_project_id == audio_project.id,
+                    AudioTimelineEntry.status == "active",
+                )
+            )
+        )
+        asset_ids = [e.audio_asset_id for e in entries]
+        if audio_project.master_asset_id:
+            asset_ids.append(audio_project.master_asset_id)
+        assets = {
+            a.id: a
+            for a in await service.db.scalars(
+                select(AudioAsset).where(AudioAsset.id.in_(asset_ids or [uuid.uuid4()]))
+            )
+        }
+        narrations = {
+            n.id: n
+            for n in await service.db.scalars(
+                select(AudioNarration).where(AudioNarration.audio_project_id == audio_project.id)
+            )
+        }
+        for entry in entries:
+            asset = assets.get(entry.audio_asset_id)
+            if asset is None:
+                continue
+            length = float(asset.duration_seconds or 0)
+            start = float(entry.start_seconds or 0)
+            end = float(entry.end_seconds) if entry.end_seconds is not None else start + length
+            if entry.track_type == "narration" and entry.narration_id in narrations:
+                narration = narrations[entry.narration_id]  # type: ignore[index]
+                meta = dict(narration.generation_metadata or {})
+                spans = meta.get("spans") if meta.get("full_take") else None
+                if spans:
+                    # One continuous take: share its length across scenes by word count.
+                    total_words = sum(max(int(span.get("words") or 0), 1) for span in spans)
+                    offset = start
+                    for span in spans:
+                        share = (end - start) * max(int(span.get("words") or 0), 1) / total_words
+                        if span.get("scene_id"):
+                            window = narration_windows.setdefault(
+                                str(span["scene_id"]), [offset, offset + share]
+                            )
+                            window[0] = min(window[0], offset)
+                            window[1] = max(window[1], offset + share)
+                        offset += share
+                elif narration.scene_id:
+                    scene_key = str(narration.scene_id)
+                    window = narration_windows.setdefault(scene_key, [start, end])
+                    window[0], window[1] = min(window[0], start), max(window[1], end)
+            if end <= start:
+                continue
+            kind = {"sound_effects": "sfx"}.get(entry.track_type, entry.track_type)
+            audio_clips.append(
+                (
+                    kind,
+                    ClipSpec(
+                        id=f"audio-{entry.id}",
+                        track_key=f"a-{kind}",
+                        kind=kind,
+                        source_kind="audio_asset",
+                        source_uri=f"asset://{asset.id}",
+                        source_asset_id=str(asset.id),
+                        label=f"{entry.track_type} {entry.position}",
+                        start_frame=frames(start),
+                        end_frame=frames(end),
+                        source_in_frame=0,
+                        source_out_frame=max(frames(end - start), 1),
+                        audio_gain_db=float(entry.gain_db or 0),
+                        audio_fade_in_ms=int(float(entry.fade_in_seconds or 0) * 1000),
+                        audio_fade_out_ms=int(float(entry.fade_out_seconds or 0) * 1000),
+                        narration_id=str(entry.narration_id) if entry.narration_id else None,
+                        cue_id=str(entry.cue_id) if entry.cue_id else None,
+                    ),
+                )
+            )
+        if audio_project.master_asset_id:
+            master = assets.get(audio_project.master_asset_id)
+
+    # ---- visuals per scene
+    visuals: dict[str, list[VisualAsset]] = {}
+    if project.visual_project_id:
+        for asset in await service.db.scalars(
+            select(VisualAsset).where(
+                VisualAsset.visual_project_id == project.visual_project_id,
+                VisualAsset.storage_key.is_not(None),
+                VisualAsset.status.in_(list(_USABLE)),
+            )
+        ):
+            if asset.script_scene_id:
+                visuals.setdefault(str(asset.script_scene_id), []).append(asset)
+
+    video_clips: list[ClipSpec] = []
+    cursor = 0.0
+    missing: list[str] = []
+    for index, scene in enumerate(scenes):
+        window = narration_windows.get(str(scene.id))
+        if window:
+            start = max(cursor, window[0]) if not video_clips else cursor
+            end = max(window[1], start + MIN_SCENE_SECONDS)
+        else:
+            start = cursor
+            end = start + max(float(scene.estimated_duration_seconds or 0), MIN_SCENE_SECONDS)
+        if index + 1 < len(scenes):
+            nxt = narration_windows.get(str(scenes[index + 1].id))
+            if nxt and nxt[0] > start + MIN_SCENE_SECONDS:
+                end = nxt[0]
+        options = sorted(visuals.get(str(scene.id), []), key=_rank)
+        cards = [a for a in options if (a.content_type or "").startswith("image/gif")]
+        stills = [
+            a for a in options if (a.content_type or "").startswith("image/") and a not in cards
+        ]
+        moving = [a for a in options if (a.content_type or "").startswith("video/")]
+        segments: list[tuple[VisualAsset, float, float]] = []
+        span = end - start
+        primary = stills[0] if stills else (moving[0] if moving else None)
+        card = cards[0] if cards else None
+        if card and primary and span > CARD_SECONDS + 2:
+            segments = [(card, start, start + CARD_SECONDS), (primary, start + CARD_SECONDS, end)]
+        elif primary or card:
+            segments = [(primary or card, start, end)]  # type: ignore[list-item]
+        else:
+            missing.append(scene.title)
+        for asset, seg_start, seg_end in segments:
+            is_still = (asset.content_type or "").startswith("image/") and asset not in cards
+            length = frames(seg_end - seg_start)
+            video_clips.append(
+                ClipSpec(
+                    id=f"scene-{scene.id}-{asset.id}",
+                    track_key="v-main",
+                    kind="video",
+                    source_kind="image" if is_still else "visual_asset",
+                    source_uri=f"asset://{asset.id}",
+                    source_asset_id=str(asset.id),
+                    label=scene.title[:120],
+                    start_frame=frames(seg_start),
+                    end_frame=frames(seg_start) + length,
+                    source_in_frame=0,
+                    source_out_frame=length,
+                    transform={"motion": MOTIONS[index % len(MOTIONS)]} if is_still else {},
+                    scene_id=str(scene.id),
+                    chapter_id=str(scene.chapter_id),
+                    metadata={"loop": asset in cards, "autopilot": True},
+                )
+            )
+        cursor = end if segments else cursor
+    if not video_clips:
+        raise ValueError(
+            "No rendered visuals yet. Run the visual autopilot and wait for the scenes to render."
+        )
+    # Close tiny gaps so the cut is continuous.
+    for previous, current in zip(video_clips, video_clips[1:], strict=False):
+        if current.start_frame != previous.end_frame:
+            previous.end_frame = current.start_frame
+            previous.source_out_frame = previous.end_frame - previous.start_frame
+
+    tracks = [TrackSpec(track_key="v-main", kind="video", label="Scenes", order_index=0)]
+    tracks[0].clips = video_clips
+    total_frames = video_clips[-1].end_frame
+    if master is not None and master.duration_seconds:
+        master_frames = min(frames(float(master.duration_seconds)), max(total_frames, 1))
+        mix_track = TrackSpec(
+            track_key="a-master", kind="narration", label="Programme mix", order_index=1
+        )
+        mix_track.clips = [
+            ClipSpec(
+                id=f"master-{master.id}",
+                track_key="a-master",
+                kind="narration",
+                source_kind="audio_asset",
+                source_uri=f"asset://{master.id}",
+                source_asset_id=str(master.id),
+                label="Programme mix (narration, music, effects)",
+                start_frame=0,
+                end_frame=master_frames,
+                source_in_frame=0,
+                source_out_frame=master_frames,
+            )
+        ]
+        tracks.append(mix_track)
+        audio_source = "programme_mix"
+    else:
+        by_kind: dict[str, TrackSpec] = {}
+        for kind, clip in audio_clips:
+            if clip.start_frame >= total_frames:
+                continue
+            clip.end_frame = min(clip.end_frame, total_frames)
+            clip.source_out_frame = clip.end_frame - clip.start_frame
+            if clip.end_frame <= clip.start_frame:
+                continue
+            track = by_kind.setdefault(
+                kind,
+                TrackSpec(
+                    track_key=f"a-{kind}",
+                    kind=kind,
+                    label=kind.replace("_", " ").title(),
+                    order_index=len(by_kind) + 1,
+                ),
+            )
+            track.clips.append(clip)
+        tracks.extend(by_kind.values())
+        audio_source = "approved_takes" if by_kind else "none"
+
+    document = TimelineDocument(
+        fps_num=fps_num,
+        fps_den=fps_den,
+        width=int(profile.get("width") or service.settings.video_default_width),
+        height=int(profile.get("height") or service.settings.video_default_height),
+        tracks=tracks,
+        metadata={"assembled_by": "video_autopilot"},
+    )
+    version = await service._persist_document(
+        project,
+        document,
+        note="First cut assembled by the video autopilot from approved inputs.",
+        actor="autopilot",
+        status="validated",
+    )
+    project.active_timeline_version_id = version.id
+    await service.db.commit()
+    return {
+        "project_id": str(project.id),
+        "version_id": str(version.id),
+        "scene_clips": len(video_clips),
+        "duration_seconds": round(total_frames * fps_den / fps_num, 2),
+        "audio_source": audio_source,
+        "scenes_without_visuals": missing[:20],
+        "renderable": bool((version.compile_report or {}).get("renderable")),
+    }

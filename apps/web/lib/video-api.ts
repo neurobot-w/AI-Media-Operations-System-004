@@ -292,3 +292,17 @@ export function runVideoAnalysis(projectId: string): Promise<VideoAnalysisResult
 export function getVideoProjectPreviewUrl(projectId: string): string {
   return `/api/backend/api/v1/video/projects/${projectId}/preview`;
 }
+
+export type VideoAutopilotResult = {
+  project_id: string;
+  version_id: string;
+  scene_clips: number;
+  duration_seconds: number;
+  audio_source: "programme_mix" | "approved_takes" | "none";
+  scenes_without_visuals: string[];
+  renderable: boolean;
+};
+
+export function runVideoAutopilot(projectId: string): Promise<VideoAutopilotResult> {
+  return send(`/projects/${encodeURIComponent(projectId)}/autopilot`);
+}

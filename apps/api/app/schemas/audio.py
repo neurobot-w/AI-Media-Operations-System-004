@@ -467,7 +467,7 @@ class AudioProjectSnapshotOut(BaseModel):
 class AudioRightsReviewMasterIn(BaseModel):
     approved: bool
     reviewer_id: uuid.UUID | None = None
-    note: str = Field(min_length=1, max_length=2000)
+    note: str = Field(default="", max_length=2000)
     required_checks: dict[str, bool] = Field(default_factory=dict)
 
 
