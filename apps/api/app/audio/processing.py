@@ -479,21 +479,27 @@ class FFmpegAudioProcessor:
             filters.append(f"adelay={delay_ms}|{delay_ms}")
             filter_parts.append(f"[{index}:a]{','.join(filters)}[track{index}]")
 
+        # A filter output can feed only one consumer, so every bus is split into its
+        # editable stem, the final programme, and (for ducking) the sidechain.
+        active = [group for group, labels in groups.items() if labels]
+        ducking = "music" in active and "narration" in active
         group_labels: list[str] = []
-        for group, labels in groups.items():
-            if not labels:
-                continue
-            label = f"bus_{group}"
+        for group in active:
+            labels = groups[group]
             inputs = "".join(f"[{item}]" for item in labels)
+            outputs = [f"bus_{group}", f"mix_{group}"]
+            if ducking and group == "narration":
+                outputs.append("sc_narration")
             filter_parts.append(
-                f"{inputs}amix=inputs={len(labels)}:duration=longest:normalize=0:dropout_transition=0[{label}]"
+                f"{inputs}amix=inputs={len(labels)}:duration=longest:normalize=0:dropout_transition=0,"
+                f"asplit={len(outputs)}" + "".join(f"[{label}]" for label in outputs)
             )
-            group_labels.append(label)
-        if "bus_music" in group_labels and "bus_narration" in group_labels:
+            group_labels.append(f"mix_{group}")
+        if ducking:
             filter_parts.append(
-                "[bus_music][bus_narration]sidechaincompress=threshold=0.06:ratio=4:attack=80:release=650:makeup=1[bus_ducked_music]"
+                "[mix_music][sc_narration]sidechaincompress=threshold=0.06:ratio=4:attack=80:release=650:makeup=1[bus_ducked_music]"
             )
-            group_labels.remove("bus_music")
+            group_labels.remove("mix_music")
             group_labels.append("bus_ducked_music")
         mix_inputs = "".join(f"[{label}]" for label in group_labels)
         filter_parts.append(

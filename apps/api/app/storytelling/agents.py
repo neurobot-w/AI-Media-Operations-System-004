@@ -1115,6 +1115,32 @@ class DocumentaryScriptwriterAgent:
         )
 
 
+_PLANNING_PREFIXES = (
+    "analysis of", "analyse", "analyze", "examine", "explore", "introduce", "establish",
+    "understand", "viewers", "the viewer", "the audience", "audience", "transition",
+    "key points", "set up", "sets up", "show ", "shows ", "highlight", "discuss",
+    "explain", "conclude", "reflect on", "present ", "presents", "outline", "frame ",
+    "frames ", "position ", "this chapter", "the chapter", "chapter ", "move to",
+    "moves to", "lead into", "leads into", "bridge", "recap", "summari", "identify",
+)  # fmt: skip
+
+
+def _is_planning_note(text: str) -> bool:
+    """True for writer-facing notes ("Examine how audiences...") that must not be narrated."""
+    cleaned = " ".join(str(text or "").split()).casefold()
+    if len(cleaned) < 12:
+        return True
+    return cleaned.startswith(_PLANNING_PREFIXES)
+
+
+def _as_sentence(text: str) -> str:
+    text = " ".join(str(text or "").split())
+    if not text:
+        return text
+    text = text[0].upper() + text[1:]
+    return text if text[-1] in ".!?" else text + "."
+
+
 def _fallback_chapter(
     chapter: ChapterArchitecture,
     brief: NarrativeResearchBrief,
@@ -1136,21 +1162,30 @@ def _fallback_chapter(
     ][:6]
     paragraphs: list[tuple[str, list[str]]] = []
     question = chapter.main_question or brief.central_question
-    paragraphs.append((f"{chapter.title}. {question}", []))
-    paragraphs.append((chapter.purpose, []))
+    paragraphs.append((question, []))
+    # Planning notes (purpose, audience goals, transitions) describe the chapter for
+    # the writers; they are never read aloud. Only narratable sentences survive.
     for event in chapter.event_summaries[:6]:
-        paragraphs.append((event, []))
+        if not _is_planning_note(event):
+            paragraphs.append((event, []))
     for finding in findings:
         summary = str(getattr(finding, "narrative_summary", "") or "").strip()
-        if summary:
+        if summary and not _is_planning_note(summary):
             paragraphs.append((summary, [finding.claim_id]))
     if plan is not None:
-        if plan.key_information:
-            paragraphs.append(("Key points: " + "; ".join(plan.key_information[:5]) + ".", []))
-        paragraphs.append((plan.planned_resolution, []))
-    paragraphs.append((chapter.audience_understanding, []))
-    if chapter.transition_to_next:
-        paragraphs.append((chapter.transition_to_next, []))
+        for point in plan.key_information[:5]:
+            if not _is_planning_note(point):
+                paragraphs.append((_as_sentence(point), []))
+        if not _is_planning_note(plan.planned_resolution):
+            paragraphs.append((plan.planned_resolution, []))
+    if len(paragraphs) == 1:
+        paragraphs.append(
+            (
+                "The record so far leaves this open, and the evidence that follows "
+                "is where the answer has to come from.",
+                [],
+            )
+        )
     blocks = [
         NarrationBlockDraft(
             block_key=f"b{index + 1:02d}",
@@ -1158,7 +1193,7 @@ def _fallback_chapter(
             text=text.strip()[:20000],
             claim_ids=claim_ids,
             qualifications=[],
-            delivery_notes="Draft written without a language model; rewrite before recording.",
+            delivery_notes="Structural draft; rewrite with AI or by hand before recording.",
         )
         for index, (text, claim_ids) in enumerate(paragraphs)
         if text and text.strip()

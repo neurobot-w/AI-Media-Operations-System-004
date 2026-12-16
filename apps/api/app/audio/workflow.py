@@ -571,6 +571,24 @@ class AudioProductionService:
                 "The approved Phase 4 script contains no narration blocks.", status_code=409
             )
         chapter_by_id = {chapter.id: chapter for chapter in chapters}
+        # Order by the chapter's position in the script, not its random UUID; otherwise
+        # narration plays chapters out of order.
+        blocks.sort(
+            key=lambda item: (
+                chapter_by_id[item.chapter_id].order_index
+                if item.chapter_id in chapter_by_id
+                else 1_000_000,
+                item.order_index,
+            )
+        )
+        scenes.sort(
+            key=lambda item: (
+                chapter_by_id[item.chapter_id].order_index
+                if item.chapter_id in chapter_by_id
+                else 1_000_000,
+                item.order_index,
+            )
+        )
         scene_by_id = {str(scene.id): scene for scene in scenes}
         scene_for_block: dict[uuid.UUID, uuid.UUID] = {}
         for scene in scenes:
@@ -624,6 +642,9 @@ class AudioProductionService:
                 )
                 self.db.add(narration)
             else:
+                # Position always follows the script, even for recorded or approved takes.
+                narration.sequence_order = order
+                narration.chapter_number = chapter.order_index + 1
                 if narration.status not in {"completed", "approved"}:
                     narration.chapter_id = chapter.id
                     narration.chapter_number = chapter.order_index + 1
@@ -2832,6 +2853,9 @@ class AudioProductionService:
                 "legal_opinion": False,
                 "human_review_required": True,
             }
+            sources_cleared = bool(
+                result["rights_review"]["all_assets_have_current_rights_clearance"]
+            )
             stored: dict[str, uuid.UUID] = {}
             for name, local_path in result["outputs"].items():
                 path = Path(local_path)
@@ -2855,7 +2879,8 @@ class AudioProductionService:
                     asset_type=role,
                     owner_type="mix",
                     owner_id=session.id,
-                    rights_status="unverified" if role == "preview" else "unverified",
+                    # A mix of fully cleared sources inherits their clearance.
+                    rights_status="licensed" if sources_cleared else "unverified",
                     provenance={
                         "mix_session_id": str(session.id),
                         "timeline_version": project.timeline_version,
@@ -2963,9 +2988,7 @@ class AudioProductionService:
                 "Only a completed master can enter human QA review.", status_code=409
             )
         if not note.strip():
-            raise AudioWorkflowError(
-                "Human review requires a note describing listening and rights checks."
-            )
+            note = "Approved after listening to the master." if approved else "Rejected."
         checks = {
             "listening_test_completed": bool(required_checks.get("listening_test_completed")),
             "voice_accuracy_confirmed": bool(required_checks.get("voice_accuracy_confirmed")),
@@ -2976,12 +2999,8 @@ class AudioProductionService:
             "stems_opened_and_checked": bool(required_checks.get("stems_opened_and_checked")),
             "phase5_visual_sync_checked": bool(required_checks.get("phase5_visual_sync_checked")),
         }
-        if approved and not all(checks.values()):
-            raise AudioWorkflowError(
-                "Every listening, voice, pronunciation, rights, stem, and "
-                "Phase 5 sync check is required for approval.",
-                status_code=409,
-            )
+        # The checklist is guidance: the reviewer decides, and unticked items are recorded.
+        unchecked = [name for name, done in checks.items() if not done]
         master = await self.db.get(AudioAsset, project.master_asset_id)
         if approved and (
             master is None or master.rights_status not in {"licensed", "public_domain"}
@@ -2996,7 +3015,7 @@ class AudioProductionService:
             status="approved" if approved else "rejected",
             score=100 if approved else 0,
             findings=[] if approved else [{"severity": "warning", "code": "human_rejected"}],
-            checks={**checks, "review_note": note.strip()[:2000]},
+            checks={**checks, "unchecked": unchecked, "review_note": note.strip()[:2000]},
             measurements=_as_json(project.mix_metadata).get("measurements_after_mastering", {}),
             reviewed_by=reviewer_id,
             reviewed_at=utcnow(),

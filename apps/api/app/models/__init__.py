@@ -43,6 +43,7 @@ from app.models.audio import (
     AudioTimelineEntry,
     AudioVoiceAudition,
     AudioVoiceProfile,
+    HouseVoice,
 )
 from app.models.foundation import AIRequestLog, Base, SystemAuditEvent, WorkflowRun
 from app.models.intelligence import (
@@ -198,6 +199,7 @@ __all__ = [
     "AudioTimelineEntry",
     "AudioVoiceAudition",
     "AudioVoiceProfile",
+    "HouseVoice",
     "Base",
     "CandidateSource",
     "CompetitorChannel",

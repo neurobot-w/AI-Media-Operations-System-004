@@ -32,6 +32,8 @@ from app.schemas.visual import (
     VisualRenderJobOut,
     VisualSceneListOut,
 )
+from app.visual.autopilot import approve_generated as visual_approve_generated
+from app.visual.autopilot import auto_produce as visual_auto_produce
 from app.visual.connectors import ArchivalConnectorError
 from app.visual.service import (
     VisualConfigurationError,
@@ -575,6 +577,39 @@ async def get_visual_project_quality(project_id: uuid.UUID, request: Request) ->
     except (VisualNotFound, VisualConflict, ValueError) as exc:
         _raise_service_error(exc)
     raise RuntimeError("Unreachable visual project QA retrieval state.")
+
+
+@router.post("/projects/{project_id}/autopilot")
+async def visual_autopilot(
+    project_id: uuid.UUID,
+    request: Request,
+    include_archival: bool = Query(default=True),
+) -> dict[str, Any]:
+    """Configure every scene from the script: animated cards plus licensed stills."""
+    claim_operation(request, "phase5_visual_autopilot")
+    try:
+        return await visual_auto_produce(
+            _service(request), project_id, include_archival=include_archival
+        )
+    except (VisualNotFound, VisualConflict, VisualConfigurationError, ValueError) as exc:
+        _raise_service_error(exc)
+    raise RuntimeError("Unreachable visual autopilot state.")
+
+
+@router.post("/projects/{project_id}/assets/approve-generated")
+async def approve_generated_visuals(
+    project_id: uuid.UUID,
+    request: Request,
+    payload: ProjectApprovalIn | None = None,
+) -> dict[str, Any]:
+    claim_operation(request, "phase5_visual_bulk_approve")
+    try:
+        return await visual_approve_generated(
+            _service(request), project_id, payload.note if payload else ""
+        )
+    except (VisualNotFound, VisualConflict, ValueError) as exc:
+        _raise_service_error(exc)
+    raise RuntimeError("Unreachable visual bulk approval state.")
 
 
 @router.post("/projects/{project_id}/approve", response_model=VisualProjectOut)

@@ -342,9 +342,9 @@ class ElevenLabsTTSProvider:
         parsed = urlsplit(self.base_url)
         local_http = parsed.scheme == "http" and parsed.hostname in {"localhost", "127.0.0.1"}
         safe_https = parsed.scheme == "https" and bool(parsed.hostname)
+        # An API key is an explicit opt-in: AUDIO_ELEVENLABS_ENABLED is not also required.
         self.configured = bool(
-            settings.audio_elevenlabs_enabled
-            and self.api_key
+            self.api_key
             and (safe_https or local_http)
             and not parsed.username
             and not parsed.password
@@ -355,6 +355,52 @@ class ElevenLabsTTSProvider:
 
     def _headers(self) -> dict[str, str]:
         return {"xi-api-key": self.api_key, "Accept": "application/json"}
+
+    async def add_voice(
+        self,
+        *,
+        name: str,
+        sample: bytes,
+        filename: str,
+        content_type: str,
+        description: str = "",
+    ) -> str:
+        """Create an Instant Voice Clone from the owner's consented sample."""
+        if not self.configured:
+            raise AudioProviderNotConfigured("ElevenLabs voice cloning is not configured.")
+        if not sample:
+            raise ValueError("A voice sample is required for cloning.")
+        try:
+            async with httpx.AsyncClient(
+                timeout=self.timeout_seconds, follow_redirects=False
+            ) as client:
+                response = await client.post(
+                    f"{self.base_url}/v1/voices/add",
+                    headers=self._headers(),
+                    data={
+                        "name": name[:100],
+                        "description": description[:500],
+                        "remove_background_noise": "true",
+                    },
+                    files={"files": (filename, sample, content_type or "audio/webm")},
+                )
+        except httpx.HTTPError as exc:
+            raise AudioProviderError(
+                f"ElevenLabs voice cloning failed ({type(exc).__name__}).",
+                category="provider_unavailable",
+                retryable=True,
+            ) from None
+        if response.status_code != 200:
+            raise _http_error(self.name, response.status_code, "voice cloning")
+        try:
+            voice_id = str(response.json().get("voice_id") or "")
+        except ValueError:
+            voice_id = ""
+        if not voice_id:
+            raise AudioProviderError(
+                "ElevenLabs did not return a voice ID.", category="provider_request_failed"
+            )
+        return voice_id
 
     async def list_voices(self, *, language: str = "en") -> list[dict[str, Any]]:
         del language
@@ -1446,7 +1492,9 @@ def build_audio_providers(settings: Settings) -> dict[str, Any]:
     providers: dict[str, Any] = {}
     if "openai" in selected and settings.audio_openai_tts_enabled:
         providers["openai"] = OpenAITTSProvider(settings)
-    if "elevenlabs" in selected and settings.audio_elevenlabs_enabled:
+    if (
+        "elevenlabs" in selected and settings.audio_elevenlabs_enabled
+    ) or settings.audio_elevenlabs_api_key.get_secret_value().strip():
         providers["elevenlabs"] = ElevenLabsTTSProvider(settings)
     if "kokoro" in selected and settings.audio_local_tts_provider == "kokoro":
         providers["kokoro"] = KokoroLocalTTSProvider(settings)

@@ -24,6 +24,8 @@ import {
 } from "@/lib/api";
 import type { ScriptProject } from "@/lib/types";
 import {
+  approveGeneratedVisuals,
+  runVisualAutopilot,
   approveVisualProject,
   approveVisualStyle,
   cancelVisualRenderJob,
@@ -120,6 +122,7 @@ export default function VisualProductionStudio() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [autopilotNotes, setAutopilotNotes] = useState<string[]>([]);
 
   const refreshProjects = useCallback(async () => {
     const [scriptResponse, visualResponse, providerResponse] = await Promise.all([
@@ -523,6 +526,61 @@ export default function VisualProductionStudio() {
             </form>
           ) : null}
           </section>
+
+          {project ? (
+            <section className="visual-panel studio-autopilot">
+              <div>
+                <span className="eyebrow">AUTOPILOT</span>
+                <h2>Let the studio produce the visuals</h2>
+                <p>
+                  Sets up the look if it is missing, renders an animated title card for every scene
+                  from its narration, and finds a licensed archival still for each one. Review the
+                  results below, replace or add anything, then approve them in one go.
+                </p>
+              </div>
+              <div className="studio-autopilot-actions">
+                <button
+                  className="visual-primary-button"
+                  disabled={busy}
+                  onClick={() =>
+                    void runAction(async () => {
+                      const result = await runVisualAutopilot(project.id);
+                      setAutopilotNotes([
+                        `${result.scene_count} scenes: ${result.render_jobs_queued} animated cards queued, ${result.archival_stills_added} archival stills added.${result.style_auto_approved ? " Style bible created and approved." : ""}`,
+                        ...result.notes,
+                      ]);
+                    }, "Visuals are being produced for every scene. Cards render in the background.")
+                  }
+                  type="button"
+                >
+                  <Sparkles size={15} /> Auto-produce visuals
+                </button>
+                <button
+                  className="visual-secondary-button"
+                  disabled={busy}
+                  onClick={() =>
+                    void runAction(async () => {
+                      const result = await approveGeneratedVisuals(project.id);
+                      setAutopilotNotes([
+                        `Approved ${result.approved} visuals.`,
+                        ...result.skipped.map((item) => `Skipped ${item.id.slice(0, 8)}: ${item.reason}`),
+                      ]);
+                    }, "Approved the generated visuals.")
+                  }
+                  type="button"
+                >
+                  <Check size={15} /> Approve all generated
+                </button>
+              </div>
+              {autopilotNotes.length ? (
+                <ul className="studio-autopilot-notes">
+                  {autopilotNotes.slice(0, 12).map((note) => (
+                    <li key={note}>{note}</li>
+                  ))}
+                </ul>
+              ) : null}
+            </section>
+          ) : null}
 
           {project ? (
             <div className="visual-layout-grid">

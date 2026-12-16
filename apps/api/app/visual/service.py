@@ -480,7 +480,7 @@ class VisualProductionService:
                 select(ScriptScene, ScriptChapter)
                 .join(ScriptChapter, ScriptChapter.id == ScriptScene.chapter_id)
                 .where(ScriptScene.version_id == project.script_version_id)
-                .order_by(ScriptScene.order_index)
+                .order_by(ScriptChapter.order_index, ScriptScene.order_index)
             )
             rows = list((await session.execute(query)).all())
             items: list[VisualSceneOut] = []
@@ -1726,8 +1726,9 @@ class VisualProductionService:
                 (
                     await session.scalars(
                         select(ScriptScene)
+                        .join(ScriptChapter, ScriptChapter.id == ScriptScene.chapter_id)
                         .where(ScriptScene.version_id == project.script_version_id)
-                        .order_by(ScriptScene.order_index)
+                        .order_by(ScriptChapter.order_index, ScriptScene.order_index)
                     )
                 ).all()
             )
@@ -1823,8 +1824,9 @@ class VisualProductionService:
                 (
                     await session.scalars(
                         select(ScriptScene)
+                        .join(ScriptChapter, ScriptChapter.id == ScriptScene.chapter_id)
                         .where(ScriptScene.version_id == project.script_version_id)
-                        .order_by(ScriptScene.order_index)
+                        .order_by(ScriptChapter.order_index, ScriptScene.order_index)
                     )
                 ).all()
             )

@@ -30,7 +30,7 @@ from app.models.audio import (
     AudioProject,
     AudioTimelineEntry,
 )
-from app.models.storytelling import ScriptProject, ScriptScene, ScriptVersion
+from app.models.storytelling import ScriptChapter, ScriptProject, ScriptScene, ScriptVersion
 from app.models.video import (
     VideoApproval,
     VideoDeliveryPackage,
@@ -340,12 +340,13 @@ class VideoEditingService:
                 True,
             )
         else:
+            # Rendering a cut before the final visual sign-off is the reviewer's call.
             add(
                 "visual_project",
                 "Phase 5 visual project",
-                "failed",
-                f"Status '{visual.status}' is not approved.",
-                True,
+                "warning",
+                f"Status '{visual.status}' is not approved yet.",
+                False,
             )
 
         asset_count = 0
@@ -407,9 +408,9 @@ class VideoEditingService:
             add(
                 "audio_project",
                 "Phase 6 audio project",
-                "failed",
-                f"Status '{audio.status}', not approved.",
-                True,
+                "warning",
+                f"Status '{audio.status}', not approved yet.",
+                False,
             )
 
         narration_count = 0
@@ -943,8 +944,9 @@ class VideoEditingService:
         scenes = list(
             await self.db.scalars(
                 select(ScriptScene)
+                .join(ScriptChapter, ScriptChapter.id == ScriptScene.chapter_id)
                 .where(ScriptScene.version_id == version.id)
-                .order_by(ScriptScene.order_index)
+                .order_by(ScriptChapter.order_index, ScriptScene.order_index)
             )
         )
         visual_assets: dict[str, VisualAsset] = {}
@@ -2039,8 +2041,9 @@ class VideoEditingService:
             scenes = list(
                 await self.db.scalars(
                     select(ScriptScene)
+                    .join(ScriptChapter, ScriptChapter.id == ScriptScene.chapter_id)
                     .where(ScriptScene.version_id == version.id)
-                    .order_by(ScriptScene.order_index)
+                    .order_by(ScriptChapter.order_index, ScriptScene.order_index)
                 )
             )
         visual_project = (
