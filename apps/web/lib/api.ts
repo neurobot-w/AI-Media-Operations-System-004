@@ -4,6 +4,7 @@ import type {
   Competitor,
   CompetitorAnalysis,
   CompetitorList,
+  CompetitorSuggestionList,
   CompetitorVideosPage,
   ConnectorStatusResponse,
   DashboardPipeline,
@@ -56,7 +57,6 @@ import type {
   TaxonomyList,
   TrendList,
   UsageSummary,
-  WorkflowResult,
 } from "@/lib/types";
 
 export class ApiError extends Error {
@@ -125,14 +125,6 @@ export function testProvider(provider: ProviderName): Promise<ProviderTestResult
   return request<ProviderTestResult>(`/api/v1/providers/test/${provider}`, {
     method: "POST",
     headers: { "Idempotency-Key": createIdempotencyKey() },
-  });
-}
-
-export function executeFoundationWorkflow(task: string): Promise<WorkflowResult> {
-  return request<WorkflowResult>("/api/v1/orchestration/test", {
-    method: "POST",
-    headers: { "Idempotency-Key": createIdempotencyKey() },
-    body: JSON.stringify({ task }),
   });
 }
 
@@ -325,6 +317,14 @@ export function createCompetitor(payload: {
   priority?: boolean;
 }): Promise<Competitor> {
   return mutate("/api/v1/intelligence/competitors", "POST", payload);
+}
+
+export function deleteCompetitor(competitorId: string): Promise<void> {
+  return mutate(`/api/v1/intelligence/competitors/${encodeURIComponent(competitorId)}`, "DELETE");
+}
+
+export function suggestCompetitors(): Promise<CompetitorSuggestionList> {
+  return request("/api/v1/intelligence/competitors/suggestions");
 }
 
 export function refreshCompetitor(competitorId: string): Promise<Competitor> {

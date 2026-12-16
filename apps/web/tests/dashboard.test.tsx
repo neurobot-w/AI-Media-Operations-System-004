@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import Dashboard from "@/components/dashboard";
+import ProviderControls from "@/components/provider-controls";
 import type { ActivityResponse, DashboardPipeline, ProvidersResponse, SystemOverview } from "@/lib/types";
 
 const overview: SystemOverview = {
@@ -126,7 +127,6 @@ function setupFetch(options?: { failOverview?: boolean }) {
     if (url.includes("/providers")) return response(providers);
     if (url.includes("system/activity")) return response(activity);
     if (url.includes("system/dashboard")) return response(dashboardPipeline);
-    if (url.includes("orchestration/test")) return response({ status: "success" });
     return response({}, 404);
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -143,7 +143,7 @@ beforeEach(() => {
 });
 
 describe("system dashboard", () => {
-  it("retrieves and renders real component, provider, and activity data", async () => {
+  it("renders pipeline, attention queue and recent activity without provider or workflow controls", async () => {
     render(<Dashboard />);
 
     expect(await screen.findByText("All systems operational")).toBeInTheDocument();
@@ -151,16 +151,45 @@ describe("system dashboard", () => {
     expect(screen.getByTestId("niche-chip")).toHaveTextContent("Geopolitics · World Affairs");
     expect(screen.getByText("Waiting on review")).toBeInTheDocument();
     expect(screen.getByTestId("attention-count")).toHaveTextContent("3");
+    expect(screen.getByTestId("kpi-total")).toHaveTextContent("4");
     expect(screen.getAllByText("Proposals").length).toBeGreaterThan(0);
-    expect(screen.getByText("configured-openai-model")).toBeInTheDocument();
     expect(screen.getByText("provider test")).toBeInTheDocument();
     expect(screen.getByText("openai / configured-openai-model")).toBeInTheDocument();
+    expect(screen.queryByTestId("provider-openai")).not.toBeInTheDocument();
+    expect(screen.queryByText(/run foundation test/i)).not.toBeInTheDocument();
   });
 
+  it("inspects a stage when its node is selected", async () => {
+    render(<Dashboard />);
+    const track = await screen.findByTestId("pipeline-track");
+    fireEvent.click(within(track).getByRole("button", { name: /research/i }));
+    const inspector = screen.getByTestId("stage-inspector");
+    expect(within(inspector).getByRole("heading", { name: "Research" })).toBeInTheDocument();
+    expect(within(inspector).getByText("ready for review")).toBeInTheDocument();
+  });
+
+  it("filters recent activity to issues", async () => {
+    render(<Dashboard />);
+    expect(await screen.findByText("provider test")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "Issues" }));
+    expect(screen.queryByText("provider test")).not.toBeInTheDocument();
+    expect(screen.getByText("No matching activity")).toBeInTheDocument();
+  });
+
+  it("shows an honest error state when system information cannot be loaded", async () => {
+    setupFetch({ failOverview: true });
+    render(<Dashboard />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Database is not ready.");
+    expect(screen.getByTestId("platform-state")).toHaveTextContent("System status unavailable");
+  });
+});
+
+describe("provider controls in settings", () => {
   it("runs a manual provider request and refreshes provider state", async () => {
     const fetchMock = setupFetch();
-    render(<Dashboard />);
+    render(<ProviderControls />);
     const providerCard = await screen.findByTestId("provider-openai");
+    expect(within(providerCard).getByText("configured-openai-model")).toBeInTheDocument();
     fireEvent.click(within(providerCard).getByRole("button", { name: /send test request/i }));
 
     expect(await screen.findByText(/test succeeded in 45 ms · “ready”/i)).toBeInTheDocument();
@@ -173,12 +202,5 @@ describe("system dashboard", () => {
         }),
       );
     });
-  });
-
-  it("shows an honest error state when system information cannot be loaded", async () => {
-    setupFetch({ failOverview: true });
-    render(<Dashboard />);
-    expect(await screen.findByRole("alert")).toHaveTextContent("Database is not ready.");
-    expect(screen.getByTestId("platform-state")).toHaveTextContent("System status unavailable");
   });
 });

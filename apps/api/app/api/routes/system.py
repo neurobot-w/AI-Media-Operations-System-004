@@ -10,6 +10,7 @@ from fastapi import status as http_status
 from sqlalchemy import func, select
 
 from app.core.niche_context import load_niche_summary
+from app.intelligence.niche_scope import _niche_run_ids, active_niche_slug
 from app.models import (
     AudioProject,
     DocumentaryProposal,
@@ -107,10 +108,21 @@ async def dashboard_pipeline(request: Request) -> DashboardPipelineResponse:
     try:
         async with request.app.state.database.session_factory() as session:
             stages: list[PipelineStage] = []
+            active = await active_niche_slug(session)
+            niche_runs = _niche_run_ids(active)
             for key, label, model, href in _PIPELINE_STAGES:
-                rows = await session.execute(
-                    select(model.status, func.count()).group_by(model.status)
-                )
+                statement = select(model.status, func.count()).group_by(model.status)
+                if model is DocumentaryProposal:
+                    statement = statement.where(DocumentaryProposal.run_id.in_(niche_runs))
+                elif model is ResearchDossier:
+                    statement = statement.where(
+                        ResearchDossier.proposal_id.in_(
+                            select(DocumentaryProposal.id).where(
+                                DocumentaryProposal.run_id.in_(niche_runs)
+                            )
+                        )
+                    )
+                rows = await session.execute(statement)
                 by_status = {str(status): int(count) for status, count in rows}
                 stages.append(
                     PipelineStage(

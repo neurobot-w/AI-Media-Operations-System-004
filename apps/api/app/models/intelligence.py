@@ -125,6 +125,13 @@ class CompetitorChannel(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     platform: Mapped[str] = mapped_column(String(32), nullable=False, default="youtube")
+    niche_slug: Mapped[str] = mapped_column(
+        String(80),
+        nullable=False,
+        default="history-documentaries",
+        server_default="history-documentaries",
+        index=True,
+    )
     external_id: Mapped[str | None] = mapped_column(String(160), nullable=True, index=True)
     channel_url: Mapped[str] = mapped_column(String(1000), nullable=False)
     handle: Mapped[str | None] = mapped_column(String(160), nullable=True)
@@ -199,6 +206,13 @@ class DiscoveryRun(Base):
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="queued")
     triggered_by: Mapped[str] = mapped_column(String(32), nullable=False, default="manual")
+    niche_slug: Mapped[str] = mapped_column(
+        String(80),
+        nullable=False,
+        default="history-documentaries",
+        server_default="history-documentaries",
+        index=True,
+    )
     request_data: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
     config_snapshot: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
     current_node: Mapped[str | None] = mapped_column(String(100), nullable=True)

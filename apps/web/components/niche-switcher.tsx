@@ -49,6 +49,7 @@ export default function NicheSwitcher({ onSwitched }: { onSwitched?: () => void 
       });
       setCustom("");
       await load();
+      window.dispatchEvent(new CustomEvent("niche-switched"));
       onSwitched?.();
     } catch {
       setMessage({ tone: "error", text: "The niche could not be switched. Try again." });

@@ -3,113 +3,89 @@
 import {
   Activity,
   AlertTriangle,
-  ArrowDownRight,
   ArrowRight,
   AudioLines,
   BadgeCheck,
   BarChart3,
   BookOpen,
-  CalendarDays,
-  Check,
+  CheckCircle2,
   CircleHelp,
-  Clock3,
+  Cpu,
+  Database,
   Film,
   Gauge,
   Globe2,
-  LoaderCircle,
-  LockKeyhole,
+  Lightbulb,
   Orbit,
   Play,
+  Radar,
   RefreshCw,
-  Search,
   Scissors,
+  Search,
+  Send,
+  Server,
   Settings2,
   ShieldCheck,
   Sparkles,
-  TerminalSquare,
   Users,
-  WandSparkles,
-  X,
+  Zap,
 } from "lucide-react";
 import Link from "next/link";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import type { CSSProperties } from "react";
 
 import NicheSwitcher from "@/components/niche-switcher";
-import { useCallback, useEffect, useState } from "react";
-
-import {
-  ApiError,
-  executeFoundationWorkflow,
-  getActivity,
-  getDashboardPipeline,
-  getOverview,
-  getProviders,
-  testProvider,
-} from "@/lib/api";
-import type {
-  ActivityItem,
-  DashboardPipeline,
-  PipelineStage,
-  ProviderName,
-  ProviderStatus,
-  ProviderTestResult,
-  ProvidersResponse,
-  SystemOverview,
-  WorkflowResult,
-} from "@/lib/types";
+import { ApiError, getActivity, getDashboardPipeline, getOverview } from "@/lib/api";
+import type { ActivityItem, DashboardPipeline, PipelineStage, SystemOverview } from "@/lib/types";
 
 const navigation = [
-  { name: "Dashboard", icon: Gauge, href: "/", current: true },
-  { name: "Opportunity Radar", icon: Search, href: "/intelligence/opportunities", current: false },
-  { name: "Competitor Observatory", icon: Users, href: "/intelligence/competitors", current: false },
-  { name: "Trend Explorer", icon: BarChart3, href: "/intelligence/trends", current: false },
-  { name: "Proposal Review", icon: BadgeCheck, href: "/intelligence/proposals", current: false },
-  { name: "Discovery Runs", icon: Activity, href: "/intelligence/runs", current: false },
-  { name: "Intelligence Settings", icon: Settings2, href: "/intelligence/settings", current: false },
-  { name: "Content Planner", icon: CalendarDays, href: null, current: false },
-  { name: "Research Studio", icon: Globe2, href: "/intelligence/research", current: false },
-  { name: "Script Studio", icon: BookOpen, href: "/intelligence/scripts", current: false },
-  { name: "Visual Production Studio", icon: Film, href: "/intelligence/visuals", current: false },
-  { name: "Audio Production Studio", icon: AudioLines, href: "/intelligence/audio", current: false },
-  { name: "Video Editing Studio", icon: Play, href: "/intelligence/video", current: false },
-  { name: "Short-Form Studio", icon: Scissors, href: "/intelligence/shorts", current: false },
-  { name: "Production Studio", icon: Film, href: null, current: false },
-  { name: "Thumbnail Studio", icon: WandSparkles, href: null, current: false },
-  { name: "Publishing Calendar", icon: CalendarDays, href: null, current: false },
-  { name: "Growth Analytics", icon: BarChart3, href: null, current: false },
-  { name: "Agent Management", icon: Users, href: null, current: false },
+  { name: "Mission Control", icon: Gauge, href: "/", current: true },
+  { name: "Opportunity Radar", icon: Search, href: "/intelligence/opportunities" },
+  { name: "Competitor Observatory", icon: Users, href: "/intelligence/competitors" },
+  { name: "Trend Explorer", icon: BarChart3, href: "/intelligence/trends" },
+  { name: "Proposal Review", icon: BadgeCheck, href: "/intelligence/proposals" },
+  { name: "Research Studio", icon: Globe2, href: "/intelligence/research" },
+  { name: "Script Studio", icon: BookOpen, href: "/intelligence/scripts" },
+  { name: "Visual Production", icon: Film, href: "/intelligence/visuals" },
+  { name: "Audio Production", icon: AudioLines, href: "/intelligence/audio" },
+  { name: "Video Editing", icon: Play, href: "/intelligence/video" },
+  { name: "Short-Form Studio", icon: Scissors, href: "/intelligence/shorts" },
+  { name: "Discovery Runs", icon: Activity, href: "/intelligence/runs" },
+  { name: "Settings", icon: Settings2, href: "/intelligence/settings" },
 ];
 
-type RequestState<T> = { data: T | null; error: string | null };
-
-type DashboardState = {
-  overview: RequestState<SystemOverview>;
-  providers: RequestState<ProvidersResponse>;
-  activity: RequestState<ActivityItem[]>;
-  pipeline: RequestState<DashboardPipeline>;
-  loading: boolean;
-  refreshing: boolean;
+const STAGE_ICONS: Record<string, typeof Search> = {
+  proposals: Lightbulb,
+  research: Globe2,
+  scripts: BookOpen,
+  visuals: Film,
+  audio: AudioLines,
+  video: Play,
+  shorts: Scissors,
+  publishing: Send,
 };
+
+const STAGE_HINTS: Record<string, string> = {
+  proposals: "Ideas found by discovery runs for this niche, waiting for a go or no-go.",
+  research: "Evidence dossiers. Gates are advice; you decide when a dossier is ready.",
+  scripts: "Story structure and narration drafts, approved for production by you.",
+  visuals: "Scene plans and generated or sourced imagery for each approved script.",
+  audio: "Narration, music and mastering with the same narrator voice across niches.",
+  video: "The edit: timeline, captions and the final rendered documentary.",
+  shorts: "Vertical cut-downs made from approved long-form edits.",
+  publishing: "Posting to platforms stays manual for now.",
+};
+
+const ATTENTION_PATTERN = /(await|review|approv|proposed|pending|needs)/;
+const DONE_PATTERN = /(approved|rejected|completed|published|archived|reviewed|rendered|mastered|final)/;
+const IN_FLIGHT_PATTERN = /(queued|running|processing|active|generating|rendering|draft)/;
+
+type RequestState<T> = { data: T | null; error: string | null };
+type ActivityFilter = "all" | "ai" | "system" | "issues";
 
 function errorMessage(error: unknown): string {
   if (error instanceof ApiError) return error.message;
   return "The request could not be completed. Try again when the service is ready.";
-}
-
-function formatTime(value: string | null | undefined): string {
-  if (!value) return "Not checked";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "Not checked";
-  return new Intl.DateTimeFormat(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(date);
-}
-
-function formatDuration(value: number | null | undefined): string {
-  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
-  return value < 1000 ? `${Math.round(value)} ms` : `${(value / 1000).toFixed(1)} s`;
 }
 
 function statusText(value: string | null | undefined): string {
@@ -117,13 +93,26 @@ function statusText(value: string | null | undefined): string {
   return value.replaceAll("_", " ");
 }
 
-const ATTENTION_PATTERN = /(await|review|approv|proposed|pending)/;
-const DONE_PATTERN = /(approved|rejected|completed|published|archived)/;
-const IN_FLIGHT_PATTERN = /(queued|running|processing|active)/;
+function relativeTime(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  const seconds = Math.round((Date.now() - date.getTime()) / 1000);
+  if (seconds < 60) return "just now";
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
+  return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(date);
+}
 
-function countMatching(stage: PipelineStage, pattern: RegExp): number {
+function formatUptime(seconds: number | undefined): string {
+  if (seconds === undefined) return "—";
+  if (seconds < 3600) return `${Math.max(1, Math.round(seconds / 60))}m`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`;
+  return `${Math.floor(seconds / 86400)}d ${Math.floor((seconds % 86400) / 3600)}h`;
+}
+
+function sumMatching(stage: PipelineStage, pattern: RegExp, exclude?: RegExp): number {
   return Object.entries(stage.by_status).reduce(
-    (sum, [key, value]) => sum + (pattern.test(key) ? value : 0),
+    (sum, [key, value]) => sum + (pattern.test(key) && !(exclude && exclude.test(key)) ? value : 0),
     0,
   );
 }
@@ -132,91 +121,24 @@ function stageAttention(stage: PipelineStage): { count: number; statuses: string
   const statuses = Object.keys(stage.by_status).filter(
     (key) => ATTENTION_PATTERN.test(key) && !DONE_PATTERN.test(key),
   );
-  const count = statuses.reduce((sum, key) => sum + (stage.by_status[key] ?? 0), 0);
-  return { count, statuses };
+  return { count: statuses.reduce((sum, key) => sum + (stage.by_status[key] ?? 0), 0), statuses };
 }
 
-function StatusDot({ status }: { status: string | null | undefined }) {
-  const good = status === "available" || status === "ready" || status === "success";
-  const bad = status === "unavailable" || status === "configuration_error" || status === "failed";
-  return <span className={`status-dot ${good ? "is-good" : ""} ${bad ? "is-bad" : ""}`} aria-hidden="true" />;
+function stageStats(stage: PipelineStage) {
+  const done = sumMatching(stage, DONE_PATTERN);
+  const attention = stageAttention(stage).count;
+  const inFlight = sumMatching(stage, IN_FLIGHT_PATTERN, DONE_PATTERN);
+  const completion = stage.total ? Math.round((done / stage.total) * 100) : 0;
+  return { done, attention, inFlight, completion };
 }
 
-function ProviderCard({
-  provider,
-  primary,
-  secondary,
-  fallback,
-  latestTest,
-  busy,
-  feedback,
-  onTest,
-}: {
-  provider: ProviderStatus | undefined;
-  primary: ProviderName | null;
-  secondary: ProviderName | null;
-  fallback: ProviderName | null;
-  latestTest: ProviderTestResult | null;
-  busy: boolean;
-  feedback: { provider: ProviderName; message: string } | null;
-  onTest: (name: ProviderName) => void;
-}) {
-  const name = provider?.provider ?? "openai";
-  const isPrimary = primary !== null && name === primary;
-  const isSecondary = secondary !== null && name === secondary;
-  const isFallback = fallback !== null && name === fallback;
-  const configured = provider?.configuration_status === "configured";
-  const availability = provider?.availability_status ?? null;
-  const Icon = name === "ollama" ? Orbit : Sparkles;
-  const label = name === "openai" ? "OpenAI" : name === "gemini" ? "Gemini" : "Ollama";
-  const testResult = latestTest?.provider === name ? latestTest : null;
-
+function HealthOrb({ label, status, icon: Icon }: { label: string; status: string | undefined; icon: typeof Server }) {
+  const good = status === "available";
   return (
-    <article className="provider-card" data-testid={`provider-${name}`}>
-      <div className="provider-card-heading">
-        <div className={`provider-logo provider-logo-${name}`}><Icon size={19} strokeWidth={1.7} /></div>
-        <div className="provider-title-wrap">
-          <div className="provider-title-line">
-            <h3>{label}</h3>
-            {isPrimary ? <span className="role-badge primary-badge">Primary</span> : null}
-            {isSecondary ? <span className="role-badge">Secondary</span> : null}
-            {isFallback ? <span className="role-badge fallback-badge">Fallback</span> : null}
-            {!isPrimary && !isSecondary && !isFallback ? <span className="role-badge">{primary === null ? "Role unknown" : "Standby"}</span> : null}
-          </div>
-          <p>{provider ? (configured ? "Credentials and model are configured" : "Configuration required before requests can run") : "Waiting for provider status data"}</p>
-        </div>
-        <StatusDot status={availability} />
-      </div>
-
-      <div className="provider-model-row">
-        <span className="muted-label">Configured model</span>
-        <code>{provider ? (provider.model || "Not configured") : "Waiting for data"}</code>
-      </div>
-      <div className="provider-state-row">
-        <span className="provider-state-label">
-          <StatusDot status={availability} />
-          <span className="capitalize">{statusText(availability)}</span>
-        </span>
-        <span className="muted-label">Checked {formatTime(provider?.last_checked_at)}</span>
-      </div>
-
-      {provider?.last_error ? (
-        <div className="provider-error" role="status"><AlertTriangle size={14} />{provider.last_error}</div>
-      ) : null}
-      {testResult ? (
-        <div className={`provider-result ${testResult.status === "success" ? "result-success" : "result-error"}`} role="status">
-          {testResult.status === "success" ? <Check size={14} /> : <X size={14} />}
-          <span>{testResult.status === "success" ? `Test succeeded in ${formatDuration(testResult.duration_ms)}${testResult.response_preview ? ` · “${testResult.response_preview}”` : ""}` : testResult.message}</span>
-        </div>
-      ) : null}
-      {feedback?.provider === name && !testResult ? <div className="provider-error" role="status">{feedback.message}</div> : null}
-
-      <button className="provider-test-button" disabled={busy} onClick={() => onTest(name)} type="button">
-        {busy ? <LoaderCircle className="spin" size={15} /> : <Activity size={15} />}
-        {busy ? "Testing provider…" : "Send test request"}
-        {!busy ? <ArrowRight size={14} className="button-arrow" /> : null}
-      </button>
-    </article>
+    <div className={`mc-orb ${good ? "is-good" : status ? "is-bad" : ""}`}>
+      <span className="mc-orb-ring"><Icon size={15} /></span>
+      <span className="mc-orb-copy"><small>{label}</small><strong>{status ? (good ? "Online" : "Down") : "…"}</strong></span>
+    </div>
   );
 }
 
@@ -225,160 +147,111 @@ function ActivityRow({ item }: { item: ActivityItem }) {
   const failed = item.status === "failed" || Boolean(item.error_category);
   const Icon = item.kind === "ai_request" ? Sparkles : ShieldCheck;
   return (
-    <div className="activity-row">
-      <div className={`activity-icon ${failed ? "activity-icon-failed" : good ? "activity-icon-good" : ""}`}>
-        <Icon size={15} />
-      </div>
-      <div className="activity-main">
+    <li className={`mc-event ${failed ? "is-failed" : good ? "is-good" : ""}`}>
+      <span className="mc-event-node"><Icon size={13} /></span>
+      <div className="mc-event-body">
         <strong>{item.type.replaceAll("_", " ").replaceAll(".", " · ")}</strong>
         <span>
           {item.provider ? `${item.provider}${item.model ? ` / ${item.model}` : ""}` : item.kind === "audit_event" ? "System event" : "AI request"}
           {item.fallback_used ? " · fallback used" : ""}
         </span>
       </div>
-      <div className="activity-meta">
-        <span className={`activity-status ${failed ? "status-failed" : good ? "status-success" : ""}`}>{statusText(item.status)}</span>
-        <time dateTime={item.created_at}>{formatTime(item.created_at)}</time>
+      <div className="mc-event-meta">
+        <span className="mc-event-status">{statusText(item.status)}</span>
+        <time dateTime={item.created_at}>{relativeTime(item.created_at)}</time>
       </div>
-    </div>
+    </li>
   );
 }
 
 export default function Dashboard() {
-  const [dashboard, setDashboard] = useState<DashboardState>({
-    overview: { data: null, error: null },
-    providers: { data: null, error: null },
-    activity: { data: null, error: null },
-    pipeline: { data: null, error: null },
-    loading: true,
-    refreshing: false,
-  });
+  const [overview, setOverview] = useState<RequestState<SystemOverview>>({ data: null, error: null });
+  const [pipelineState, setPipelineState] = useState<RequestState<DashboardPipeline>>({ data: null, error: null });
+  const [activity, setActivity] = useState<RequestState<ActivityItem[]>>({ data: null, error: null });
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [nicheOpen, setNicheOpen] = useState(false);
-  const [providerBusy, setProviderBusy] = useState<ProviderName | null>(null);
-  const [providerTest, setProviderTest] = useState<ProviderTestResult | null>(null);
-  const [providerFeedback, setProviderFeedback] = useState<{ provider: ProviderName; message: string } | null>(null);
-  const [task, setTask] = useState("Reply with a concise confirmation that the LangGraph foundation workflow is online.");
-  const [workflowBusy, setWorkflowBusy] = useState(false);
-  const [workflowFeedback, setWorkflowFeedback] = useState<{ status: "success" | "failed"; message: string } | null>(null);
-  const [workflowResult, setWorkflowResult] = useState<WorkflowResult | null>(null);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [filter, setFilter] = useState<ActivityFilter>("all");
 
-  const refreshDashboard = useCallback(async (manual = false) => {
-    if (manual) setDashboard((current) => ({ ...current, refreshing: true }));
-    const [overviewResult, providersResult, activityResult, pipelineResult] = await Promise.allSettled([
-      getOverview(),
-      getProviders(),
-      getActivity(),
-      getDashboardPipeline(),
-    ]);
-    setDashboard((current) => ({
-      ...current,
-      overview: overviewResult.status === "fulfilled"
-        ? { data: overviewResult.value, error: null }
-        : { data: current.overview.data, error: errorMessage(overviewResult.reason) },
-      providers: providersResult.status === "fulfilled"
-        ? { data: providersResult.value, error: null }
-        : { data: current.providers.data, error: errorMessage(providersResult.reason) },
-      activity: activityResult.status === "fulfilled"
-        ? { data: activityResult.value.items, error: null }
-        : { data: current.activity.data, error: errorMessage(activityResult.reason) },
-      pipeline: pipelineResult.status === "fulfilled"
-        ? { data: pipelineResult.value, error: null }
-        : { data: current.pipeline.data, error: errorMessage(pipelineResult.reason) },
-      loading: false,
-      refreshing: false,
-    }));
+  const apply = useCallback((results: [PromiseSettledResult<SystemOverview>, PromiseSettledResult<DashboardPipeline>, PromiseSettledResult<{ items: ActivityItem[] }>]) => {
+    const [overviewResult, pipelineResult, activityResult] = results;
+    setOverview((current) => overviewResult.status === "fulfilled"
+      ? { data: overviewResult.value, error: null }
+      : { data: current.data, error: errorMessage(overviewResult.reason) });
+    setPipelineState((current) => pipelineResult.status === "fulfilled"
+      ? { data: pipelineResult.value, error: null }
+      : { data: current.data, error: errorMessage(pipelineResult.reason) });
+    setActivity((current) => activityResult.status === "fulfilled"
+      ? { data: activityResult.value.items, error: null }
+      : { data: current.data, error: errorMessage(activityResult.reason) });
+    setLoading(false);
+    setRefreshing(false);
   }, []);
+
+  const load = useCallback(() => Promise.allSettled([getOverview(), getDashboardPipeline(), getActivity()]), []);
+
+  const refresh = useCallback(async () => {
+    setRefreshing(true);
+    apply(await load());
+  }, [apply, load]);
 
   useEffect(() => {
     let mounted = true;
-    void Promise.allSettled([getOverview(), getProviders(), getActivity(), getDashboardPipeline()]).then(
-      ([overviewResult, providersResult, activityResult, pipelineResult]) => {
-        if (!mounted) return;
-        setDashboard((current) => ({
-          ...current,
-          overview: overviewResult.status === "fulfilled"
-            ? { data: overviewResult.value, error: null }
-            : { data: null, error: errorMessage(overviewResult.reason) },
-          providers: providersResult.status === "fulfilled"
-            ? { data: providersResult.value, error: null }
-            : { data: null, error: errorMessage(providersResult.reason) },
-          activity: activityResult.status === "fulfilled"
-            ? { data: activityResult.value.items, error: null }
-            : { data: null, error: errorMessage(activityResult.reason) },
-          pipeline: pipelineResult.status === "fulfilled"
-            ? { data: pipelineResult.value, error: null }
-            : { data: null, error: errorMessage(pipelineResult.reason) },
-          loading: false,
-          refreshing: false,
-        }));
-      },
-    );
-    return () => {
-      mounted = false;
-    };
-  }, []);
+    void load().then((results) => { if (mounted) apply(results); });
+    const timer = window.setInterval(() => { void load().then((results) => { if (mounted) apply(results); }); }, 30000);
+    return () => { mounted = false; window.clearInterval(timer); };
+  }, [apply, load]);
 
-  async function handleProviderTest(provider: ProviderName) {
-    setProviderBusy(provider);
-    setProviderTest(null);
-    setProviderFeedback(null);
-    try {
-      const result = await testProvider(provider);
-      setProviderTest(result);
-      if (result.status === "failed") setProviderFeedback({ provider, message: result.message });
-    } catch (error) {
-      setProviderFeedback({ provider, message: errorMessage(error) });
-    } finally {
-      setProviderBusy(null);
-      await refreshDashboard(true);
-    }
-  }
-
-  async function handleWorkflowRun() {
-    const cleanTask = task.trim();
-    if (!cleanTask) return;
-    setWorkflowBusy(true);
-    setWorkflowFeedback(null);
-    setWorkflowResult(null);
-    try {
-      const result = await executeFoundationWorkflow(cleanTask);
-      setWorkflowResult(result);
-      setWorkflowFeedback({
-        status: result.status,
-        message: result.status === "success"
-          ? `Workflow completed${result.provider ? ` with ${result.provider}` : ""}${result.fallback_used ? " via fallback" : ""}.`
-          : result.error_message ?? "The workflow failed without returning a provider response.",
-      });
-    } catch (error) {
-      setWorkflowFeedback({ status: "failed", message: errorMessage(error) });
-    } finally {
-      setWorkflowBusy(false);
-      await refreshDashboard(true);
-    }
-  }
-
-  const overview = dashboard.overview.data;
-  const providers = dashboard.providers.data;
-  const providerFor = (name: ProviderName) => providers?.providers.find((provider) => provider.provider === name);
-  const status = overview?.status;
-  const pipeline = dashboard.pipeline.data;
+  const system = overview.data;
+  const status = system?.status;
+  const pipeline = pipelineState.data;
   const niche = pipeline?.niche ?? null;
-  const attentionItems = (pipeline?.stages ?? [])
+  const stages = useMemo(() => pipeline?.stages ?? [], [pipeline]);
+  const productionStages = stages.filter((stage) => stage.key !== "publishing");
+
+  const totals = useMemo(() => {
+    return stages.reduce(
+      (acc, stage) => {
+        const stats = stageStats(stage);
+        return {
+          total: acc.total + stage.total,
+          inFlight: acc.inFlight + stats.inFlight,
+          attention: acc.attention + stats.attention,
+          done: acc.done + stats.done,
+        };
+      },
+      { total: 0, inFlight: 0, attention: 0, done: 0 },
+    );
+  }, [stages]);
+
+  const queue = stages
     .map((stage) => ({ stage, ...stageAttention(stage) }))
     .filter((item) => item.count > 0);
-  const attentionTotal = attentionItems.reduce((sum, item) => sum + item.count, 0);
-  const stages = pipeline?.stages ?? [];
-  const funnelMax = Math.max(0, ...stages.map((stage) => stage.total));
-  const funnelTotals = {
-    total: stages.reduce((sum, stage) => sum + stage.total, 0),
-    inFlight: stages.reduce((sum, stage) => sum + countMatching(stage, IN_FLIGHT_PATTERN), 0),
-  };
-  const footerNiche = niche
-    ? niche.category_names.join(" · ") || niche.target_audience
-    : "History · Geopolitics · World Affairs";
+  const bottleneck = productionStages.reduce<PipelineStage | null>((worst, stage) => {
+    const count = stageAttention(stage).count;
+    return count > 0 && (!worst || count > stageAttention(worst).count) ? stage : worst;
+  }, null);
+  const selected = stages.find((stage) => stage.key === selectedKey) ?? bottleneck ?? stages[0] ?? null;
+  const selectedStats = selected ? stageStats(selected) : null;
+  const selectedMax = selected ? Math.max(1, ...Object.values(selected.by_status)) : 1;
+  const throughput = totals.total ? Math.round((totals.done / totals.total) * 100) : 0;
+
+  const events = (activity.data ?? []).filter((item) => {
+    if (filter === "ai") return item.kind === "ai_request";
+    if (filter === "system") return item.kind === "audit_event";
+    if (filter === "issues") return item.status === "failed" || Boolean(item.error_category);
+    return true;
+  });
+
+  const nicheChip = niche
+    ? niche.category_names.length
+      ? `${niche.category_names.slice(0, 3).join(" · ")}${niche.category_names.length > 3 ? ` +${niche.category_names.length - 3}` : ""}`
+      : niche.target_audience
+    : null;
 
   return (
-    <div className="dashboard-shell">
+    <div className="dashboard-shell mc-shell">
       <aside className="sidebar">
         <div className="brand-lockup">
           <div className="brand-mark"><Orbit size={22} strokeWidth={1.65} /></div>
@@ -389,7 +262,7 @@ export default function Dashboard() {
         <nav aria-label="Main navigation" className="main-navigation">
           {navigation.map((item) => {
             const Icon = item.icon;
-            return item.href ? (
+            return (
               <Link
                 aria-current={item.current ? "page" : undefined}
                 className={`nav-link ${item.current ? "nav-link-current" : ""}`}
@@ -399,285 +272,222 @@ export default function Dashboard() {
                 <Icon size={17} strokeWidth={1.8} /><span>{item.name}</span>
                 {item.current ? <span className="nav-active-line" /> : null}
               </Link>
-            ) : (
-              <button className="nav-link nav-link-disabled" disabled key={item.name} title="Planned for a future phase">
-                <Icon size={17} strokeWidth={1.7} /><span>{item.name}</span><span className="planned-mark">LATER</span>
-              </button>
             );
           })}
         </nav>
         <div className="sidebar-bottom">
-          <div className="phase-mark"><span className="phase-dot" /><span>PHASE 02 · INTELLIGENCE</span></div>
-          <div className="sidebar-version">{overview ? `v${overview.version}` : "Intelligence ops"}</div>
+          <div className="phase-mark"><span className="phase-dot" /><span>RESEARCH → VIDEO LIVE</span></div>
+          <div className="sidebar-version">{system ? `v${system.version}` : "Mission control"}</div>
         </div>
       </aside>
 
-      <main className="main-content" id="overview">
+      <main className="main-content mc-main" id="overview">
         <header className="topbar">
           <div className="topbar-focus">
             <span className="topbar-focus-label">CURRENT NICHE</span>
-            {niche ? (
-              <span className="niche-chip" data-testid="niche-chip" title={niche.target_audience}>
-                {niche.category_names.length
-                  ? `${niche.category_names.slice(0, 3).join(" · ")}${niche.category_names.length > 3 ? ` +${niche.category_names.length - 3}` : ""}`
-                  : niche.target_audience}
-              </span>
+            {nicheChip ? (
+              <span className="niche-chip" data-testid="niche-chip" title={niche?.target_audience}>{nicheChip}</span>
             ) : (
               <span className="niche-chip niche-chip-empty">No niche configured</span>
             )}
           </div>
           <div className="topbar-actions">
-            <span
-              className={`topbar-status ${status === "ready" ? "is-ready" : status === "degraded" ? "is-degraded" : ""}`}
-              data-testid="platform-state"
-            >
-              <StatusDot status={status === "ready" ? "ready" : status === "degraded" ? "unavailable" : null} />
-              <span>{status ? (status === "ready" ? "All systems operational" : "System degraded") : dashboard.loading ? "Checking system" : "System status unavailable"}</span>
+            <span className={`topbar-status ${status === "ready" ? "is-ready" : status === "degraded" ? "is-degraded" : ""}`} data-testid="platform-state">
+              <span className={`status-dot ${status === "ready" ? "is-good" : status === "degraded" ? "is-bad" : ""}`} aria-hidden="true" />
+              <span>{status ? (status === "ready" ? "All systems operational" : "System degraded") : loading ? "Checking system" : "System status unavailable"}</span>
             </span>
-            <button aria-label="Refresh dashboard data" className="icon-button refresh-button" disabled={dashboard.refreshing} onClick={() => void refreshDashboard(true)} type="button">
-              <RefreshCw className={dashboard.refreshing ? "spin" : ""} size={16} />
+            <button aria-label="Refresh dashboard data" className="icon-button refresh-button" disabled={refreshing} onClick={() => void refresh()} type="button">
+              <RefreshCw className={refreshing ? "spin" : ""} size={16} />
             </button>
           </div>
         </header>
 
-        <div className="page-content">
-          <section className="page-heading">
-            <div>
-              <p className="eyebrow">OPERATIONS CENTER <span className="eyebrow-rule" /></p>
+        <div className="page-content mc-content">
+          <section className="mc-hero" aria-label="Mission control">
+            <div className="mc-hero-grid" aria-hidden="true" />
+            <div className="mc-hero-copy">
+              <p className="eyebrow">MISSION CONTROL <span className="eyebrow-rule" /></p>
               <h1>Production overview</h1>
-              <p className="page-subtitle">One glance at what is moving through the pipeline — and what is waiting on you.</p>
+              <p className="page-subtitle">Every stage from discovery to final cut, scoped to the niche you are working in.</p>
+              <div className="mc-hero-actions">
+                <button className="mc-niche-button" data-testid="niche-toggle" onClick={() => setNicheOpen((open) => !open)} type="button">
+                  <Radar size={16} />
+                  <span><small>ACTIVE NICHE</small><strong>{niche?.label ?? "Not set"}</strong></span>
+                  <span className="mc-niche-action">{nicheOpen ? "Close" : "Switch"}</span>
+                </button>
+                <Link className="mc-ghost-button" href="/intelligence/opportunities"><Zap size={15} />Find opportunities</Link>
+              </div>
             </div>
-            <button className="niche-toggle" data-testid="niche-toggle" onClick={() => setNicheOpen((open) => !open)} type="button">
-              <Orbit size={15} />
-              <span><small>ACTIVE NICHE</small><strong>{niche?.label ?? "Not set"}</strong></span>
-              <span className="niche-toggle-action">{nicheOpen ? "Close" : "Switch"}</span>
-            </button>
+            <div className="mc-hero-gauge" aria-label={`Pipeline completion ${throughput}%`}>
+              <div className="mc-gauge" style={{ "--mc-pct": `${throughput * 3.6}deg` } as CSSProperties}>
+                <div className="mc-gauge-inner">
+                  <strong>{throughput}<small>%</small></strong>
+                  <span>items completed</span>
+                </div>
+              </div>
+              <div className="mc-orbs">
+                <HealthOrb icon={Server} label="API" status={system?.backend.status} />
+                <HealthOrb icon={Database} label="Database" status={system?.database.status} />
+                <HealthOrb icon={Cpu} label="Queue" status={system?.redis.status} />
+                <div className="mc-uptime"><small>Uptime</small><strong>{formatUptime(system?.uptime_seconds)}</strong></div>
+              </div>
+            </div>
           </section>
+
           {nicheOpen ? (
             <section className="panel niche-drawer" aria-label="Switch niche">
-              <p className="section-description">Pick a niche and research, proposals and editing style adapt at once. The narrator voice never changes.</p>
-              <NicheSwitcher onSwitched={() => void refreshDashboard(true)} />
+              <p className="section-description">Pick a niche. Opportunities, competitors, trends, proposals and research all follow it. The narrator voice never changes.</p>
+              <NicheSwitcher onSwitched={() => void refresh()} />
             </section>
           ) : null}
 
-          {dashboard.overview.error && !overview ? (
-            <div className="notice notice-error" role="alert"><AlertTriangle size={17} /><span>{dashboard.overview.error}</span></div>
+          {overview.error && !system ? (
+            <div className="notice notice-error" role="alert"><AlertTriangle size={17} /><span>{overview.error}</span></div>
           ) : null}
 
-          {attentionItems.length > 0 ? (
-            <section className="panel attention-panel" aria-label="Needs your attention">
-              <div className="section-heading section-heading-compact">
-                <div>
-                  <p className="eyebrow">NEEDS YOU</p>
-                  <h2>Waiting on review</h2>
-                </div>
-                <span className="attention-count" data-testid="attention-count">{attentionTotal}</span>
-              </div>
-              <div className="attention-list">
-                {attentionItems.map(({ stage, count, statuses }) => {
-                  const body = (
-                    <>
-                      <div className="attention-item-top">
-                        <strong>{stage.label}</strong>
-                        <span className="attention-item-count">{count}</span>
-                      </div>
-                      <span className="attention-item-statuses">{statuses.map(statusText).join(" · ")}</span>
-                    </>
-                  );
-                  return stage.href ? (
-                    <Link className="attention-item" href={stage.href} key={stage.key}>
-                      {body}
-                      <ArrowRight size={14} className="button-arrow" />
-                    </Link>
-                  ) : (
-                    <div className="attention-item attention-item-static" key={stage.key}>{body}</div>
-                  );
-                })}
-              </div>
-            </section>
-          ) : null}
+          <section className="mc-kpis" aria-label="Key figures">
+            <div className="mc-kpi"><span>IN PIPELINE</span><strong data-testid="kpi-total">{totals.total}</strong><em>items across {stages.length} stages</em></div>
+            <div className="mc-kpi is-flow"><span>IN MOTION</span><strong>{totals.inFlight}</strong><em>queued, drafting or rendering</em></div>
+            <div className={`mc-kpi ${totals.attention ? "is-alert" : ""}`}><span>NEEDS YOU</span><strong>{totals.attention}</strong><em>{bottleneck ? `most in ${bottleneck.label}` : "nothing waiting"}</em></div>
+            <div className="mc-kpi is-done"><span>COMPLETED</span><strong>{totals.done}</strong><em>approved or finished</em></div>
+          </section>
 
-          <section className="panel funnel-section" aria-labelledby="pipeline-heading">
-            <div className="funnel-hud">
+          <section className="panel mc-track-panel" aria-labelledby="track-heading">
+            <div className="section-heading section-heading-compact">
               <div>
-                <p className="eyebrow">PIPELINE FUNNEL</p>
-                <h2 id="pipeline-heading">From idea to published</h2>
+                <p className="eyebrow">PRODUCTION TRACK</p>
+                <h2 id="track-heading">Discovery to final cut</h2>
               </div>
-              <div className="funnel-kpis">
-                <div className="funnel-kpi"><span>IN PIPELINE</span><strong data-testid="kpi-total">{funnelTotals.total}</strong></div>
-                <div className="funnel-kpi is-flow"><span>IN MOTION</span><strong>{funnelTotals.inFlight}</strong></div>
-                <div className={`funnel-kpi ${attentionTotal ? "is-alert" : ""}`}><span>NEEDS YOU</span><strong>{attentionTotal}</strong></div>
-              </div>
+              <span className="mc-track-hint">Select a stage to inspect it</span>
             </div>
-            {dashboard.pipeline.error && !pipeline ? (
-              <div className="inline-error" role="alert"><AlertTriangle size={15} />{dashboard.pipeline.error}</div>
+            {pipelineState.error && !pipeline ? (
+              <div className="inline-error" role="alert"><AlertTriangle size={15} />{pipelineState.error}</div>
             ) : null}
-            <ol className="funnel" data-testid="pipeline-funnel">
+            <ol className="mc-track" data-testid="pipeline-track">
               {stages.map((stage, index) => {
-                const attention = stageAttention(stage).count;
-                const inFlight = countMatching(stage, IN_FLIGHT_PATTERN);
-                const next = stages[index + 1];
-                const width = 100 - index * (58 / Math.max(stages.length - 1, 1));
-                const share = funnelMax ? Math.max(4, Math.round((stage.total / funnelMax) * 100)) : 4;
-                const advance = next && stage.total > 0 ? Math.min(100, Math.round((next.total / stage.total) * 100)) : null;
-                const body = (
-                  <>
-                    <span className="funnel-index">{String(index + 1).padStart(2, "0")}</span>
-                    <span className="funnel-name">{stage.label}</span>
-                    <span className="funnel-meter" aria-hidden="true"><i style={{ width: `${share}%` }} /></span>
-                    <span className="funnel-state">
-                      {inFlight > 0 ? <em className="chip-flow"><b />{inFlight} running</em> : null}
-                      {attention > 0 ? <em className="chip-alert">{attention} to review</em> : null}
-                    </span>
-                    <strong className="funnel-total">{stage.total}</strong>
-                  </>
-                );
+                const Icon = STAGE_ICONS[stage.key] ?? Sparkles;
+                const stats = stageStats(stage);
+                const isSelected = selected?.key === stage.key;
+                const manual = stage.key === "publishing";
                 return (
-                  <li className="funnel-step" key={stage.key} style={{ width: `${width}%` }}>
-                    {stage.href ? (
-                      <Link className={`funnel-tier ${attention ? "has-alert" : ""} ${inFlight ? "has-flow" : ""}`} href={stage.href}>{body}</Link>
-                    ) : (
-                      <div className="funnel-tier is-static">{body}</div>
-                    )}
-                    {advance !== null ? <span className="funnel-link"><span className="funnel-beam" />{advance}% advance</span> : null}
+                  <li className="mc-track-step" key={stage.key}>
+                    <button
+                      aria-pressed={isSelected}
+                      className={`mc-node ${isSelected ? "is-selected" : ""} ${stats.attention ? "has-alert" : ""} ${stats.inFlight ? "has-flow" : ""} ${manual ? "is-manual" : ""}`}
+                      onClick={() => setSelectedKey(stage.key)}
+                      type="button"
+                    >
+                      <span className="mc-node-ring" style={{ "--mc-pct": `${stats.completion * 3.6}deg` } as CSSProperties}>
+                        <span className="mc-node-core"><Icon size={18} /></span>
+                      </span>
+                      <span className="mc-node-index">{String(index + 1).padStart(2, "0")}</span>
+                      <span className="mc-node-label">{stage.label}</span>
+                      <strong className="mc-node-total">{stage.total}</strong>
+                      {stats.attention ? <span className="mc-node-badge">{stats.attention}</span> : null}
+                    </button>
+                    {index < stages.length - 1 ? <span className={`mc-link ${stats.inFlight || stats.done ? "is-live" : ""}`} aria-hidden="true"><i /></span> : null}
                   </li>
                 );
               })}
-              {!pipeline && dashboard.loading ? (
-                <div className="pipeline-loading" aria-label="Loading pipeline"><span /><span /><span /></div>
-              ) : null}
+              {!pipeline && loading ? <div className="pipeline-loading" aria-label="Loading pipeline"><span /><span /><span /></div> : null}
             </ol>
-          </section>
 
-          <section className="panel provider-panel" aria-labelledby="provider-heading">
-            <div className="section-heading">
-              <div>
-                <p className="eyebrow">MODEL OPERATIONS</p>
-                <h2 id="provider-heading">AI provider control</h2>
-                <p className="section-description">Provider availability is only confirmed after a manual test request.</p>
+            {selected && selectedStats ? (
+              <div className="mc-inspector" data-testid="stage-inspector">
+                <div className="mc-inspector-head">
+                  <div>
+                    <p className="eyebrow">STAGE {String(stages.indexOf(selected) + 1).padStart(2, "0")}</p>
+                    <h3>{selected.label}</h3>
+                    <p>{STAGE_HINTS[selected.key] ?? ""}</p>
+                  </div>
+                  {selected.href ? (
+                    <Link className="mc-open-stage" href={selected.href}>Open {selected.label}<ArrowRight size={14} /></Link>
+                  ) : <span className="mc-manual-tag">Manual</span>}
+                </div>
+                <div className="mc-inspector-stats">
+                  <div><small>Total</small><strong>{selected.total}</strong></div>
+                  <div><small>In motion</small><strong>{selectedStats.inFlight}</strong></div>
+                  <div><small>Needs you</small><strong>{selectedStats.attention}</strong></div>
+                  <div><small>Completed</small><strong>{selectedStats.completion}%</strong></div>
+                </div>
+                {Object.keys(selected.by_status).length ? (
+                  <ul className="mc-status-bars">
+                    {Object.entries(selected.by_status).sort((a, b) => b[1] - a[1]).map(([key, value]) => (
+                      <li key={key}>
+                        <span>{statusText(key)}</span>
+                        <span className="mc-bar"><i className={DONE_PATTERN.test(key) ? "is-done" : ATTENTION_PATTERN.test(key) ? "is-alert" : "is-flow"} style={{ width: `${Math.max(4, (value / selectedMax) * 100)}%` }} /></span>
+                        <strong>{value}</strong>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="mc-empty-line">Nothing in this stage yet.</p>
+                )}
               </div>
-              <div className="route-chip"><span className="route-dot" />{providers ? `${providers.primary_provider}${providers.secondary_provider ? ` → ${providers.secondary_provider}` : ""} → ${providers.fallback_provider ?? "no fallback"}` : "Routing data unavailable"}</div>
-            </div>
-            {dashboard.providers.error && !providers ? (
-              <div className="inline-error" role="alert"><AlertTriangle size={15} />{dashboard.providers.error}</div>
             ) : null}
-            <div className="provider-grid">
-              <ProviderCard
-                provider={providerFor("openai")}
-                primary={providers?.primary_provider ?? null}
-                secondary={providers?.secondary_provider ?? null}
-                fallback={providers ? providers.fallback_provider : null}
-                latestTest={providerTest}
-                busy={providerBusy === "openai"}
-                feedback={providerFeedback}
-                onTest={(provider) => void handleProviderTest(provider)}
-              />
-              <ProviderCard
-                provider={providerFor("ollama")}
-                primary={providers?.primary_provider ?? null}
-                secondary={providers?.secondary_provider ?? null}
-                fallback={providers ? providers.fallback_provider : null}
-                latestTest={providerTest}
-                busy={providerBusy === "ollama"}
-                feedback={providerFeedback}
-                onTest={(provider) => void handleProviderTest(provider)}
-              />
-              {providerFor("gemini") ? (
-                <ProviderCard
-                  provider={providerFor("gemini")}
-                  primary={providers?.primary_provider ?? null}
-                  secondary={providers?.secondary_provider ?? null}
-                  fallback={providers ? providers.fallback_provider : null}
-                  latestTest={providerTest}
-                  busy={providerBusy === "gemini"}
-                  feedback={providerFeedback}
-                  onTest={(provider) => void handleProviderTest(provider)}
-                />
-              ) : null}
-            </div>
-            <div className="provider-panel-footer">
-              <div className="fallback-note"><ArrowDownRight size={15} /><span>{providers ? `Fallback ${providers.fallback_enabled ? "enabled" : "disabled"}. Authentication and invalid-request errors do not silently switch providers.` : "Routing policy is unavailable until the backend responds."}</span></div>
-              <span className="provider-tested">Last test: {providers?.last_test_provider ? `${providers.last_test_provider} · ${formatTime(providers.last_test_request_at)}` : "No test request recorded"}</span>
-            </div>
           </section>
 
-          <div className="lower-grid">
-            <section className="panel workflow-panel" aria-labelledby="workflow-heading">
+          <div className="mc-lower">
+            <section className="panel mc-queue" aria-label="Needs your attention">
               <div className="section-heading section-heading-compact">
                 <div>
-                  <p className="eyebrow">LANGGRAPH FOUNDATION</p>
-                  <h2 id="workflow-heading">Test workflow</h2>
+                  <p className="eyebrow">NEXT ACTIONS</p>
+                  <h2>Waiting on review</h2>
                 </div>
-                <span className="workflow-version"><Orbit size={14} /> GRAPH 01</span>
+                <span className={`attention-count ${totals.attention ? "" : "is-zero"}`} data-testid="attention-count">{totals.attention}</span>
               </div>
-              <p className="workflow-copy">Run a small task through the executable graph and configured AI router. This is a foundation check, not a documentary agent.</p>
-              <label className="task-label" htmlFor="workflow-task">Test task</label>
-              <textarea
-                id="workflow-task"
-                maxLength={2000}
-                onChange={(event) => setTask(event.target.value)}
-                rows={3}
-                value={task}
-              />
-              <div className="workflow-actions">
-                <span className="privacy-note"><LockKeyhole size={13} />Task text is not stored in ordinary logs.</span>
-                <button className="primary-button" disabled={workflowBusy || !task.trim()} onClick={() => void handleWorkflowRun()} type="button">
-                  {workflowBusy ? <LoaderCircle className="spin" size={15} /> : <Play size={14} fill="currentColor" />}
-                  {workflowBusy ? "Running graph…" : "Run foundation test"}
-                  {!workflowBusy ? <ArrowRight size={15} /> : null}
-                </button>
-              </div>
-              {workflowFeedback ? (
-                <div className={`workflow-feedback ${workflowFeedback.status === "success" ? "feedback-success" : "feedback-failed"}`} role="status">
-                  {workflowFeedback.status === "success" ? <BadgeCheck size={17} /> : <AlertTriangle size={17} />}
-                  <div><strong>{workflowFeedback.status === "success" ? "Workflow completed" : "Workflow did not complete"}</strong><span>{workflowFeedback.message}</span></div>
-                  <button aria-label="Dismiss workflow result" className="feedback-dismiss" onClick={() => setWorkflowFeedback(null)} type="button"><X size={15} /></button>
-                </div>
-              ) : null}
-              {workflowResult?.response ? <blockquote className="workflow-output">{workflowResult.response}</blockquote> : null}
-              <div className="latest-run">
-                <div className="latest-run-heading"><span>Latest execution</span><span className="latest-run-name">{overview?.latest_workflow?.workflow_name ?? "No execution recorded"}</span></div>
-                {overview?.latest_workflow ? (
-                  <div className="latest-run-details">
-                    <span className={`run-status ${overview.latest_workflow.status === "success" ? "run-success" : "run-failed"}`}><StatusDot status={overview.latest_workflow.status} />{statusText(overview.latest_workflow.status)}</span>
-                    <span>{overview.latest_workflow.provider ?? "No provider"}{overview.latest_workflow.model ? ` · ${overview.latest_workflow.model}` : ""}</span>
-                    <span><Clock3 size={13} />{formatDuration(overview.latest_workflow.duration_ms)}</span>
-                  </div>
-                ) : (
-                  <p className="empty-run">The first graph execution will appear here after it has been recorded.</p>
-                )}
-                {overview?.latest_workflow?.error_category ? <p className="latest-run-error">{statusText(overview.latest_workflow.error_category)}</p> : null}
-              </div>
+              {queue.length ? (
+                <ul className="mc-queue-list">
+                  {queue.map(({ stage, count, statuses }) => {
+                    const Icon = STAGE_ICONS[stage.key] ?? Sparkles;
+                    const body = (
+                      <>
+                        <span className="mc-queue-icon"><Icon size={16} /></span>
+                        <span className="mc-queue-copy"><strong>{stage.label}</strong><small>{statuses.map(statusText).join(" · ")}</small></span>
+                        <span className="mc-queue-count">{count}</span>
+                        {stage.href ? <ArrowRight className="button-arrow" size={14} /> : null}
+                      </>
+                    );
+                    return (
+                      <li key={stage.key}>
+                        {stage.href ? <Link className="mc-queue-item" href={stage.href}>{body}</Link> : <div className="mc-queue-item">{body}</div>}
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (
+                <div className="mc-empty"><CheckCircle2 size={22} /><strong>You are all caught up</strong><span>Run discovery to bring in new ideas for {niche?.label ?? "your niche"}.</span><Link className="mc-ghost-button" href="/intelligence/opportunities"><Zap size={14} />Open Opportunity Radar</Link></div>
+              )}
             </section>
 
-            <section className="panel activity-panel" aria-labelledby="activity-heading">
+            <section className="panel mc-activity" aria-labelledby="activity-heading">
               <div className="section-heading section-heading-compact">
                 <div>
-                  <p className="eyebrow">SYSTEM EVENTS</p>
+                  <p className="eyebrow">LIVE FEED</p>
                   <h2 id="activity-heading">Recent activity</h2>
                 </div>
-                <span className="activity-count">{dashboard.activity.data?.length ?? "—"}</span>
+                <div className="mc-filters" role="tablist" aria-label="Filter activity">
+                  {(["all", "ai", "system", "issues"] as ActivityFilter[]).map((key) => (
+                    <button aria-selected={filter === key} className={filter === key ? "is-active" : ""} key={key} onClick={() => setFilter(key)} role="tab" type="button">
+                      {key === "all" ? "All" : key === "ai" ? "AI" : key === "system" ? "System" : "Issues"}
+                    </button>
+                  ))}
+                </div>
               </div>
-              {dashboard.activity.error && !dashboard.activity.data ? (
-                <div className="activity-empty activity-empty-error"><CircleHelp size={20} /><strong>Activity unavailable</strong><span>{dashboard.activity.error}</span></div>
-              ) : dashboard.loading && !dashboard.activity.data ? (
+              {activity.error && !activity.data ? (
+                <div className="activity-empty activity-empty-error"><CircleHelp size={20} /><strong>Activity unavailable</strong><span>{activity.error}</span></div>
+              ) : loading && !activity.data ? (
                 <div className="activity-loading" aria-label="Loading activity"><span /><span /><span /></div>
-              ) : dashboard.activity.data?.length ? (
-                <div className="activity-list">{dashboard.activity.data.map((item) => <ActivityRow item={item} key={item.id} />)}</div>
+              ) : events.length ? (
+                <ol className="mc-timeline">{events.map((item) => <ActivityRow item={item} key={item.id} />)}</ol>
               ) : (
-                <div className="activity-empty"><Activity size={21} /><strong>No activity recorded</strong><span>Provider tests and workflow runs will appear here.</span></div>
+                <div className="activity-empty"><Activity size={21} /><strong>No matching activity</strong><span>AI requests and system events appear here as the pipeline runs.</span></div>
               )}
               <div className="activity-footnote"><ShieldCheck size={14} /><span>Operational metadata only · prompt and response bodies are excluded.</span></div>
             </section>
           </div>
 
-          <section className="phase-notice" aria-label="Phase four scope">
-            <div className="phase-notice-icon"><TerminalSquare size={18} /></div>
-            <div><strong>Research, writing, visual, and audio production are enabled</strong><span>Phases 2–6 support evidence-linked research, versioned documentary narration with human story and final approvals, rights-aware visual previews, and gated audio mastering with listening and rights review. Publishing and distribution remain out of scope.</span></div>
-            <span className="phase-tag">PHASE 6 <Sparkles size={13} /></span>
-          </section>
-
-          <footer className="page-footer"><span>NEURO DOCUMENTARY AI</span><span>{footerNiche}</span><span>Human-reviewed writing</span></footer>
+          <footer className="page-footer"><span>NEURO CONTENT AI</span><span>{niche?.label ?? "No niche"}</span><span>Human-approved at every stage</span></footer>
         </div>
       </main>
     </div>

@@ -438,7 +438,6 @@ export default function ResearchStudio() {
   const approvedProposals = proposals.data?.items ?? [];
   const readiness = detail?.dossier.readiness;
   const gates = readiness?.gates ?? [];
-  const canApprove = readiness?.can_approve === true;
   const editingLocked = selectedDossier ? lockedStatuses.includes(selectedDossier.status) : true;
   const sourceById = useMemo(() => new Map((detail?.sources ?? []).map((source) => [source.id, source])), [detail?.sources]);
   const citationById = useMemo(() => new Map((detail?.citations ?? []).map((citation) => [citation.id, citation])), [detail?.citations]);
@@ -668,14 +667,14 @@ export default function ResearchStudio() {
 
             <section className="research-subsection research-readiness">
               <div className="research-section-heading"><div><span className="intel-kicker">PROCESS GATES ONLY</span><h4><ShieldCheck size={15} /> Readiness and human review</h4></div><StatusBadge value={readiness?.status ?? "not computed"} /></div>
-              <Notice>These gates cannot certify authenticity, completeness, historical accuracy, or scholarly consensus. A “ready for future development” review is not permission to write a script, generate media, or publish.</Notice>
-              {gates.length ? <div className="research-gate-list">{gates.map((gate: ResearchReadinessGate) => <div className="research-gate-row" key={gate.key}><StatusBadge value={gate.status} /><div><strong>{label(gate.key)}</strong><p>{gate.reason}</p></div>{gate.blocking ? <span className="research-blocking">Blocking process gap</span> : null}</div>)}</div> : <p className="intel-muted">Readiness gates will be populated after the workflow checkpoint.</p>}
-              {detail.dossier.latest_run?.status === "completed" || detail.dossier.status === "ready_for_review" || detail.dossier.status === "needs_more_research" ? (
+              <Notice>These checks are advisory. You decide: choose “Ready for future development” to approve this dossier for scripting even when some checks show warnings.</Notice>
+              {gates.length ? <div className="research-gate-list">{gates.map((gate: ResearchReadinessGate) => <div className="research-gate-row" key={gate.key}><StatusBadge value={gate.status} /><div><strong>{label(gate.key)}</strong><p>{gate.reason}</p></div>{gate.status === "warning" ? <span className="research-blocking">Advisory: you can still approve</span> : null}</div>)}</div> : <p className="intel-muted">Readiness gates will be populated after the workflow checkpoint.</p>}
+              {!["queued", "running"].includes(detail.dossier.status) ? (
                 <form className="research-review-form" onSubmit={(event) => void submitReview(event)}>
-                  <label>Human review outcome<select onChange={(event) => setReviewDraft((current) => ({ ...current, outcome: event.target.value as typeof current.outcome }))} value={reviewDraft.outcome}><option value="needs_more_research">Needs more research</option><option value="rejected">Reject dossier</option><option disabled={!canApprove} value="ready_for_future_development">Ready for future development (process gates only)</option></select></label>
+                  <label>Human review outcome<select onChange={(event) => setReviewDraft((current) => ({ ...current, outcome: event.target.value as typeof current.outcome }))} value={reviewDraft.outcome}><option value="needs_more_research">Needs more research</option><option value="rejected">Reject dossier</option><option value="ready_for_future_development">Ready for future development (approve for scripting)</option></select></label>
                   <label>Reviewer note<textarea maxLength={3000} onChange={(event) => setReviewDraft((current) => ({ ...current, note: event.target.value }))} rows={3} value={reviewDraft.note} /></label>
                   <label className="research-checkbox"><input checked={reviewDraft.sensitiveAcknowledgement} onChange={(event) => setReviewDraft((current) => ({ ...current, sensitiveAcknowledgement: event.target.checked }))} type="checkbox" /><span>Acknowledge sensitive-topic handling and affected-party review where applicable.</span></label>
-                  <button className="intel-approve-button" disabled={busyAction === "review" || detail.dossier.status !== "ready_for_review"} type="submit">{busyAction === "review" ? <LoaderCircle className="spin" size={13} /> : <Check size={13} />} Record human review</button>
+                  <button className="intel-approve-button" disabled={busyAction === "review"} type="submit">{busyAction === "review" ? <LoaderCircle className="spin" size={13} /> : <Check size={13} />} Record human review</button>
                 </form>
               ) : <p className="intel-muted">Human review unlocks after the durable research workflow finishes.</p>}
               <div className="research-review-history">

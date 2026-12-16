@@ -17,6 +17,7 @@ from app.connectors.research import (
     sha256_text,
 )
 from app.core.config import Settings
+from app.intelligence.niche_scope import _niche_run_ids, active_niche_slug
 from app.intelligence.research_agents import quote_is_verbatim, sensitive_subject
 from app.intelligence.research_workflow import (
     ResearchWorkflow,
@@ -299,8 +300,15 @@ class ResearchService:
         self, *, limit: int = 50, offset: int = 0, status: str | None = None
     ) -> ResearchDossierList:
         await self.intelligence.bootstrap()
-        statement = select(ResearchDossier)
-        count_statement = select(func.count()).select_from(ResearchDossier)
+        async with self.database.session_factory() as session:
+            active = await active_niche_slug(session)
+        niche_filter = ResearchDossier.proposal_id.in_(
+            select(DocumentaryProposal.id).where(
+                DocumentaryProposal.run_id.in_(_niche_run_ids(active))
+            )
+        )
+        statement = select(ResearchDossier).where(niche_filter)
+        count_statement = select(func.count()).select_from(ResearchDossier).where(niche_filter)
         if status:
             statement = statement.where(ResearchDossier.status == status)
             count_statement = count_statement.where(ResearchDossier.status == status)
@@ -830,9 +838,9 @@ class ResearchService:
             dossier = await session.get(ResearchDossier, dossier_id, with_for_update=True)
             if dossier is None:
                 raise ResearchNotFound("The research dossier was not found.")
-            if dossier.status != "ready_for_review":
+            if dossier.status in {"queued", "running"}:
                 raise ResearchConflict(
-                    "Human review is available after the durable research workflow finishes."
+                    "Pause the running research workflow before recording a human review."
                 )
             sensitive_ack = (
                 dossier.sensitive_handling_acknowledged or payload.sensitive_handling_acknowledged
@@ -841,12 +849,6 @@ class ResearchService:
                 dossier_id,
                 sensitive_acknowledged=sensitive_ack,
             )
-            if payload.outcome == "ready_for_future_development" and not readiness["can_approve"]:
-                blockers = [item["reason"] for item in readiness["gates"] if item.get("blocking")]
-                message = "The dossier cannot be marked ready for future development: " + "; ".join(
-                    blockers[:4]
-                )
-                raise ResearchConflict(message[:1200])
             dossier.sensitive_handling_acknowledged = sensitive_ack
             dossier.readiness = readiness
             dossier.reviewed_at = now
@@ -1078,13 +1080,13 @@ class ResearchService:
                     "reason": "No automated gate can establish historical truth, authenticity, completeness, or scholarly consensus.",  # noqa: E501
                 },
             ]
-            blocking_count = sum(1 for item in gates if item["blocking"])
+            blocking_count = 0
+            open_gaps = sum(1 for item in gates if item["status"] == "warning")
             return {
-                "version": "phase3-readiness-v1",
-                "status": "eligible_for_human_review"
-                if blocking_count == 0
-                else "evidence_gaps_remain",
-                "can_approve": blocking_count == 0,
+                "version": "phase3-readiness-v2-advisory",
+                "status": "eligible_for_human_review" if open_gaps == 0 else "advisory_gaps",
+                "can_approve": True,
+                "open_gap_count": open_gaps,
                 "human_review_required": True,
                 "blocking_gate_count": blocking_count,
                 "gates": gates,
@@ -1496,10 +1498,16 @@ class ResearchService:
 
 
 def _gate(key: str, condition: bool, blocking: bool, reason: str) -> dict[str, Any]:
+    """Advisory readiness check.
+
+    Gates inform the human reviewer but never block approval: the reviewer
+    decides. ``blocking`` is kept in the signature for call-site clarity only.
+    """
+    del blocking
     return {
         "key": key,
-        "status": "pass" if condition else "blocked" if blocking else "warning",
-        "blocking": bool(blocking and not condition),
+        "status": "pass" if condition else "warning",
+        "blocking": False,
         "reason": reason,
     }
 
