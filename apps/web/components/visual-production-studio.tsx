@@ -765,9 +765,14 @@ export default function VisualProductionStudio() {
                     ))}</ul>
                   ) : null}
                 </div>
-                <p>Approval requires an approved style bible, an approved rights-cleared asset for every Phase 4 scene, and no critical continuity findings. It does not certify historical truth.</p>
-                <button className="visual-primary-button" disabled={busy || !finalReady} onClick={() => void runAction(() => approveVisualProject(project.id, "Scene visual package reviewed."), "Visual package approved. Scene assets remain separate; no documentary assembly or publishing occurred.")} type="button">
-                  <Check size={15} /> Approve visual package
+                {finalReady ? <p>Every scene has an approved, rights-cleared asset and continuity is clear. Approval does not certify historical truth.</p> : (
+                  <p data-testid="visual-approval-concerns">The system flagged gaps: {[
+                    scenes.filter((scene) => !approvedSceneIds.has(scene.id)).length ? `${scenes.filter((scene) => !approvedSceneIds.has(scene.id)).length} of ${scenes.length} scenes have no approved asset` : null,
+                    continuity?.status === "blocked" ? "continuity is blocked" : null,
+                  ].filter(Boolean).join("; ") || "checks are incomplete"}. You can still approve and move on; the gaps are recorded with the approval.</p>
+                )}
+                <button className="visual-primary-button" disabled={busy || activeStyle?.status !== "approved" || !scenes.length} onClick={() => void runAction(() => approveVisualProject(project.id, "Scene visual package reviewed."), "Visual package approved. Scene assets remain separate; no documentary assembly or publishing occurred.")} type="button">
+                  <Check size={15} /> {finalReady ? "Approve visual package" : "Approve anyway and continue"}
                 </button>
               </section>
             </div>

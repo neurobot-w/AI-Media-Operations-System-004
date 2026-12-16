@@ -1846,10 +1846,13 @@ class VisualProductionService:
                 and asset.rights_status in self.RIGHTS_ELIGIBLE
             }
             missing = scene_ids - approved_scene_ids
+            advisories: list[str] = []
             if missing:
-                raise VisualConflict(
-                    f"Final visual approval is blocked: {len(missing)} script scenes "
-                    "have no approved, rights-cleared asset."
+                # The reviewer decides; scenes without an approved asset are
+                # recorded with the approval instead of blocking the next phase.
+                advisories.append(
+                    f"{len(missing)} of {len(scene_ids)} scenes have no approved, "
+                    "rights-cleared asset"
                 )
             blocked = [
                 asset
@@ -1867,7 +1870,14 @@ class VisualProductionService:
                     visual_project_id=project.id,
                     checkpoint="final_visual_package",
                     action="approved",
-                    note=note[:2000],
+                    note=(
+                        note.strip()
+                        + (
+                            "\n[Approved with advisories: " + "; ".join(advisories) + "]"
+                            if advisories
+                            else ""
+                        )
+                    ).strip()[:2000],
                 )
             )
             await session.commit()

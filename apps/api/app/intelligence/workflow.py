@@ -88,6 +88,7 @@ STAGE_ORDER = (
 
 class DiscoveryState(TypedDict, total=False):
     run_id: str
+    rotation: int
     request_data: dict[str, Any]
     config_snapshot: dict[str, Any]
     stage_status: dict[str, str]
@@ -297,6 +298,7 @@ class DiscoveryWorkflow:
                 "stage_status",
                 "completed_nodes",
                 "categories",
+                "rotation",
                 "niche_config",
                 "scoring_config",
                 "manual_topics",
@@ -381,6 +383,18 @@ class DiscoveryWorkflow:
                     )
                 ).all()
             )
+            run_niche = await session.scalar(
+                select(DiscoveryRun.niche_slug).where(DiscoveryRun.id == uuid.UUID(state["run_id"]))
+            )
+            rotation = int(
+                await session.scalar(
+                    select(func.count(DiscoveryRun.id)).where(
+                        DiscoveryRun.niche_slug == run_niche,
+                        DiscoveryRun.id != uuid.UUID(state["run_id"]),
+                    )
+                )
+                or 0
+            )
         request_data = state.get("request_data", {})
         config_snapshot = state.get("config_snapshot", {})
         niche_snapshot = config_snapshot.get("niche", {})
@@ -429,6 +443,7 @@ class DiscoveryWorkflow:
                 }
             )
         return {
+            "rotation": rotation,
             "manual_topics": manual_topics,
             "categories": category_payload,
             "niche_config": {
@@ -542,6 +557,7 @@ class DiscoveryWorkflow:
             ),
             hot_templates=preset.hot_templates,
             evergreen_templates=preset.evergreen_templates,
+            rotation=int(state.get("rotation", 0)),
         )
         return {"query_plan": category_queries}
 

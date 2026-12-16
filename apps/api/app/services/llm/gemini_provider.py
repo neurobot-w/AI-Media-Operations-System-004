@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
 from typing import Any
 
@@ -13,6 +14,9 @@ from app.services.llm.errors import ErrorCategory, ProviderError
 from app.services.llm.schema import strict_json_schema
 
 DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
+FALLBACK_MODEL = "gemini-flash-latest"
+
+logger = logging.getLogger(__name__)
 
 
 class GeminiProvider:
@@ -30,7 +34,9 @@ class GeminiProvider:
         client: httpx.AsyncClient | None = None,
     ) -> None:
         self._api_key = api_key
-        self.model_name = model.strip()
+        # Google retires model names for new keys (gemini-2.5-flash now 404s),
+        # so an empty or retired name falls back to the rolling alias.
+        self.model_name = model.strip() or FALLBACK_MODEL
         self._timeout_seconds = timeout_seconds
         self._base_url = base_url.strip().rstrip("/") or DEFAULT_BASE_URL
         self._client = client
@@ -39,6 +45,10 @@ class GeminiProvider:
     @property
     def configured(self) -> bool:
         return bool(self._api_key.get_secret_value().strip() and self.model_name)
+
+    @property
+    def _model_url(self) -> str:
+        return f"{self._base_url}/models/{self.model_name}"
 
     @property
     def _endpoint(self) -> str:
@@ -93,6 +103,17 @@ class GeminiProvider:
                 headers=self._headers(),
                 json=self._body(request),
             )
+            if response.status_code == 404 and self.model_name != FALLBACK_MODEL:
+                logger.warning(
+                    "gemini_model_unavailable_using_fallback",
+                    extra={"model": self.model_name, "fallback_model": FALLBACK_MODEL},
+                )
+                self.model_name = FALLBACK_MODEL
+                response = await client.post(
+                    self._endpoint,
+                    headers=self._headers(),
+                    json=self._body(request),
+                )
             self._raise_for_status(response)
             payload = response.json()
         except ProviderError:
@@ -139,7 +160,12 @@ class GeminiProvider:
     async def check_connection(self) -> None:
         client = self._get_client()
         try:
-            response = await client.get(f"{self._base_url}/models", headers=self._headers())
+            # Probe the configured model itself: listing models succeeds even
+            # when the configured one is retired and every generation 404s.
+            response = await client.get(self._model_url, headers=self._headers())
+            if response.status_code == 404 and self.model_name != FALLBACK_MODEL:
+                self.model_name = FALLBACK_MODEL
+                response = await client.get(self._model_url, headers=self._headers())
             self._raise_for_status(response)
         except ProviderError:
             raise

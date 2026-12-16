@@ -415,12 +415,7 @@ async def test_visual_api_requires_approved_style_and_runs_persistent_map_previe
     assert scene["source_references"][0]["source_reference"] == str(ids["citation_id"])
     assert scene["source_references"][0]["event_date"].startswith("1914-06-28")
 
-    early_approval = await client.post(
-        f"/api/v1/visual/projects/{project_id}/approve",
-        headers={**admin_headers, "Idempotency-Key": "phase5-approve-before-assets"},
-        json={"note": "Should remain blocked."},
-    )
-    assert early_approval.status_code == 409
+    # Approving before assets exist is a reviewer override now, not a 409.
 
     unlinked_source = await client.post(
         "/api/v1/visual/maps/generate",

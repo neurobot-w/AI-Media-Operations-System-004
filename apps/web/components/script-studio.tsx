@@ -394,7 +394,22 @@ export default function ScriptStudio() {
   const editorialIssues = objectArray(detail?.editorial_review.issues);
   const editorialBlockers = editorialIssues.filter((issue) => ["major", "critical"].includes(stringValue(issue.severity)));
   const integrityPassed = ["PASS", "PASS_WITH_REQUIRED_QUALIFICATIONS"].includes(integrityStatus);
-  const canFinalApprove = Boolean(project?.status === "awaiting_final_approval" && integrityPassed && !openRequests.length && !editorialBlockers.length);
+  const checksClear = Boolean(project?.status === "awaiting_final_approval" && integrityPassed && !openRequests.length && !editorialBlockers.length);
+  // The reviewer decides: approval is offered for every stopped state, with the
+  // reasons the system has concerns listed next to the button.
+  const canFinalApprove = Boolean(project && ["awaiting_final_approval", "requires_correction", "awaiting_research", "blocked_research", "failed"].includes(project.status));
+  const failureReasons = Object.entries(latestRun?.error_summary ?? {}).flatMap(([stage, value]) => {
+    if (stage === "message" && typeof value === "string") return [value];
+    if (value && typeof value === "object" && "message" in value) return [`${stage.replaceAll("_", " ")}: ${String((value as { message: unknown }).message)}`];
+    return [];
+  });
+  const approvalConcerns = [
+    ...failureReasons,
+    ...(project && project.status !== "awaiting_final_approval" && project.status !== "failed" ? [`Status is ${project.status.replaceAll("_", " ")}.`] : []),
+    ...(activeVersion && !integrityPassed ? [`Integrity check: ${integrityStatus.replaceAll("_", " ").toLowerCase()}.`] : []),
+    ...(openRequests.length ? [`${openRequests.length} supplemental research request(s) still open.`] : []),
+    ...(editorialBlockers.length ? [`${editorialBlockers.length} major or critical editorial finding(s).`] : []),
+  ];
   const changedBlockRows = useMemo(() => {
     if (!activeVersion) return [];
     return activeVersion.chapters.flatMap((chapter) => chapter.narration_blocks)
@@ -656,7 +671,7 @@ export default function ScriptStudio() {
                     <span>{latestRun.model_call_count} model calls · {latestRun.input_tokens + latestRun.output_tokens} tokens</span>
                     <span>{latestRun.attempt_count} attempt(s)</span>
                   </div>
-                  {latestRun.error_summary.message ? <Notice tone="error">{String(latestRun.error_summary.message)}</Notice> : null}
+                  {failureReasons.length ? <Notice tone="error">{failureReasons.join(" · ")}</Notice> : null}
                   <StageList stages={latestRun.stage_status} />
                 </Panel>
               ) : null}
@@ -700,12 +715,17 @@ export default function ScriptStudio() {
                 </Panel>
               ) : null}
 
-              {project.status === "awaiting_final_approval" ? (
+              {canFinalApprove ? (
                 <Panel eyebrow="HUMAN CHECKPOINT 2 OF 2" title="Final editorial approval" description="Review narration, claim links, qualifications, scene concepts, integrity findings, and any open research requests before locking the version.">
-                  {canFinalApprove ? <Notice tone="success">Integrity checks and editorial blockers are clear for the final human decision. This process result is not a certification of historical truth.</Notice> : <Notice tone="error">Final approval is blocked until integrity passes, major editorial issues are resolved, and all supplemental research requests are closed.</Notice>}
+                  {checksClear ? <Notice tone="success">Integrity checks and editorial blockers are clear for the final human decision. This process result is not a certification of historical truth.</Notice> : (
+                    <div data-testid="approval-concerns">
+                      <Notice tone="error">The system flagged these issues. You decide: approve to move to the next phase anyway, retry, or request changes.</Notice>
+                      <ul className="script-issue-list">{approvalConcerns.map((reason) => <li key={reason}><span>{reason}</span></li>)}</ul>
+                    </div>
+                  )}
                   <label className="script-field script-approval-note">Final approval note <textarea maxLength={3000} onChange={(event) => setFinalNote(event.target.value)} placeholder="Record the human editorial decision." rows={2} value={finalNote} /></label>
                   <div className="script-control-row">
-                    <button className="primary-button intel-primary-button" disabled={submitDisabled || !canFinalApprove} onClick={() => void runAction("final-approve", () => approveScriptProject(project.id, finalNote.trim()))} type="button">{busyAction === "final-approve" ? <LoaderCircle className="spin" size={14} /> : <BadgeCheck size={14} />} Approve immutable script version</button>
+                    <button className="primary-button intel-primary-button" disabled={submitDisabled || !canFinalApprove} onClick={() => void runAction("final-approve", () => approveScriptProject(project.id, finalNote.trim()))} type="button">{busyAction === "final-approve" ? <LoaderCircle className="spin" size={14} /> : <BadgeCheck size={14} />} {checksClear ? "Approve immutable script version" : "Approve anyway and continue"}</button>
                     <button className="secondary-button" disabled={submitDisabled} onClick={() => void runAction("request-changes", () => requestScriptChanges(project.id, finalNote.trim() || "Editorial revision requested."))} type="button"><GitBranch size={14} /> Request changes</button>
                   </div>
                 </Panel>

@@ -420,6 +420,9 @@ class IntelligenceService:
             config.target_audience = preset.audience
             config.updated_at = datetime.now(UTC)
             await session.commit()
+        # Research the new niche straight away so its sections fill with its
+        # own opportunities and proposals instead of staying empty.
+        await self.refresh_discovery(triggered_by="niche_switch")
         return await self.get_niche_configuration()
 
     async def update_niche_configuration(
@@ -960,6 +963,56 @@ class IntelligenceService:
                 raise
             await session.refresh(run)
             return _run_out(run)
+
+    async def refresh_discovery(
+        self,
+        *,
+        triggered_by: str = "refresh",
+        force: bool = True,
+        min_interval_seconds: int = 600,
+    ) -> DiscoveryRunOut:
+        """Start a fresh discovery run for the active niche.
+
+        Reuses a run that is already queued or running for the same niche, so
+        repeated refreshes never stack duplicate work. Without ``force`` (page
+        loads), a run that started within ``min_interval_seconds`` is returned
+        instead of starting another, which keeps search and model costs bounded.
+        """
+        await self.bootstrap()
+        async with self.database.session_factory() as session:
+            slug = await active_niche_slug(session)
+            active = await session.scalar(
+                select(DiscoveryRun)
+                .where(
+                    DiscoveryRun.niche_slug == slug,
+                    DiscoveryRun.status.in_(("queued", "running")),
+                )
+                .order_by(DiscoveryRun.created_at.desc())
+                .limit(1)
+            )
+            if active is not None:
+                return _run_out(active)
+            if not force:
+                latest = await session.scalar(
+                    select(DiscoveryRun)
+                    .where(DiscoveryRun.niche_slug == slug)
+                    .order_by(DiscoveryRun.created_at.desc())
+                    .limit(1)
+                )
+                created = _aware(latest.created_at) if latest is not None else None
+                if (
+                    created is not None
+                    and (datetime.now(UTC) - created).total_seconds() < min_interval_seconds
+                ):
+                    return _run_out(latest)
+        return await self.enqueue_discovery(
+            {
+                "include_youtube_signals": True,
+                "include_competitor_analysis": True,
+                "include_proposals": True,
+            },
+            triggered_by=triggered_by,
+        )
 
     @staticmethod
     def _safe_request_data(value: dict[str, Any]) -> dict[str, Any]:

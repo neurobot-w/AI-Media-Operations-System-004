@@ -147,7 +147,7 @@ class HookConcept(BaseModel):
     question_created: str = Field(min_length=1, max_length=800)
     narrative_promise: str = Field(min_length=1, max_length=800)
     relevance: str = Field(min_length=1, max_length=800)
-    supporting_claim_ids: list[str] = Field(min_length=1, max_length=10)
+    supporting_claim_ids: list[str] = Field(default_factory=list, max_length=10)
     avoid: list[str] = Field(default_factory=list, max_length=10)
 
 
@@ -832,11 +832,8 @@ def _fallback_retention(
     ]
     if not claims:
         claims = brief.evidence_findings[:5]
-    if not claims:
-        raise ScriptAgentUnavailable(
-            "audience_retention",
-            "No linked dossier claims are available to create evidence-supported hook concepts.",
-        )
+    # With no linked claims the hooks fall back to the central question; the
+    # reviewer is warned instead of the whole script run failing here.
     concepts: list[HookConcept] = []
     approaches = [
         "turning_point",
@@ -973,9 +970,14 @@ class AudienceRetentionEngineeringAgent:
             )
             for hook in output.hook_concepts
         ]
-        if len(hooks) < 5 or any(not hook.supporting_claim_ids for hook in hooks):
+        if len(hooks) < 5:
             fallback = _fallback_retention(architecture, brief)
-            return AgentResult(fallback, "rules", ("invalid_hook_evidence_references",))
+            return AgentResult(fallback, "rules", ("incomplete_hook_concepts",))
+        retention_warnings: tuple[str, ...] = (
+            ("hooks_without_linked_claims",)
+            if any(not hook.supporting_claim_ids for hook in hooks)
+            else ()
+        )
         output = output.model_copy(
             update={
                 "hook_concepts": hooks,
@@ -999,7 +1001,7 @@ class AudienceRetentionEngineeringAgent:
         return AgentResult(
             output,
             "llm",
-            (),
+            retention_warnings,
             response.provider if response else None,
             response.model if response else None,
             response.input_tokens or 0 if response else 0,

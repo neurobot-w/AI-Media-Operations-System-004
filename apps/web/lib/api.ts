@@ -283,6 +283,13 @@ export function enqueueDiscovery(payload: DiscoveryRunRequest): Promise<Discover
   return mutate("/api/v1/intelligence/discovery/runs", "POST", payload);
 }
 
+export function refreshDiscovery(options: { force?: boolean } = {}): Promise<DiscoveryRun> {
+  return mutate(
+    `/api/v1/intelligence/discovery/refresh${queryString({ force: options.force ?? true })}`,
+    "POST",
+  );
+}
+
 export function listDiscoveryRuns(options: { limit?: number; offset?: number } = {}): Promise<DiscoveryRunList> {
   return request(
     `/api/v1/intelligence/discovery/runs${queryString({

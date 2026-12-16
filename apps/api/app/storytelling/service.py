@@ -65,6 +65,26 @@ from app.storytelling.agents import (
 )
 from app.storytelling.workflow import ScriptDevelopmentWorkflow
 
+APPROVABLE_SCRIPT_STATUSES = frozenset(
+    {
+        "awaiting_final_approval",
+        "requires_correction",
+        "awaiting_research",
+        "blocked_research",
+        "failed",
+    }
+)
+
+
+def _failure_reason(error_summary: dict[str, Any] | None) -> str:
+    """One plain sentence on why a run stopped, for the reviewer to judge."""
+    for stage, detail in (error_summary or {}).items():
+        if isinstance(detail, dict):
+            message = str(detail.get("message") or detail.get("category") or "").strip()
+            label = str(stage).replace("_", " ")
+            return f"The {label} stage failed: {message or 'no detail recorded'}."[:600]
+    return "No failure detail was recorded."
+
 
 class ScriptNotFound(LookupError):
     pass
@@ -911,18 +931,76 @@ class DocumentaryScriptService:
             project = await session.get(ScriptProject, project_id, with_for_update=True)
             if project is None:
                 raise ScriptNotFound("The script project was not found.")
-            if project.status != "awaiting_final_approval" or project.active_version_id is None:
+            if project.status not in APPROVABLE_SCRIPT_STATUSES:
                 raise ScriptConflict(
-                    "Final approval is available only after script, scene, "
-                    "editorial and integrity stages complete."
+                    f"A script that is '{project.status}' cannot be approved; wait for "
+                    "the run to stop first."
                 )
+            if project.active_version_id is None:
+                raise ScriptConflict(
+                    "Nothing was written yet, so there is nothing to approve. "
+                    + _failure_reason(project.error_summary)
+                    + " Retry the run once the issue is fixed."
+                )
+            advisories: list[str] = []
+            if project.status == "failed":
+                advisories.append("run failed: " + _failure_reason(project.error_summary))
+                chapter_count = int(
+                    await session.scalar(
+                        select(func.count())
+                        .select_from(ScriptChapter)
+                        .where(ScriptChapter.version_id == project.active_version_id)
+                    )
+                    or 0
+                )
+                if not chapter_count:
+                    run = (
+                        await session.get(ScriptRun, project.active_run_id)
+                        if project.active_run_id
+                        else None
+                    )
+                    state = dict(run.state_json or {}) if run else {}
+                    drafts = [
+                        ChapterDraft.model_validate(item) for item in state.get("chapters", [])
+                    ]
+                    if not drafts:
+                        raise ScriptConflict(
+                            "The run failed before any narration was written, so there is "
+                            "nothing to approve. "
+                            + _failure_reason(project.error_summary)
+                            + " Retry the run once the issue is fixed."
+                        )
+                    await session.rollback()
+                    await self._persist_script_package(
+                        project_id=project_id,
+                        version_id=uuid.UUID(
+                            str(state.get("version_id") or project.active_version_id)
+                        ),
+                        config=dict(project.config or {}),
+                        chapters=drafts,
+                        scene_plan=dict(state.get("scene_plan") or {}),
+                        editorial_review=dict(state.get("editorial_review") or {}),
+                        integrity_report=dict(state.get("integrity_report") or {}),
+                    )
+                    return await self.approve_project(
+                        project_id,
+                        ScriptApprovalIn(
+                            note=(
+                                payload.note.strip()
+                                + "\n[Approved after a failed run: "
+                                + _failure_reason(project.error_summary)
+                                + "]"
+                            )[:3000]
+                        ),
+                    )
+            elif project.status != "awaiting_final_approval":
+                advisories.append(f"approved while '{project.status}'")
             version = await session.get(ScriptVersion, project.active_version_id)
             if version is None:
                 raise ScriptConflict("The active script version is unavailable.")
             # Integrity, editorial and supplemental-research findings are advisory:
             # they are recorded with the approval but the human reviewer decides.
             report = dict(version.integrity_report or {})
-            advisories: list[str] = []
             if report.get("status") not in {"PASS", "PASS_WITH_REQUIRED_QUALIFICATIONS"}:
                 advisories.append(
                     f"integrity report status {report.get('status') or 'unavailable'}"

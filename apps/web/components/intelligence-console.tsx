@@ -2,6 +2,7 @@
 
 import NicheSwitcher from "@/components/niche-switcher";
 import ProviderControls from "@/components/provider-controls";
+import { DiscoveryPulse } from "@/components/discovery-pulse";
 import Link from "next/link";
 import {
   Activity,
@@ -1751,9 +1752,15 @@ export default function IntelligenceConsole({ section }: { section: string }) {
   if (!navigation.some((item) => item.section === section)) return null;
   const currentSection = section as IntelligenceSection;
   const refreshableSections: IntelligenceSection[] = ["opportunities", "competitors", "trends", "proposals", "scripts", "runs"];
-  const refresh = () => window.dispatchEvent(new CustomEvent("intelligence-refresh"));
+  const discoverySections: IntelligenceSection[] = ["opportunities", "trends", "proposals"];
+  const showsDiscovery = discoverySections.includes(currentSection);
+  const refresh = () => {
+    window.dispatchEvent(new CustomEvent("intelligence-refresh"));
+    if (showsDiscovery) window.dispatchEvent(new CustomEvent("discovery-refresh"));
+  };
   return (
     <AppShell section={currentSection} onRefresh={refreshableSections.includes(currentSection) ? refresh : undefined}>
+      {showsDiscovery ? <DiscoveryPulse /> : null}
       {currentSection === "opportunities" ? <OpportunityRadar /> : null}
       {currentSection === "competitors" ? <CompetitorObservatory /> : null}
       {currentSection === "trends" ? <TrendExplorer /> : null}
