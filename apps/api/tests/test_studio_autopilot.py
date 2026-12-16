@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import struct
+import subprocess
 import uuid
 import wave
 from pathlib import Path
@@ -332,3 +333,35 @@ def test_programme_mix_runs_through_real_ffmpeg(tmp_path: Path) -> None:
     assert {"master", "stem-narration", "stem-music", "stem-sound_effects"} <= set(
         result["outputs"]
     )
+
+
+@pytest.mark.asyncio
+async def test_browser_recording_without_header_duration_saves_and_is_castable(
+    client: AsyncClient, admin_headers: dict[str, str], app: Any, tmp_path: Path
+) -> None:
+    webm = tmp_path / "rec.webm"
+    subprocess.run(  # noqa: ASYNC221 - tiny fixture build
+        ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=220:duration=8",
+         "-c:a", "libopus", "-f", "webm", "-live", "1", str(webm)],
+        check=True,
+    )
+    saved = await client.post(
+        "/api/v1/audio/house-voice",
+        headers={
+            **admin_headers,
+            "Content-Type": "audio/webm",
+            "X-Audio-Filename": "voice-sample.webm",
+            "X-Voice-Consent": "true",
+            "X-Voice-Clone": "false",
+        },
+        content=webm.read_bytes(),
+    )
+    assert saved.status_code == 201, saved.text
+    assert saved.json()["voice"]["sample_duration_seconds"] >= 7
+
+    listed = await client.get(
+        "/api/v1/audio/providers/self_recorded/voices", headers=admin_headers
+    )
+    assert listed.status_code == 200, listed.text
+    voices = listed.json()["voices"]
+    assert len(voices) == 1 and voices[0]["voice_id"].startswith("house:")

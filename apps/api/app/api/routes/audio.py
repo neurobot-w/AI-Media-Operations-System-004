@@ -251,6 +251,13 @@ async def add_voice_profile(
     service: AudioProductionService = AudioService,
 ) -> AudioVoiceProfileOut:
     try:
+        if payload.provider == "self_recorded":
+            profile = await audio_autopilot.ensure_house_profile(service, project_id)
+            if profile is None:
+                raise audio_autopilot.AutopilotError(
+                    "Record and save your voice first, then add it here.", 409
+                )
+            return AudioVoiceProfileOut.model_validate(profile)
         profile = await service.create_voice_profile_from_candidate(
             project_id,
             provider_name=payload.provider,
