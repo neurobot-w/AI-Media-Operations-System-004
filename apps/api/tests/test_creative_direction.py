@@ -65,3 +65,21 @@ def test_new_kinds_render_and_the_accent_survives_black_and_white() -> None:
                 assert coloured > 50, beat["kind"]
     finally:
         o.set_accent(None)
+
+
+def test_thumbnails_use_one_or_two_words_and_three_distinct_looks() -> None:
+    from app.video.presentation import LONG_SIZE, SHORT_SIZE, draw_thumbnail, punch_words
+
+    words = punch_words({"text": "THE VOLCANO THAT KILLED", "accent": "KILLED"})
+    assert len(words) == 2 and "KILLED" in words
+    assert punch_words({"text": "STILL ALIVE", "accent": "ALIVE"}) == ["STILL", "ALIVE"]
+    frame = Image.new("RGB", (1280, 720), (20, 20, 24))
+    looks = []
+    for layout in range(3):
+        for size in (LONG_SIZE, SHORT_SIZE):
+            image = draw_thumbnail(
+                frame, {"text": "STILL ALIVE", "accent": "ALIVE"}, layout=layout, size=size
+            )
+            assert image.size == size
+        looks.append(image.resize((32, 18)).tobytes())
+    assert len(set(looks)) == 3
