@@ -118,8 +118,11 @@ class WikimediaCommonsVisualConnector:
             license_url = _https_url((ext.get("LicenseUrl") or {}).get("value"))
             artist = _plain_text((ext.get("Artist") or {}).get("value")) or None
             title = str(page.get("title", "Untitled Commons file"))[:1000]
+            # The file page address arrives as imageinfo.descriptionurl; canonicalurl is only
+            # present when the query also asks for prop=info.
             source_url = _https_url(
-                page.get("canonicalurl"), allowed_hosts={"commons.wikimedia.org"}
+                page.get("canonicalurl") or info.get("descriptionurl"),
+                allowed_hosts={"commons.wikimedia.org"},
             )
             file_url = _https_url(info.get("thumburl") or info.get("url"))
             if not source_url:

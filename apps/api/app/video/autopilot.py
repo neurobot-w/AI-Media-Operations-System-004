@@ -206,11 +206,20 @@ async def auto_assemble(service: VideoEditingService, project_id: uuid.UUID) -> 
             a for a in options if (a.content_type or "").startswith("image/") and a not in cards
         ]
         moving = [a for a in options if (a.content_type or "").startswith("video/")]
+        films = [
+            a
+            for a in moving
+            if ((a.asset_metadata or {}).get("render_spec") or {}).get("template") == "origins"
+        ]
         segments: list[tuple[VisualAsset, float, float]] = []
         span = end - start
         primary = stills[0] if stills else (moving[0] if moving else None)
         card = cards[0] if cards else None
-        if card and primary and span > CARD_SECONDS + 2:
+        if films:
+            # The scene film already carries the pictures, numbers and quotes for the whole
+            # scene, so it plays alone, paced to the narration.
+            segments = [(films[0], start, end)]
+        elif card and primary and span > CARD_SECONDS + 2:
             segments = [(card, start, start + CARD_SECONDS), (primary, start + CARD_SECONDS, end)]
         elif primary or card:
             segments = [(primary or card, start, end)]  # type: ignore[list-item]
@@ -239,6 +248,9 @@ async def auto_assemble(service: VideoEditingService, project_id: uuid.UUID) -> 
         for asset, seg_start, seg_end in segments:
             is_still = (asset.content_type or "").startswith("image/") and asset not in cards
             length = frames(seg_end - seg_start)
+            is_film = asset in films
+            film_frames = frames(float(asset.duration_seconds or 0)) if is_film else 0
+            rate = min(max(film_frames / length, 0.6), 1.5) if film_frames and length else 1.0
             video_clips.append(
                 ClipSpec(
                     id=f"scene-{scene.id}-{asset.id}-{len(video_clips)}",
@@ -251,13 +263,19 @@ async def auto_assemble(service: VideoEditingService, project_id: uuid.UUID) -> 
                     start_frame=frames(seg_start),
                     end_frame=frames(seg_start) + length,
                     source_in_frame=0,
-                    source_out_frame=length,
+                    source_out_frame=min(int(length * rate), film_frames) if is_film else length,
+                    playback_rate=rate,
                     transform={"motion": MOTIONS[len(video_clips) % len(MOTIONS)]}
                     if is_still
                     else {},
                     scene_id=str(scene.id),
                     chapter_id=str(scene.chapter_id),
-                    metadata={"loop": asset in cards, "autopilot": True},
+                    metadata={
+                        "loop": asset in cards,
+                        "hold": is_film,
+                        "style": "origins" if is_film else None,
+                        "autopilot": True,
+                    },
                 )
             )
         cursor = end if segments else cursor

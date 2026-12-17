@@ -618,7 +618,8 @@ class FFmpegVideoProcessor:
                 raise VideoProcessingError("FFmpeg subtitles filter is unavailable.")
             filter_parts.append(
                 f"[{chain_label}]subtitles={subtitle_path}:"
-                f"force_style='FontName=DejaVu Sans,FontSize=16,MarginV=28'[vsub]"
+                f"force_style='FontName=DejaVu Sans,FontSize=14,PrimaryColour=&H00F0F0F0,"
+                "BorderStyle=1,Outline=1,Shadow=0,MarginV=30'[vsub]"
             )
             chain_label = "vsub"
 
@@ -820,9 +821,11 @@ class FFmpegVideoProcessor:
             if clip.metadata.get("loop")
             else ["-i", clip.source_uri]
         )
+        # a scene film shorter than its slot holds its last frame instead of going black
+        hold = "tpad=stop_mode=clone:stop_duration=600," if clip.metadata.get("hold") else ""
         chain = (
             f"[{input_index}:v]trim=start={_fmt(source_in)}:end={_fmt(source_out)},"
-            f"setpts=(PTS-STARTPTS)/{rate:.6f},"
+            f"setpts=(PTS-STARTPTS)/{rate:.6f},{hold}"
             f"trim=duration={_fmt(duration_s)},setpts=PTS-STARTPTS,"
             f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
             f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,"
@@ -903,8 +906,10 @@ class FFmpegVideoProcessor:
         for clip in [*plan.video_segments, *plan.audio_clips]:
             if clip.source_kind in {"image", "still"} or not clip.source_uri:
                 continue
-            if (getattr(clip, "metadata", None) or {}).get("loop"):
-                continue  # looping cards repeat to fill their slot
+            if (getattr(clip, "metadata", None) or {}).get("loop") or (
+                getattr(clip, "metadata", None) or {}
+            ).get("hold"):
+                continue  # looping cards repeat and scene films hold to fill their slot
             needed = frames_to_seconds(clip.source_out_frame, plan.fps_num, plan.fps_den)
             if needed <= 0:
                 continue

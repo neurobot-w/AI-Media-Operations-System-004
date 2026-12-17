@@ -4,6 +4,7 @@ import { Check, LoaderCircle, Mic, RefreshCw, Sparkles, Star, Trash2 } from "luc
 import { useCallback, useEffect, useState } from "react";
 
 import { HouseVoicePanel } from "@/components/house-voice-panel";
+import { FlowNotes, FlowStep, StudioFlow } from "@/components/studio-flow";
 import {
   approveAllAudio,
   audioAssetFileUrl,
@@ -128,19 +129,13 @@ export function AudioSimplePanel({
     });
 
   return (
-    <section className="audio-panel audio-simple">
-      <div className="audio-simple-head">
-        <div>
-          <span className="eyebrow">AUDIO</span>
-          <h2>{project.title}</h2>
-          <p className={approved ? "audio-simple-stage ok" : "audio-simple-stage"}>
-            {activeJobs || pendingMaster ? <LoaderCircle className="spin" size={13} /> : null} {stage}
-          </p>
-        </div>
-      </div>
-
-      <div className="audio-simple-step">
-        <h3>1 · Voice for this video</h3>
+    <StudioFlow
+      eyebrow="AUDIO"
+      status={stage}
+      title={project.title}
+      tone={approved ? "done" : activeJobs || pendingMaster ? "working" : allVoiced ? "ready" : "idle"}
+    >
+      <FlowStep number={1} state={built ? "done" : "active"} title="Pick the voice">
         {library === null ? <p className="voice-muted">Loading voices…</p> : null}
         {library && library.saved.length ? (
           <>
@@ -224,24 +219,28 @@ export function AudioSimplePanel({
             projectId={project.id}
           />
         ) : null}
-      </div>
+      </FlowStep>
 
-      <div className="audio-simple-step">
-        <h3>2 · Build</h3>
-        <p className="voice-muted">
-          The system reads the script, records the voiceover in the chosen voice, and picks the
-          background music, sound effects and transitions for each chapter.
-        </p>
-        <button className="audio-primary-button" disabled={busy || !voice || activeJobs > 0} onClick={() => void build()} type="button">
+      <FlowStep
+        hint="Records the voiceover in the chosen voice and picks the background music, sound effects and transitions for each chapter."
+        number={2}
+        state={allVoiced ? "done" : "active"}
+        title="Build"
+      >
+        <button className="flow-primary" disabled={busy || !voice || activeJobs > 0} onClick={() => void build()} type="button">
           {busy ? <LoaderCircle className="spin" size={13} /> : <Sparkles size={13} />}{" "}
           {built ? "Rebuild with this voice" : "Build the audio"}
         </button>
         {currentProfile ? <span className="audio-count-pill">Current voice: {currentProfile.name}</span> : null}
-      </div>
+      </FlowStep>
 
-      {built || readyCues.length ? (
-        <div className="audio-simple-step">
-          <h3>3 · Listen</h3>
+      <FlowStep
+        hint={built || readyCues.length ? undefined : "The voiceover, music and effects play here."}
+        number={3}
+        state={!built ? "todo" : approved ? "done" : "active"}
+        title="Listen"
+      >
+        <>
           {project.master_asset_id ? (
             <div className="audio-listen-row final">
               <strong>Final mix</strong>
@@ -274,17 +273,16 @@ export function AudioSimplePanel({
               <audio controls preload="none" src={audioAssetFileUrl((item.approved_asset_id ?? item.generated_asset_id) as string)} />
             </div>
           ))}
-        </div>
-      ) : null}
+        </>
+      </FlowStep>
 
-      {built ? (
-        <div className="audio-simple-step">
-          <h3>4 · Decide</h3>
-          <div className="audio-action-row">
-            <button className="audio-primary-button" disabled={busy || activeJobs > 0 || approved || pendingMaster} onClick={() => void approve()} type="button">
+      <FlowStep number={4} state={!built ? "todo" : approved ? "done" : "active"} title="Decide">
+        <>
+          <div className="flow-actions">
+            <button className="flow-primary" disabled={!built || busy || activeJobs > 0 || approved || pendingMaster} onClick={() => void approve()} type="button">
               <Check size={13} /> {approved ? "Approved" : "Approve and send to video"}
             </button>
-            <button className="audio-secondary-button" disabled={busy || activeJobs > 0} onClick={() => setChanging((open) => !open)} type="button">
+            <button className="flow-secondary" disabled={!built || busy || activeJobs > 0} onClick={() => setChanging((open) => !open)} type="button">
               <RefreshCw size={13} /> Request changes
             </button>
           </div>
@@ -312,17 +310,10 @@ export function AudioSimplePanel({
               </button>
             </div>
           ) : null}
-        </div>
-      ) : null}
-
-      {error ? <p className="voice-error">{error}</p> : null}
-      {notes.length ? (
-        <ul className="studio-autopilot-notes">
-          {notes.map((note) => (
-            <li key={note}>{note}</li>
-          ))}
-        </ul>
-      ) : null}
-    </section>
+          {error ? <p className="voice-error">{error}</p> : null}
+          <FlowNotes notes={notes} />
+        </>
+      </FlowStep>
+    </StudioFlow>
   );
 }

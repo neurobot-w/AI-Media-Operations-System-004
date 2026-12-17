@@ -1,6 +1,7 @@
 "use client";
 
 import Image from "next/image";
+import { VisualSimplePanel } from "@/components/visual-simple-panel";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import {
@@ -528,61 +529,37 @@ export default function VisualProductionStudio() {
           </section>
 
           {project ? (
-            <section className="visual-panel studio-autopilot">
-              <div>
-                <span className="eyebrow">AUTOPILOT</span>
-                <h2>Let the studio produce the visuals</h2>
-                <p>
-                  Sets up the look if it is missing, renders an animated title card for every scene
-                  from its narration, and finds a licensed archival still for each one. Review the
-                  results below, replace or add anything, then approve them in one go.
-                </p>
-              </div>
-              <div className="studio-autopilot-actions">
-                <button
-                  className="visual-primary-button"
-                  disabled={busy}
-                  onClick={() =>
-                    void runAction(async () => {
-                      const result = await runVisualAutopilot(project.id);
-                      setAutopilotNotes([
-                        `${result.scene_count} scenes: ${result.render_jobs_queued} animated cards queued, ${result.archival_stills_added} archival stills added.${result.style_auto_approved ? " Style bible created and approved." : ""}`,
-                        ...result.notes,
-                      ]);
-                    }, "Visuals are being produced for every scene. Cards render in the background.")
-                  }
-                  type="button"
-                >
-                  <Sparkles size={15} /> Auto-produce visuals
-                </button>
-                <button
-                  className="visual-secondary-button"
-                  disabled={busy}
-                  onClick={() =>
-                    void runAction(async () => {
-                      const result = await approveGeneratedVisuals(project.id);
-                      setAutopilotNotes([
-                        `Approved ${result.approved} visuals.`,
-                        ...result.skipped.map((item) => `Skipped ${item.id.slice(0, 8)}: ${item.reason}`),
-                      ]);
-                    }, "Approved the generated visuals.")
-                  }
-                  type="button"
-                >
-                  <Check size={15} /> Approve all generated
-                </button>
-              </div>
-              {autopilotNotes.length ? (
-                <ul className="studio-autopilot-notes">
-                  {autopilotNotes.slice(0, 12).map((note) => (
-                    <li key={note}>{note}</li>
-                  ))}
-                </ul>
-              ) : null}
-            </section>
+            <VisualSimplePanel
+              assets={assets}
+              busy={busy}
+              notes={autopilotNotes}
+              onApprove={() =>
+                void runAction(async () => {
+                  const result = await approveGeneratedVisuals(project.id);
+                  setAutopilotNotes([
+                    `Approved ${result.approved} visuals.`,
+                    ...result.skipped.map((item) => `Skipped ${item.id.slice(0, 8)}: ${item.reason}`),
+                  ]);
+                }, "Approved the visuals.")
+              }
+              onProduce={() =>
+                void runAction(async () => {
+                  const result = await runVisualAutopilot(project.id);
+                  setAutopilotNotes([
+                    `${result.scene_count} scenes: ${result.render_jobs_queued} scene films queued, ${result.archival_stills_added} free archive pictures added, ${result.generated_images ?? 0} made with Gemini.`,
+                    ...result.notes,
+                  ]);
+                }, "The scenes are rendering in the background.")
+              }
+              sceneCount={scenes.length}
+              status={project.status}
+              title={project.title}
+            />
           ) : null}
 
           {project ? (
+            <details className="audio-advanced">
+            <summary>Advanced tools: style bible, single scenes, archive search, render queue</summary>
             <div className="visual-layout-grid">
               <section className="visual-panel visual-style-panel">
                 <div className="visual-panel-heading">
@@ -834,6 +811,7 @@ export default function VisualProductionStudio() {
                 </button>
               </section>
             </div>
+            </details>
           ) : null}
         </>
       )}
