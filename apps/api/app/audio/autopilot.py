@@ -17,6 +17,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import re
+import shutil
+import subprocess
 import tempfile
 import uuid
 from pathlib import Path
@@ -42,7 +44,7 @@ from app.models.storytelling import ScriptVersion
 if TYPE_CHECKING:
     from app.audio.workflow import AudioProductionService
 
-TTS_PROVIDERS = ("elevenlabs", "openai", "voicestudio", "kokoro")
+TTS_PROVIDERS = ("elevenlabs", "openai", "voicestudio", "kokoro", "pocket")
 NARRATION_GAP_SECONDS = 0.35
 MUSIC_GAIN_DB = -20.0
 SFX_GAIN_DB = -12.0
@@ -104,7 +106,16 @@ def _cue_provider(
 
 
 # ----------------------------------------------------------------- house voice
-async def get_house_voice(service: AudioProductionService) -> HouseVoice | None:
+KEPT_VOICE_STATUSES = ("active", "saved")
+
+
+async def get_house_voice(
+    service: AudioProductionService, voice_id: uuid.UUID | None = None
+) -> HouseVoice | None:
+    """The saved voice with ``voice_id``, or the default one."""
+    if voice_id is not None:
+        voice = await service.db.get(HouseVoice, voice_id)
+        return voice if voice is not None and voice.status in KEPT_VOICE_STATUSES else None
     return await service.db.scalar(
         select(HouseVoice)
         .where(HouseVoice.status == "active")
@@ -113,8 +124,88 @@ async def get_house_voice(service: AudioProductionService) -> HouseVoice | None:
     )
 
 
+async def list_house_voices(service: AudioProductionService) -> list[HouseVoice]:
+    return list(
+        (
+            await service.db.scalars(
+                select(HouseVoice)
+                .where(HouseVoice.status.in_(KEPT_VOICE_STATUSES))
+                .order_by(HouseVoice.status, HouseVoice.created_at.desc())
+            )
+        ).all()
+    )
+
+
+async def set_default_house_voice(
+    service: AudioProductionService, voice_id: uuid.UUID
+) -> HouseVoice:
+    voice = await get_house_voice(service, voice_id)
+    if voice is None:
+        raise AutopilotError("That saved voice no longer exists.", 404)
+    now = naive_now()
+    for other in await list_house_voices(service):
+        other.status = "active" if other.id == voice.id else "saved"
+        other.updated_at = now
+    await service.db.commit()
+    return voice
+
+
+async def delete_house_voice(service: AudioProductionService, voice_id: uuid.UUID) -> None:
+    voice = await get_house_voice(service, voice_id)
+    if voice is None:
+        raise AutopilotError("That saved voice no longer exists.", 404)
+    was_default = voice.status == "active"
+    voice.status = "deleted"
+    voice.updated_at = naive_now()
+    await service.db.commit()
+    if was_default:
+        remaining = await list_house_voices(service)
+        if remaining:
+            await set_default_house_voice(service, remaining[0].id)
+
+
+def _pocket(service: AudioProductionService) -> Any | None:
+    provider = service.providers.get("pocket")
+    return provider if provider is not None and getattr(provider, "configured", False) else None
+
+
+def clone_engine(service: AudioProductionService) -> str | None:
+    """Which engine can speak new text in a saved voice right now, if any."""
+    if _configured(service, "elevenlabs"):
+        return "elevenlabs"
+    pocket = _pocket(service)
+    if pocket is not None and getattr(pocket, "cloning_configured", False):
+        return "pocket"
+    return None
+
+
+def _voice_summary(voice: HouseVoice) -> dict[str, Any]:
+    return {
+        "id": str(voice.id),
+        "name": voice.name,
+        "is_default": voice.status == "active",
+        "sample_duration_seconds": voice.sample_duration_seconds,
+        "has_sample": bool(voice.sample_storage_key),
+        "created_at": voice.created_at.isoformat() if voice.created_at else None,
+    }
+
+
+async def voice_library(service: AudioProductionService) -> dict[str, Any]:
+    """Everything the voice picker needs: saved voices and built-in narrators."""
+    pocket = _pocket(service)
+    builtin = await pocket.list_voices(language="en") if pocket is not None else []
+    engine = clone_engine(service)
+    return {
+        "saved": [_voice_summary(voice) for voice in await list_house_voices(service)],
+        "builtin": [{"id": f"pocket:{item['voice_id']}", "name": item["name"]} for item in builtin],
+        "clone_engine": engine,
+        "cloning_available": engine is not None,
+        "builtin_available": pocket is not None,
+    }
+
+
 def house_voice_dict(voice: HouseVoice | None, service: AudioProductionService) -> dict[str, Any]:
-    cloning_available = _configured(service, "elevenlabs")
+    cloning_available = clone_engine(service) is not None
     if voice is None:
         return {"voice": None, "cloning_available": cloning_available}
     return {
@@ -179,7 +270,8 @@ async def save_house_voice(
     for older in (
         await service.db.scalars(select(HouseVoice).where(HouseVoice.status == "active"))
     ).all():
-        older.status = "replaced"
+        # Earlier voices stay in the library; the newest becomes the default.
+        older.status = "saved"
         older.updated_at = now
     voice = HouseVoice(
         id=voice_id,
@@ -270,20 +362,66 @@ async def _ensure_voice_rights(
     )
 
 
+async def _prepare_pocket_sample(service: AudioProductionService, voice: HouseVoice) -> bool:
+    """Write the saved sample as a WAV file the built-in engine can clone from."""
+    pocket = _pocket(service)
+    if pocket is None or not voice.sample_storage_key:
+        return False
+    target: Path = pocket.sample_path(str(voice.id))
+    if await asyncio.to_thread(target.is_file):
+        return True
+    data = await service.storage.read(voice.sample_storage_key)
+    suffix = Path(voice.sample_storage_key).suffix or ".webm"
+
+    def convert() -> bool:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as temp:
+            source = Path(temp.name)
+        try:
+            source.write_bytes(data)
+            done = subprocess.run(  # noqa: S603 - fixed arguments, no shell
+                [
+                    shutil.which("ffmpeg") or "ffmpeg", "-y", "-loglevel", "error",
+                    "-i", str(source), "-t", "30", "-ac", "1", "-ar", "24000", str(target),
+                ],
+                capture_output=True,
+                timeout=120,
+                check=False,
+            )  # fmt: skip
+            return done.returncode == 0 and target.is_file()
+        except (OSError, subprocess.SubprocessError):
+            return False
+        finally:
+            source.unlink(missing_ok=True)
+
+    return await asyncio.to_thread(convert)
+
+
 async def ensure_house_profile(
-    service: AudioProductionService, project_id: uuid.UUID
+    service: AudioProductionService,
+    project_id: uuid.UUID,
+    voice_id: uuid.UUID | None = None,
 ) -> AudioVoiceProfile | None:
-    voice = await get_house_voice(service)
+    voice = await get_house_voice(service, voice_id)
     if voice is None:
         return None
     project = await service.get_project(project_id)
     cloned = bool(voice.provider_voice_id) and _configured(service, "elevenlabs")
     provider = "elevenlabs" if cloned else "self_recorded"
     voice_key = voice.provider_voice_id if cloned else f"house:{voice.id}"
+    # The built-in engine speaks new text in the saved voice from its sample.
+    if (
+        not cloned
+        and clone_engine(service) == "pocket"
+        and await _prepare_pocket_sample(service, voice)
+    ):
+        cloned = True
+        provider = "pocket"
     profile = await service.db.scalar(
         select(AudioVoiceProfile).where(
             AudioVoiceProfile.audio_project_id == project.id,
             AudioVoiceProfile.voice_id == voice_key,
+            AudioVoiceProfile.provider == provider,
             AudioVoiceProfile.status == "active",
         )
     )
@@ -298,7 +436,7 @@ async def ensure_house_profile(
             )
             or 0
         ) + 1
-        tts = service.providers.get("elevenlabs") if cloned else None
+        tts = service.providers.get(provider) if cloned else None
         profile = AudioVoiceProfile(
             id=uuid.uuid4(),
             audio_project_id=project.id,
@@ -325,7 +463,9 @@ async def ensure_house_profile(
                 else None,
                 "license_plan": "owner",
             },
-            voice_parameters={"stability": 0.5, "similarity_boost": 0.8} if cloned else {},
+            voice_parameters={"stability": 0.5, "similarity_boost": 0.8}
+            if provider == "elevenlabs"
+            else {},
             intended_platforms=[],
             is_cloned=cloned,
             license_plan="owner",
@@ -462,6 +602,44 @@ async def upload_narration_take(
 
 
 # ------------------------------------------------------------------ autopilot
+async def _builtin_profile(
+    service: AudioProductionService, project_id: uuid.UUID, catalog_id: str | None
+) -> AudioVoiceProfile | None:
+    """A project voice profile for one of the built-in narrators."""
+    pocket = _pocket(service)
+    if pocket is None:
+        return None
+    voices = await pocket.list_voices(language="en")
+    chosen = next((item for item in voices if item["voice_id"] == catalog_id), voices[0])
+    project = await service.get_project(project_id)
+    profile = await service.db.scalar(
+        select(AudioVoiceProfile).where(
+            AudioVoiceProfile.audio_project_id == project.id,
+            AudioVoiceProfile.provider == "pocket",
+            AudioVoiceProfile.voice_id == chosen["voice_id"],
+            AudioVoiceProfile.status == "active",
+        )
+    )
+    if profile is None:
+        profile = await service.create_voice_profile(
+            project_id,
+            provider_name="pocket",
+            voice_id=str(chosen["voice_id"]),
+            name=str(chosen["name"])[:200],
+            direction="Measured documentary narrator.",
+            provenance="provider_voice",
+            rights_status="licensed",
+            rights_details={
+                "license_plan": "Kyutai Pocket TTS voice catalogue (CC BY 4.0)",
+                "attribution": "Voice from the Kyutai Pocket TTS catalogue.",
+            },
+        )
+    project = await service.get_project(project_id)
+    project.selected_voice_profile_id = profile.id
+    await service.db.commit()
+    return profile
+
+
 async def _pick_provider_voice(
     service: AudioProductionService, project_id: uuid.UUID
 ) -> AudioVoiceProfile | None:
@@ -503,7 +681,17 @@ async def _pick_provider_voice(
     return None
 
 
-async def auto_configure(service: AudioProductionService, project_id: uuid.UUID) -> dict[str, Any]:
+MUSIC_VARIATIONS = ("cinematic", "ambient", "piano", "tense", "uplifting", "minimal")
+
+
+async def auto_configure(
+    service: AudioProductionService,
+    project_id: uuid.UUID,
+    *,
+    voice: str | None = None,
+    new_music: bool = False,
+    note: str = "",
+) -> dict[str, Any]:
     project = await service.get_project(project_id)
     notes: list[str] = []
     project = await _resync_script(service, project_id)
@@ -520,15 +708,51 @@ async def auto_configure(service: AudioProductionService, project_id: uuid.UUID)
         )
 
     # Narrator: the owner's own voice first, then a configured provider voice.
-    profile = await ensure_house_profile(service, project_id)
+    # ``voice`` is the user's pick for this video: "house:<id>" for a saved voice,
+    # "pocket:<name>" for a built-in narrator. Without a pick, the default saved voice.
+    previous_profile_id = project.selected_voice_profile_id
+    profile = None
+    if voice and voice.startswith("pocket:"):
+        profile = await _builtin_profile(service, project_id, voice.split(":", 1)[1])
+    else:
+        picked: uuid.UUID | None = None
+        if voice and voice.startswith("house:"):
+            try:
+                picked = uuid.UUID(voice.split(":", 1)[1])
+            except ValueError:
+                raise AutopilotError("That voice selection is not valid.", 422) from None
+        profile = await ensure_house_profile(service, project_id, picked)
     narrator = "none"
     if profile is not None and profile.provider == "self_recorded":
-        narrator = "your_recordings"
+        has_take = await service.db.scalar(
+            select(AudioNarration.id)
+            .where(
+                AudioNarration.audio_project_id == project_id,
+                AudioNarration.status.in_(("completed", "approved")),
+            )
+            .limit(1)
+        )
+        fallback = None if has_take else await _builtin_profile(service, project_id, None)
+        if fallback is not None:
+            # No engine can clone the saved voice yet, so the voiceover is produced
+            # with a built-in narrator instead of asking for another recording.
+            notes.append(
+                f'Your saved voice "{profile.name}" can\'t speak new scripts yet: voice '
+                "cloning needs a Hugging Face token (HF_TOKEN) or an ElevenLabs key on the "
+                f"api service. This voiceover uses the built-in narrator {fallback.name}."
+            )
+            profile = fallback
+            narrator = "builtin"
+        else:
+            narrator = "your_recordings"
+    elif profile is not None and profile.provider == "pocket" and not profile.is_cloned:
+        narrator = "builtin"
     elif profile is not None:
         narrator = "your_voice_clone"
     else:
         profile = await _pick_provider_voice(service, project_id)
         narrator = f"provider:{profile.provider}" if profile else "none"
+    voice_changed = profile is not None and previous_profile_id not in (None, profile.id)
 
     narrations = list(
         (
@@ -542,7 +766,8 @@ async def auto_configure(service: AudioProductionService, project_id: uuid.UUID)
     narration_jobs = 0
     if profile is not None and profile.provider != "self_recorded":
         for narration in narrations:
-            if narration.status not in {"pending", "failed", "rejected"}:
+            stale = voice_changed and narration.voice_profile_id != profile.id
+            if narration.status not in {"pending", "failed", "rejected"} and not stale:
                 continue
             try:
                 await service.request_narration_generation(
@@ -550,6 +775,7 @@ async def auto_configure(service: AudioProductionService, project_id: uuid.UUID)
                     narration.id,
                     voice_profile_id=profile.id,
                     confirm_unknown_cost=True,
+                    force_regenerate=stale,
                 )
                 narration_jobs += 1
             except Exception as exc:
@@ -581,7 +807,8 @@ async def auto_configure(service: AudioProductionService, project_id: uuid.UUID)
     project = await service.get_project(project_id)
     cue_jobs = 0
     for cue in cues:
-        if cue.status not in {"draft", "failed"}:
+        retake = new_music and cue.cue_type == "music" and cue.status != "generating"
+        if cue.status not in {"draft", "failed"} and not retake:
             continue
         provider = _cue_provider(service, cue.cue_type, cue.provider)
         if provider is None:
@@ -593,11 +820,28 @@ async def auto_configure(service: AudioProductionService, project_id: uuid.UUID)
                 **(cue.generation_metadata or {}),
                 "editorial_prompt": cue.prompt,
             }
+            retakes = int((cue.generation_metadata or {}).get("retakes") or 0) + (
+                1 if retake else 0
+            )
+            cue.generation_metadata = {**(cue.generation_metadata or {}), "retakes": retakes}
             cue.prompt = (
                 _music_query(project.title, cue.description or "")
                 if cue.cue_type == "music"
                 else _sfx_query(cue.prompt or cue.description)
             )
+            if retake:
+                # A different search term brings back a different track.
+                cue.prompt = (
+                    f"{MUSIC_VARIATIONS[retakes % len(MUSIC_VARIATIONS)]} "
+                    f"{cue.prompt.split()[0] if cue.prompt else 'documentary'}"
+                )
+        if retake:
+            cue.status = "draft"
+            if note:
+                cue.generation_metadata = {
+                    **(cue.generation_metadata or {}),
+                    "change_request": note[:500],
+                }
         if cue.cue_type == "music":
             cue.duration_seconds = min(
                 cue.duration_seconds or 60, float(service.settings.audio_max_music_duration_seconds)
@@ -779,8 +1023,13 @@ async def approve_all(
     *,
     note: str = "",
     mix: bool = True,
+    finalize: bool = False,
 ) -> dict[str, Any]:
-    """The reviewer's one decision over everything the autopilot generated."""
+    """The reviewer's one decision over everything the autopilot generated.
+
+    With ``finalize`` the finished mix is approved for video editing as soon as it is
+    rendered, so the reviewer decides once.
+    """
     note = note.strip() or "Approved in bulk after listening to the generated audio."
     project = await service.get_project(project_id)
     approved_narrations = 0
@@ -888,8 +1137,25 @@ async def approve_all(
         try:
             job = await service.request_mix(project.id)
             mix_job_id = str(job.id)
+            if finalize:
+                project = await service.get_project(project.id)
+                project.settings = {
+                    **dict(project.settings or {}),
+                    "approve_on_master": {"note": note[:500]},
+                }
+                await service.db.commit()
         except Exception as exc:
             skipped.append(f"Mix: {exc}")
+            project = await service.get_project(project.id)
+            if finalize and project.status == "review" and project.master_asset_id:
+                with contextlib.suppress(Exception):
+                    await service.review_master(
+                        project.id,
+                        approved=True,
+                        reviewer_id=None,
+                        note=note,
+                        required_checks={},
+                    )
     elif mix:
         skipped.append("Mix: no approved narration yet, so there is nothing to mix.")
     return {
@@ -899,3 +1165,37 @@ async def approve_all(
         "mix_job_id": mix_job_id,
         "skipped": skipped[:20],
     }
+
+
+PREVIEW_LINE = (
+    "This is how I sound as your narrator. By the end of this story, you'll know what the "
+    "record shows, and why it matters."
+)
+
+
+async def preview_voice(service: AudioProductionService, voice: str) -> tuple[bytes, str]:
+    """A short spoken sample of a voice choice, so it can be heard before it is used."""
+    if voice.startswith("house:"):
+        try:
+            saved = await get_house_voice(service, uuid.UUID(voice.split(":", 1)[1]))
+        except ValueError:
+            saved = None
+        if saved is None or not saved.sample_storage_key:
+            raise AutopilotError("That saved voice has no sample.", 404)
+        data = await service.storage.read(saved.sample_storage_key)
+        return data, saved.sample_content_type or "audio/webm"
+    pocket = _pocket(service)
+    if pocket is None or not voice.startswith("pocket:"):
+        raise AutopilotError("That voice is not available on this server.", 404)
+    catalog_id = re.sub(r"[^a-z0-9_]", "", voice.split(":", 1)[1].casefold())[:60]
+    key = f"voice-previews/pocket-{catalog_id}.wav"
+    with contextlib.suppress(Exception):
+        return await service.storage.read(key), "audio/wav"
+    try:
+        audio = await pocket.synthesize(
+            text=PREVIEW_LINE, voice_id=catalog_id, model_id="", language="en", parameters={}
+        )
+    except (AudioProviderError, AudioProviderNotConfigured, ValueError) as exc:
+        raise AutopilotError(str(exc)[:300], 503) from None
+    await service.storage.put(key, audio.content, "audio/wav")
+    return audio.content, "audio/wav"

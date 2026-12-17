@@ -97,8 +97,9 @@ def _draft_chapters_from_structure(state: dict[str, Any]) -> list[ChapterDraft]:
     except (KeyError, ValueError):
         return []
     drafts: list[ChapterDraft] = []
-    for chapter in architecture.chapters:
-        narration = _fallback_chapter(chapter, brief, retention)
+    total = len(architecture.chapters)
+    for position, chapter in enumerate(architecture.chapters):
+        narration = _fallback_chapter(chapter, brief, retention, position=(position, total))
         blocks = []
         for index, block in enumerate(narration.narration):
             item = block.model_dump(mode="json")

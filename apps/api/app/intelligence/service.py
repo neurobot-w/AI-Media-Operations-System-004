@@ -65,6 +65,9 @@ from app.schemas.intelligence import (
     ScheduleUpdate,
     ScoringConfigurationOut,
     ScoringConfigurationUpdate,
+    SocialPlatformStatus,
+    SocialTrendList,
+    SocialTrendPost,
     SourceList,
     SourceOut,
     TaxonomyCategoryIn,
@@ -131,7 +134,18 @@ def _source_out(row: SourceRegistry) -> SourceOut:
         availability_status=row.availability_status,
         is_manual=row.is_manual,
         retention_expires_at=_aware(row.retention_expires_at),
+        engagement=_engagement(row),
+        metrics=dict((row.external_metadata or {}).get("metrics") or {})
+        if row.provider == "social_signals"
+        else {},
     )
+
+
+def _engagement(row: SourceRegistry) -> int | None:
+    value = (row.external_metadata or {}).get("engagement")
+    if row.provider != "social_signals" or row.platform == "google_news":
+        return None
+    return int(value) if isinstance(value, int | float) else None
 
 
 def _run_out(row: DiscoveryRun) -> DiscoveryRunOut:
@@ -203,6 +217,16 @@ class IntelligenceService:
             redis_client=redis_client,
             usage_recorder=self.record_usage,
             quota_guard=self.youtube_quota_allowed,
+        )
+        from app.intelligence.social_signals import SocialSignalCollector
+
+        social_enabled = settings.social_signals_enabled
+        if social_enabled is None:
+            social_enabled = settings.environment != "test"
+        self.social = SocialSignalCollector(
+            x_bearer_token=settings.x_bearer_token.get_secret_value(),
+            timeout_seconds=settings.social_signals_timeout_seconds,
+            enabled=bool(social_enabled),
         )
         self.competitors = CompetitorService(
             database,
@@ -545,6 +569,8 @@ class IntelligenceService:
 
     async def create_manual_lead(self, payload: ManualLeadCreate) -> ManualLeadOut:
         await self.bootstrap()
+        async with self.database.session_factory() as session:
+            lead_niche = await active_niche_slug(session)
         source = await self._store_source(
             title=payload.title,
             url=str(payload.source_url) if payload.source_url else None,
@@ -560,6 +586,7 @@ class IntelligenceService:
                 "category_slug": payload.category_slug,
                 "subcategory": payload.subcategory,
                 "angle": payload.angle,
+                "niche_slug": lead_niche,
             },
             is_manual=True,
         )
@@ -969,7 +996,7 @@ class IntelligenceService:
         *,
         triggered_by: str = "refresh",
         force: bool = True,
-        min_interval_seconds: int = 600,
+        min_interval_seconds: int = 21600,
     ) -> DiscoveryRunOut:
         """Start a fresh discovery run for the active niche.
 
@@ -1439,6 +1466,32 @@ class IntelligenceService:
         ]
         return TrendList(items=items, count=len(trend_items), limit=limit, offset=offset)
 
+    async def social_trending(self, *, query: str | None = None) -> SocialTrendList:
+        """What the active niche is talking about on social platforms right now."""
+        from app.intelligence.social_signals import keyword_query
+
+        await self.bootstrap()
+        async with self.database.session_factory() as session:
+            config = await session.get(NicheConfiguration, "default")
+            slug = await active_niche_slug(session)
+        label = (config.niche_label if config else None) or "General"
+        search = " ".join((query or "").split())[:120] or keyword_query(label, limit=3) or label
+        posts = await self.social.trending(search, per_platform=6)
+        counts: dict[str, int] = {}
+        for post in posts:
+            counts[post.platform] = counts.get(post.platform, 0) + 1
+        return SocialTrendList(
+            niche_slug=slug,
+            niche_label=label,
+            query=search,
+            platforms=[
+                SocialPlatformStatus(**item, posts=counts.get(str(item["platform"]), 0))
+                for item in self.social.platforms()
+            ],
+            items=[SocialTrendPost(**post.as_dict()) for post in posts],
+            fetched_at=datetime.now(UTC),
+        )
+
     async def _proposal_out(
         self,
         proposal: DocumentaryProposal,
@@ -1548,7 +1601,10 @@ class IntelligenceService:
         async with self.database.session_factory() as session:
             scoring = await session.get(ScoringConfiguration, "default")
             version = str(scoring.version if scoring else 1)
-            statement = select(TopicCandidate)
+            active = await active_niche_slug(session)
+            statement = select(TopicCandidate).where(
+                TopicCandidate.run_id.in_(_niche_run_ids(active))
+            )
             if candidate_id is not None:
                 statement = statement.where(TopicCandidate.id == candidate_id)
             candidates = list(

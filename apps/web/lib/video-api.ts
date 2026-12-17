@@ -301,8 +301,13 @@ export type VideoAutopilotResult = {
   audio_source: "programme_mix" | "approved_takes" | "none";
   scenes_without_visuals: string[];
   renderable: boolean;
+  chapter_dissolves?: number;
+  subtitle_segments?: number;
+  render_scope?: "final" | "preview" | null;
+  render_job_id?: string;
+  notes?: string[];
 };
 
 export function runVideoAutopilot(projectId: string): Promise<VideoAutopilotResult> {
-  return send(`/projects/${encodeURIComponent(projectId)}/autopilot`);
+  return send(`/projects/${encodeURIComponent(projectId)}/autopilot?produce=true`);
 }

@@ -126,6 +126,54 @@ SCRIPT_RULES = (
     "Hook formulas to choose from: " + "; ".join(HOOK_FORMULAS) + "."
 )
 
+# What each part of the script has to do, by its position in the running order.
+CHAPTER_ROLES = {
+    "opening": (
+        "OPENING CHAPTER. Line one is the hook: the single most surprising documented fact "
+        "or the decisive moment, stated concretely, with no warm-up. Line two raises the "
+        "stakes: who it affects and what is lost or gained. Line three opens the question "
+        "the whole video answers. Then one sentence of promise: what the viewer will "
+        "understand by the end. Only after that give the minimum context needed, and end "
+        "the chapter on a turn ('but', 'until', 'except') that pulls into the next one."
+    ),
+    "middle": (
+        "BODY CHAPTER. Open by answering or sharpening the question the previous chapter "
+        "left open, in one line. Build in escalating beats: claim, the evidence for it on "
+        "screen, what it changes. Every beat must raise the stakes or reverse an "
+        "expectation; cut any beat that only adds detail. Use one concrete example, name, "
+        "date or figure per beat. Put a pattern interrupt mid-chapter: a short direct "
+        "question to the viewer, a contrast, or a one-line reversal. End on a new open "
+        "question, not a summary."
+    ),
+    "closing": (
+        "CLOSING CHAPTER. Pay off the opening hook explicitly: return to its fact or moment "
+        "and say what the evidence now shows. State the answer to the central question in "
+        "plain words, including what remains uncertain. Give the one idea the viewer should "
+        "carry away, tied to their own life or the present day. Finish with a single short "
+        "ask that follows from the story (what to watch or consider next). No recap list, "
+        "no 'in conclusion', no moral, no thanks-for-watching."
+    ),
+}
+
+SPOKEN_STYLE = (
+    "Write for the ear. Second person where natural. Vary rhythm: two or three short "
+    "sentences, then one longer one. Use contractions. Prefer active verbs and concrete "
+    "nouns. Introduce every figure with what it means ('about one in five', then the "
+    "number). Each narration block is one beat of 2 to 5 sentences. Use the full word "
+    "allocation: a chapter that is much shorter than its allocation is unfinished."
+)
+
+
+def chapter_role(index: int, total: int) -> str:
+    """Structural instructions for the chapter at ``index`` of ``total``."""
+    if total <= 1:
+        return CHAPTER_ROLES["opening"] + " " + CHAPTER_ROLES["closing"]
+    if index <= 0:
+        return CHAPTER_ROLES["opening"]
+    if index >= total - 1:
+        return CHAPTER_ROLES["closing"]
+    return CHAPTER_ROLES["middle"]
+
 
 @dataclass(frozen=True)
 class TitleCheck:

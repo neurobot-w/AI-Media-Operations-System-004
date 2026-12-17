@@ -867,11 +867,17 @@ async def cancel_audio_job(
 # ------------------------------------------------------------------ autopilot
 @router.post("/projects/{project_id}/autopilot")
 async def run_audio_autopilot(
-    project_id: uuid.UUID, service: AudioProductionService = AudioService
+    project_id: uuid.UUID,
+    voice: str | None = Query(default=None, max_length=120),
+    new_music: bool = Query(default=False),
+    note: str = Query(default="", max_length=500),
+    service: AudioProductionService = AudioService,
 ) -> dict[str, Any]:
-    """Configure narrator, narration takes, music beds and effects from the script."""
+    """Build the voiceover, music and effects from the script with the chosen voice."""
     try:
-        return await audio_autopilot.auto_configure(service, project_id)
+        return await audio_autopilot.auto_configure(
+            service, project_id, voice=voice, new_music=new_music, note=note
+        )
     except Exception as exc:
         _raise_audio_error(exc)
     raise RuntimeError("Unreachable audio autopilot state.")
@@ -891,6 +897,7 @@ async def audio_approve_all(
             project_id,
             note=str(body.get("note") or "")[:2000],
             mix=bool(body.get("mix", True)),
+            finalize=bool(body.get("finalize", False)),
         )
     except Exception as exc:
         _raise_audio_error(exc)
@@ -929,6 +936,49 @@ async def save_house_voice(
     except Exception as exc:
         _raise_audio_error(exc)
     raise RuntimeError("Unreachable house voice state.")
+
+
+@router.get("/voices")
+async def voice_library(service: AudioProductionService = AudioService) -> dict[str, Any]:
+    """Saved voices and built-in narrators the user can pick for a video."""
+    return await audio_autopilot.voice_library(service)
+
+
+@router.get("/voices/preview")
+async def voice_preview(
+    voice: str = Query(min_length=3, max_length=120),
+    service: AudioProductionService = AudioService,
+) -> Response:
+    try:
+        data, content_type = await audio_autopilot.preview_voice(service, voice)
+        return Response(content=data, media_type=content_type)
+    except Exception as exc:
+        _raise_audio_error(exc)
+    raise RuntimeError("Unreachable voice preview state.")
+
+
+@router.post("/house-voice/{voice_id}/default")
+async def set_default_house_voice(
+    voice_id: uuid.UUID, service: AudioProductionService = AudioService
+) -> dict[str, Any]:
+    try:
+        await audio_autopilot.set_default_house_voice(service, voice_id)
+        return await audio_autopilot.voice_library(service)
+    except Exception as exc:
+        _raise_audio_error(exc)
+    raise RuntimeError("Unreachable default voice state.")
+
+
+@router.delete("/house-voice/{voice_id}")
+async def delete_house_voice(
+    voice_id: uuid.UUID, service: AudioProductionService = AudioService
+) -> dict[str, Any]:
+    try:
+        await audio_autopilot.delete_house_voice(service, voice_id)
+        return await audio_autopilot.voice_library(service)
+    except Exception as exc:
+        _raise_audio_error(exc)
+    raise RuntimeError("Unreachable delete voice state.")
 
 
 @router.post("/house-voice/clone")

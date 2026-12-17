@@ -143,16 +143,14 @@ class EditorialAssemblyDirectorAgent(BaseAgent):
                 )
             )
         elif str(ctx.visual_project.status) != "approved":
-            result.blocked = True
-            result.block_reason = (
-                f"Phase 5 visual project status is '{ctx.visual_project.status}', not approved."
-            )
+            # Advisory: the editor decides whether to cut with unapproved material.
             result.findings.append(
                 _finding(
-                    "critical",
+                    "warning",
                     "visual",
                     "visual_not_approved",
-                    "Linked Phase 5 project must be approved before assembly.",
+                    "The linked visual project is not approved yet "
+                    f"(status '{ctx.visual_project.status}'). You can still assemble and render.",
                     status=str(ctx.visual_project.status),
                 )
             )
@@ -166,16 +164,14 @@ class EditorialAssemblyDirectorAgent(BaseAgent):
                 )
             )
         elif str(ctx.audio_project.status) != "approved":
-            result.blocked = True
-            result.block_reason = (
-                f"Phase 6 audio project status is '{ctx.audio_project.status}', not approved."
-            )
+            # Advisory: the editor decides whether to cut with unapproved material.
             result.findings.append(
                 _finding(
-                    "critical",
+                    "warning",
                     "audio",
                     "audio_not_approved",
-                    "Linked Phase 6 project must be approved before assembly.",
+                    "The linked audio project is not approved yet "
+                    f"(status '{ctx.audio_project.status}'). You can still assemble and render.",
                     status=str(ctx.audio_project.status),
                 )
             )
@@ -881,7 +877,9 @@ class RenderingDeliveryAgent(BaseAgent):
                 "id": str(ctx.latest_render.id),
                 "status": str(ctx.latest_render.status),
                 "progress": float(ctx.latest_render.progress or 0),
-                "scope": str(ctx.latest_render.scope),
+                "scope": str(
+                    getattr(ctx.latest_render, "scope", None) or ctx.latest_render.job_type
+                ),
             }
         return result
 

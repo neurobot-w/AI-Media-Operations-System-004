@@ -10,7 +10,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ProviderName = Literal["openai", "ollama", "gemini"]
 FallbackProviderName = Literal["openai", "ollama", "gemini", "none"]
-AudioTTSProviderName = Literal["openai", "elevenlabs", "kokoro", "voicestudio", "none"]
+AudioTTSProviderName = Literal[
+    "openai", "elevenlabs", "kokoro", "voicestudio", "pocket", "none"
+]
 AudioMediaProviderName = Literal["elevenlabs", "openverse", "earshot", "none"]
 EnvironmentName = Literal["development", "test", "staging", "production"]
 
@@ -73,6 +75,11 @@ class Settings(BaseSettings):
     youtube_daily_quota_limit: int | None = Field(default=None, ge=1)
     youtube_quota_unit_costs_json: str = ""
 
+    # Social and market signals (Google News, Bluesky, Mastodon, Hacker News, Lemmy,
+    # Wikipedia pageviews, public YouTube results). None = on everywhere except tests.
+    social_signals_enabled: bool | None = None
+    social_signals_timeout_seconds: float = Field(default=8, gt=0, le=30)
+    x_bearer_token: SecretStr = Field(default_factory=lambda: SecretStr(""))
     web_search_provider: Literal["tavily", "none"] = "tavily"
     tavily_api_key: SecretStr = Field(default_factory=lambda: SecretStr(""))
     tavily_request_timeout_seconds: float = Field(default=15, gt=0, le=60)
@@ -80,6 +87,7 @@ class Settings(BaseSettings):
     tavily_cache_ttl_seconds: int = Field(default=1800, ge=0, le=86400)
     discovery_max_queries: int = Field(default=8, ge=1, le=30)
     discovery_max_signals: int = Field(default=80, ge=1, le=500)
+    discovery_trend_llm_calls: int = Field(default=2, ge=0, le=50)
     source_retention_days: int = Field(default=29, ge=1, le=365)
 
     # Phase 3 public research sources are opt-in per dossier. API keys remain secret and
@@ -120,6 +128,9 @@ class Settings(BaseSettings):
     visual_image_max_generation_bytes: int = Field(default=20000000, ge=1024, le=100000000)
     visual_openai_enabled: bool = False
     visual_worker_enabled: bool = True
+    # Run the visual render worker inside the API process. None = on in production,
+    # so queued visuals render even when no separate worker process is started.
+    visual_worker_embedded: bool | None = None
     visual_worker_poll_seconds: float = Field(default=3, ge=1, le=60)
     visual_worker_lease_seconds: int = Field(default=300, ge=30, le=3600)
     visual_worker_max_attempts: int = Field(default=2, ge=1, le=5)
@@ -176,6 +187,9 @@ class Settings(BaseSettings):
     audio_kokoro_voices_path: str = ""
     audio_kokoro_voice_ids: str = ""
     audio_kokoro_license_reviewed: bool = False
+    # Built-in CPU narrator (Pocket TTS). HF_TOKEN unlocks cloning of a saved voice.
+    audio_pocket_tts_enabled: bool | None = None
+    hf_token: SecretStr = Field(default_factory=lambda: SecretStr(""))
     audio_primary_tts_provider: AudioTTSProviderName = "none"
     audio_secondary_tts_provider: AudioTTSProviderName = "none"
     audio_local_fallback_enabled: bool = False

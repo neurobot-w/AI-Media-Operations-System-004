@@ -1466,3 +1466,45 @@ a.mc-queue-item:hover { border-color: #5c4f35; transform: translateX(2px); }
 .voice-message { margin: 12px 0 0; color: #8fe0b0; font-size: 11px; }
 .voice-error { margin: 8px 0 0; color: #f19b9b; font-size: 11px; }
 @media (max-width: 760px) { .studio-autopilot { grid-template-columns: 1fr; } .studio-autopilot-actions { justify-content: flex-start; } }
+
+/* Social trending */
+.social-trend-search { display: flex; gap: 8px; align-items: center; }
+.social-trend-search input { min-width: 200px; padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(148, 163, 184, 0.3); background: rgba(15, 23, 42, 0.5); color: inherit; font: inherit; }
+.social-trend-platforms { margin: 4px 0 12px; }
+.social-trend-platforms button { cursor: pointer; font: inherit; font-size: 12px; }
+.social-trend-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.social-trend-list li { display: grid; grid-template-columns: 110px 1fr auto; gap: 12px; align-items: center; padding: 10px 12px; border: 1px solid rgba(148, 163, 184, 0.18); border-radius: 10px; }
+.social-trend-platform { font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; opacity: 0.85; }
+.social-trend-body { min-width: 0; display: grid; gap: 3px; }
+.social-trend-body a { color: inherit; font-weight: 500; text-decoration: none; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.social-trend-body a:hover { text-decoration: underline; }
+.social-trend-body small { opacity: 0.7; }
+@media (max-width: 720px) { .social-trend-list li { grid-template-columns: 1fr; } }
+
+/* Simple audio screen */
+.audio-simple { display: grid; gap: 16px; margin-bottom: 13px; border-color: #2f5a46; }
+.audio-simple-head h2 { margin: 3px 0 5px; font-size: 16px; }
+.audio-simple-stage { display: flex; align-items: center; gap: 6px; margin: 0; color: #b6c7bc; font-size: 12px; }
+.audio-simple-stage.ok { color: #6fe0a0; }
+.audio-simple-step { display: grid; gap: 9px; justify-items: start; padding-top: 14px; border-top: 1px solid #22302a; }
+.audio-simple-step h3 { margin: 0; font-size: 13px; color: #e1ece6; }
+.audio-simple-label { margin: 4px 0 0; color: #8fa39a; font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; }
+.audio-simple-warning { margin: 0; padding: 9px 12px; border: 1px solid #6b5a2a; border-radius: 8px; background: #1d1a10; color: #e6d59a; font-size: 11px; line-height: 1.55; }
+.audio-voice-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 8px; width: 100%; }
+.audio-voice-grid.compact { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); }
+.audio-voice-card { display: grid; gap: 7px; padding: 9px 11px; border: 1px solid #2b3a40; border-radius: 8px; background: #0f1517; font-size: 12px; }
+.audio-voice-card.selected { border-color: #45d483; background: #11201a; }
+.audio-voice-card label { display: flex; align-items: center; gap: 7px; cursor: pointer; color: #dfe9e3; }
+.audio-voice-card audio { width: 100%; height: 30px; }
+.audio-voice-tag { padding: 1px 7px; border-radius: 999px; background: #1f3a2d; color: #8fe0b0; font-size: 9px; text-transform: uppercase; }
+.audio-voice-actions { display: flex; gap: 6px; }
+.audio-voice-actions button { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border: 1px solid #33413a; border-radius: 6px; background: transparent; color: #a9b9c0; font-size: 10px; cursor: pointer; }
+.audio-listen-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 320px); gap: 12px; align-items: center; width: 100%; padding: 7px 11px; border: 1px solid #22302a; border-radius: 8px; background: #0e1412; color: #b9c8cf; font-size: 11px; line-height: 1.5; }
+.audio-listen-row.final { border-color: #2f5a46; color: #e1ece6; font-size: 12px; }
+.audio-listen-row audio { width: 100%; height: 30px; }
+.audio-change-form { display: grid; gap: 8px; justify-items: start; width: 100%; max-width: 640px; }
+.audio-change-form textarea { width: 100%; padding: 8px 10px; border: 1px solid #33413a; border-radius: 6px; background: #0e1412; color: #dfe9e3; font-size: 12px; }
+.audio-advanced { margin-top: 8px; }
+.audio-advanced > summary { padding: 10px 12px; border: 1px solid #22302a; border-radius: 8px; color: #8fa39a; font-size: 11px; cursor: pointer; }
+.audio-advanced[open] > summary { margin-bottom: 12px; }
+@media (max-width: 760px) { .audio-listen-row { grid-template-columns: 1fr; } }

@@ -38,6 +38,7 @@ from app.schemas.intelligence import (
     ScheduleUpdate,
     ScoringConfigurationOut,
     ScoringConfigurationUpdate,
+    SocialTrendList,
     SourceList,
     SourceOut,
     TaxonomyCategoryIn,
@@ -395,6 +396,14 @@ async def list_opportunity_sources(candidate_id: uuid.UUID, request: Request) ->
     if result is None:
         raise _not_found("opportunity")
     return SourceList(items=result.sources, count=len(result.sources))
+
+
+@router.get("/trends/social", response_model=SocialTrendList)
+async def social_trends(
+    request: Request,
+    query: str | None = Query(default=None, max_length=120),
+) -> SocialTrendList:
+    return await _service(request).social_trending(query=query)
 
 
 @router.get("/trends", response_model=TrendList)

@@ -46,6 +46,7 @@ from app.shorts.worker import ShortsRenderWorkerLoop
 from app.video.processing import FFmpegVideoProcessor
 from app.video.worker import VideoRenderWorkerLoop
 from app.visual.service import VisualProductionService
+from app.visual.worker import VisualRenderWorker
 from app.visual.workflow import VisualProductionPlanningWorkflow
 
 logger = logging.getLogger(__name__)
@@ -95,6 +96,12 @@ def create_app(
     )
     visual_service = VisualProductionService(db, runtime_settings)
     visual_workflow = VisualProductionPlanningWorkflow(visual_service)
+    visual_worker = VisualRenderWorker(visual_service)
+    visual_worker_embedded = (
+        runtime_settings.visual_worker_embedded
+        if runtime_settings.visual_worker_embedded is not None
+        else runtime_settings.environment == "production"
+    )
     audio_worker = AudioBackgroundWorker(db, runtime_settings)
     video_worker = VideoRenderWorkerLoop(db, runtime_settings)
     shorts_processor = FFmpegVideoProcessor(runtime_settings)
@@ -109,6 +116,12 @@ def create_app(
             audio_worker_task = asyncio.create_task(
                 audio_worker.run_forever(), name="phase6-audio-worker"
             )
+        visual_worker_task: asyncio.Task[None] | None = None
+        if runtime_settings.visual_worker_enabled and visual_worker_embedded:
+            visual_worker_task = asyncio.create_task(
+                visual_worker.run_forever(), name="phase5-visual-worker"
+            )
+            logger.info("visual_worker_started_in_process")
         video_worker_task: asyncio.Task[None] | None = None
         if runtime_settings.video_worker_enabled:
             video_worker_task = asyncio.create_task(
@@ -133,6 +146,7 @@ def create_app(
             yield
         finally:
             audio_worker.stop()
+            visual_worker.stop()
             video_worker.stop()
             shorts_worker.stop()
             publishing_worker.stop()
@@ -140,6 +154,9 @@ def create_app(
             if audio_worker_task is not None:
                 with suppress(asyncio.CancelledError):
                     await audio_worker_task
+            if visual_worker_task is not None:
+                with suppress(asyncio.CancelledError):
+                    await visual_worker_task
             if video_worker_task is not None:
                 with suppress(asyncio.CancelledError):
                     await video_worker_task

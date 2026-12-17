@@ -326,9 +326,11 @@ class TrendDiscoveryAgent:
             )
         return list(dict.fromkeys(values))[:5]
 
-    async def analyze(self, payload: TrendAnalysisInput) -> TrendAnalysisOutput:
+    async def analyze(
+        self, payload: TrendAnalysisInput, *, use_model: bool = True
+    ) -> TrendAnalysisOutput:
         model_output, warning = await _ask_for_schema(
-            self.router,
+            self.router if use_model else None,
             purpose="phase2_trend_discovery",
             instructions=self.instructions,
             payload=payload,

@@ -21,11 +21,9 @@ import {
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
 
-import { HouseVoicePanel } from "@/components/house-voice-panel";
+import { AudioSimplePanel } from "@/components/audio-simple-panel";
 import { ApiError, listScriptProjects } from "@/lib/api";
 import {
-  approveAllAudio,
-  runAudioAutopilot,
   addPronunciation,
   addVoiceProfile,
   approveAudioStyle,
@@ -165,7 +163,6 @@ export default function AudioProductionStudio() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [autopilotNotes, setAutopilotNotes] = useState<string[]>([]);
 
   const [stylePreferences, setStylePreferences] = useState("");
   const [voiceProvider, setVoiceProvider] = useState("");
@@ -575,8 +572,8 @@ export default function AudioProductionStudio() {
           <span className="eyebrow">PHASE 06 · AUDIO PRODUCTION</span>
           <h1>Audio Production Studio</h1>
           <p>
-            Prepare narration, cast auditioned voices, plan cues, document rights, and master a
-            loudness-controlled programme — every generation step stays behind human review.
+            Pick a voice. The system builds the voiceover, background music, effects and
+            transitions from the script. Listen, then approve or ask for changes.
           </p>
         </div>
         <button
@@ -633,29 +630,6 @@ export default function AudioProductionStudio() {
 
       {projects.length ? (
         <>
-          <section className="audio-overview-grid">
-            <article className="audio-stat-card">
-              <span>Narrations</span>
-              <strong>{narrations.length}</strong>
-            </article>
-            <article className="audio-stat-card">
-              <span>Cues</span>
-              <strong>{cues.length}</strong>
-            </article>
-            <article className="audio-stat-card">
-              <span>Timeline entries</span>
-              <strong>{timeline.length}</strong>
-            </article>
-            <article className="audio-stat-card">
-              <span>Active jobs</span>
-              <strong>{jobs.filter((job) => isActiveJob(job.status)).length}</strong>
-            </article>
-            <article className="audio-stat-card">
-              <span>Rights records</span>
-              <strong>{rightsRecords.length}</strong>
-            </article>
-          </section>
-
           <section className="audio-panel audio-project-toolbar">
             <label className="audio-field">
               <span>Documentary audio project</span>
@@ -701,70 +675,20 @@ export default function AudioProductionStudio() {
             ) : null}
           </section>
 
-          {project ? (
-            <section className="audio-panel studio-autopilot">
-              <div>
-                <span className="eyebrow">AUTOPILOT</span>
-                <h2>Let the studio set up the sound</h2>
-                <p>
-                  Picks the narrator (your recorded voice first), prepares every narration block,
-                  finds background music and sound effects that fit each chapter, and lays them on
-                  the timeline. You review, swap or add anything, then approve it all and mix.
-                </p>
-              </div>
-              <div className="studio-autopilot-actions">
-                <button
-                  className="audio-primary-button"
-                  disabled={busy}
-                  onClick={() =>
-                    void runAction(async () => {
-                      const result = await runAudioAutopilot(project.id);
-                      setAutopilotNotes([
-                        `Narrator: ${result.narrator}. ${result.narration_blocks} narration blocks, ${result.narration_jobs_queued} voice jobs and ${result.cue_jobs_queued} music/effect jobs queued.`,
-                        ...result.notes,
-                      ]);
-                    }, "Audio configured from the script. Jobs run in the background; review below as they finish.")
-                  }
-                  type="button"
-                >
-                  <Sparkles size={13} /> Auto-configure audio
-                </button>
-                <button
-                  className="audio-secondary-button"
-                  disabled={busy}
-                  onClick={() =>
-                    void runAction(async () => {
-                      const result = await approveAllAudio(project.id);
-                      setAutopilotNotes([
-                        `Approved ${result.approved_narrations} narration takes and ${result.approved_cues} cues; ${result.timeline.narration_seconds}s of narration on the timeline.${result.mix_job_id ? " Mix queued." : ""}`,
-                        ...result.skipped,
-                      ]);
-                    }, "Approved what the studio prepared and started the mix.")
-                  }
-                  type="button"
-                >
-                  <Check size={13} /> Approve all & mix
-                </button>
-              </div>
-              {autopilotNotes.length ? (
-                <ul className="studio-autopilot-notes">
-                  {autopilotNotes.map((note) => (
-                    <li key={note}>{note}</li>
-                  ))}
-                </ul>
-              ) : null}
-            </section>
-          ) : null}
-
-          {project ? (
-            <HouseVoicePanel
-              narrations={narrations}
-              onChanged={() => refreshSnapshot(project.id)}
-              projectId={project.id}
+          {project && snapshot ? (
+            <AudioSimplePanel
+              key={project.id}
+              onRefresh={async () => {
+                await refreshSnapshot(project.id);
+                await refreshProjects();
+              }}
+              snapshot={snapshot}
             />
           ) : null}
 
           {project ? (
+            <details className="audio-advanced">
+              <summary>Advanced controls (optional): style, casting, cues, rights, mix</summary>
             <div className="audio-layout-grid">
               <section className="audio-panel audio-style-panel">
                 <div className="audio-panel-heading">
@@ -1754,6 +1678,7 @@ export default function AudioProductionStudio() {
                 </section>
               ) : null}
             </div>
+            </details>
           ) : null}
         </>
       ) : null}

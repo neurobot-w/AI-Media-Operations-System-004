@@ -2948,6 +2948,22 @@ class AudioProductionService:
             project.status = "review"
             project.mix_completed_at = utcnow()
             project.updated_at = utcnow()
+            pending = _as_json(project.settings).get("approve_on_master")
+            if pending:
+                # The reviewer already approved the voiceover, music and effects and asked
+                # for the finished mix to go straight to video editing.
+                project.settings = {
+                    key: value
+                    for key, value in _as_json(project.settings).items()
+                    if key != "approve_on_master"
+                }
+                master_asset = await self.db.get(AudioAsset, master_id)
+                if master_asset is not None and master_asset.rights_status in {
+                    "licensed",
+                    "public_domain",
+                }:
+                    project.status = "approved"
+                    project.human_approved_at = utcnow()
             self._create_quality_review(project, job, result, master_id)
             self._record_agent_run(
                 project,

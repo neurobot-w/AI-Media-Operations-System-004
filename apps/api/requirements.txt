@@ -16,3 +16,9 @@ pypdf==7.3.1
 # Open audio stack: code-made sound effects. The PyPI name "earshot" belongs to an
 # unrelated voice-activity-detection project, so this installs from the GitHub archive.
 earshot @ https://github.com/Leonxlnx/earshot/archive/7a7f7c5c70d4a763a1eca4b3666af7c77e313f97.tar.gz
+# Local narrator voices on CPU (Kyutai Pocket TTS). No API key; cloning a saved voice
+# additionally needs HF_TOKEN because those weights are gated on Hugging Face.
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.16.0+cpu
+pocket-tts==4.0.1
+tokenizers==0.23.3
