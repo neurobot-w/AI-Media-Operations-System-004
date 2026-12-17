@@ -1,7 +1,12 @@
 from __future__ import annotations
 
+import os
 from collections.abc import AsyncIterator
 from typing import Any
+
+# Postgres enforces foreign keys in production; make the SQLite test databases do the
+# same so an insert in the wrong order fails here instead of after a deploy.
+os.environ.setdefault("SQLITE_FOREIGN_KEYS", "1")
 
 import httpx
 import pytest

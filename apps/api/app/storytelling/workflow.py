@@ -23,6 +23,8 @@ from app.storytelling.agents import (
     SceneAndSequencePlannerAgent,
     ScriptAgentUnavailable,
     ScriptIntegrityAgent,
+    minimum_word_total,
+    target_word_total,
 )
 
 logger = logging.getLogger(__name__)
@@ -434,14 +436,14 @@ class ScriptDevelopmentWorkflow:
                 ending=result.output.chapter_ending or chapter.transition_to_next,
             )
             chapter_words = sum(len(block.text.split()) for block in draft.blocks)
-            # A chapter that comes back short is extended, up to twice, before it is
+            # A chapter that comes back short is extended, up to three times, before it is
             # accepted: otherwise the finished video runs far under the requested time.
             extra_calls = 0
             extra_in = extra_out = extra_reserved = 0
             while (
                 result.analysis_method == "llm"
-                and chapter_words < int(chapter.word_allocation * 0.9)
-                and extra_calls < 2
+                and chapter_words < int(chapter.word_allocation * 0.97)
+                and extra_calls < 3
                 and int(state.get("model_call_count", 0)) + 1 + extra_calls
                 < self._call_budget(state)
             ):
@@ -536,6 +538,7 @@ class ScriptDevelopmentWorkflow:
                     ),
                 }
                 break
+        chapters, state = await self._fill_runtime(state, architecture, brief, retention, chapters)
         return {
             "chapters": [item.model_dump(mode="json") for item in chapters],
             "warnings": list(state.get("warnings", [])),
@@ -544,6 +547,101 @@ class ScriptDevelopmentWorkflow:
             "output_tokens": int(state.get("output_tokens", 0)),
             "reserved_output_tokens": int(state.get("reserved_output_tokens", 0)),
         }
+
+    async def _fill_runtime(
+        self,
+        state: ScriptState,
+        architecture: NarrativeArchitecture,
+        brief: NarrativeResearchBrief,
+        retention: RetentionBlueprint,
+        chapters: list[ChapterDraft],
+    ) -> tuple[list[ChapterDraft], ScriptState]:
+        """Keep writing until the whole script fills the requested runtime.
+
+        Chapters are extended one at a time, the one furthest under its allocation
+        first, with evidence the chapter has not used yet. The film must not come in
+        under the length that was asked for.
+        """
+        context = state["context"]
+        config = context["config"]
+        target = target_word_total(config)
+        by_key = {chapter.chapter_key: chapter for chapter in architecture.chapters}
+        if len(chapters) < len(architecture.chapters):
+            return chapters, state  # the run stopped early; the reviewer is already warned
+
+        def words(draft: ChapterDraft) -> int:
+            return sum(len(block.text.split()) for block in draft.blocks)
+
+        stalled: set[str] = set()
+        for round_number in range(1, 9):
+            total = sum(words(draft) for draft in chapters)
+            if total >= minimum_word_total(config) * 1.02:
+                break
+            # Leave calls for the scene planner, the editor and the integrity review.
+            if int(state.get("model_call_count", 0)) + 6 >= self._call_budget(state):
+                break
+            open_drafts = [d for d in chapters if d.chapter_key not in stalled]
+            if not open_drafts:
+                break
+            draft = min(
+                open_drafts,
+                key=lambda d: words(d) / max(by_key[d.chapter_key].word_allocation, 1),
+            )
+            chapter = by_key[draft.chapter_key]
+            needed = max(120, min(target - total, 450))
+            more_tokens = min(
+                self.service.settings.script_max_output_tokens, int(needed * 2.1) + 500
+            )
+            more = await self.scriptwriter_agent.write_chapter(
+                chapter,
+                config=config,
+                brief=brief,
+                dossier_claims=list(context.get("claims", [])),
+                retention=retention,
+                router=self.router,
+                max_output_tokens=more_tokens,
+                already_written=" ".join(block.text for block in draft.blocks),
+                words_still_needed=needed,
+            )
+            state = {
+                **state,
+                "model_call_count": int(state.get("model_call_count", 0)) + 1,
+                "input_tokens": int(state.get("input_tokens", 0)) + more.input_tokens,
+                "output_tokens": int(state.get("output_tokens", 0)) + more.output_tokens,
+            }
+            added = list(getattr(more.output, "narration", []) or [])
+            seen = {" ".join(block.text.split()).lower() for block in draft.blocks}
+            added = [b for b in added if " ".join(b.text.split()).lower() not in seen]
+            if more.analysis_method != "llm" or sum(len(b.text.split()) for b in added) < 30:
+                stalled.add(draft.chapter_key)
+                continue
+            blocks = [block.model_dump(mode="json") for block in draft.blocks]
+            for block in added:
+                item = block.model_dump(mode="json")
+                order = len(blocks)
+                item["block_key"] = f"{chapter.chapter_key}:fill{round_number}-{order}"[:100]
+                item["paragraph_order"] = order
+                blocks.append(item)
+            chapters[chapters.index(draft)] = ChapterDraft(
+                chapter_key=draft.chapter_key,
+                opening=draft.opening,
+                blocks=blocks,
+                ending=more.output.chapter_ending or draft.ending,
+            )
+        total = sum(words(draft) for draft in chapters)
+        if total < minimum_word_total(config):
+            wpm = max(80, int(config.get("words_per_minute", 170)))
+            state = {
+                **state,
+                "warnings": self._merge_warnings(
+                    state,
+                    (
+                        f"script_under_runtime:{total}_of_{minimum_word_total(config)}_words"
+                        f"_about_{total / wpm:.1f}_min",
+                    ),
+                ),
+            }
+        return chapters, state
 
     async def _scene_sequence_planner(self, state: ScriptState) -> ScriptState:
         context = state["context"]
@@ -572,7 +670,14 @@ class ScriptDevelopmentWorkflow:
         )
         self._ensure_call_budget(state, result.analysis_method)
         await self._record_agent(state, self.editor_agent.name, result)
-        edited = {item.block_key: item for item in result.output.revised_blocks}
+        originals = {block.block_key: block for chapter in chapters for block in chapter.blocks}
+        # An edit may tighten a paragraph, not cut it: shorter narration is a shorter film.
+        edited = {
+            item.block_key: item
+            for item in result.output.revised_blocks
+            if item.block_key in originals
+            and len(item.text.split()) >= 0.9 * len(originals[item.block_key].text.split())
+        }
         if edited:
             chapters = [
                 chapter.model_copy(
@@ -646,7 +751,7 @@ class ScriptDevelopmentWorkflow:
     def _call_budget(self, state: ScriptState) -> int:
         """Model calls allowed in this run; longer scripts have more chapters to write."""
         chapters = len((state.get("architecture") or {}).get("chapters") or [])
-        return max(self.service.settings.script_max_model_calls, chapters * 3 + 8)
+        return max(self.service.settings.script_max_model_calls, chapters * 5 + 14)
 
     def _token_budget(self, state: ScriptState) -> int:
         """Output tokens allowed in this run; never less than the runtime needs."""

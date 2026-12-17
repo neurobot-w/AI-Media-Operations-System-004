@@ -637,10 +637,14 @@ class PacingContinuityAgent(BaseAgent):
         }
 
         if ctx.target_duration_seconds:
-            drift = abs(duration - ctx.target_duration_seconds)
-            tolerance = max(15.0, ctx.target_duration_seconds * 0.15)
-            if drift > tolerance:
-                direction = "longer" if duration > ctx.target_duration_seconds else "shorter"
+            # The film may run up to three minutes over the length asked for and must
+            # not come in under it; a few seconds either way is the same length.
+            target = ctx.target_duration_seconds
+            drift = abs(duration - target)
+            short_by = min(15.0, target * 0.05)
+            long_by = min(180.0, max(30.0, target * 0.25))
+            if duration < target - short_by or duration > target + long_by:
+                direction = "longer" if duration > target else "shorter"
                 result.findings.append(
                     _finding(
                         "warning",

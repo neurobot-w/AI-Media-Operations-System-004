@@ -627,7 +627,20 @@ class ResearchToNarrativeSynthesisAgent:
 def target_word_total(config: dict[str, Any]) -> int:
     """Words the finished script must contain to fill the requested runtime."""
     runtime = max(1, int(config.get("target_runtime_minutes", 15)))
-    wpm = max(80, int(config.get("words_per_minute", 150)))
+    wpm = max(80, int(config.get("words_per_minute", 170)))
+    margin = min(max(float(config.get("length_margin") or LENGTH_MARGIN), 1.0), 1.25)
+    return int(round(runtime * wpm * margin))
+
+
+# A film may run up to three minutes over the length that was asked for, never under
+# it, so the script aims slightly long.
+LENGTH_MARGIN = 1.05
+
+
+def minimum_word_total(config: dict[str, Any]) -> int:
+    """Fewest words that still fill the requested runtime at the narrator's pace."""
+    runtime = max(1, int(config.get("target_runtime_minutes", 15)))
+    wpm = max(80, int(config.get("words_per_minute", 170)))
     return runtime * wpm
 
 

@@ -9,10 +9,13 @@ from typing import Any
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.database.engine import Database
 from app.models import (
+    AudioAsset,
+    AudioNarration,
     DocumentaryProposal,
     IntelligenceJob,
     NarrationBlock,
@@ -167,6 +170,31 @@ class DocumentaryScriptService:
         self.router = llm_router
         self.workflow = ScriptDevelopmentWorkflow(self, llm_router)
 
+    async def _narrator_pace(self, session: AsyncSession) -> int:
+        """Words a minute the narrator really speaks, measured from finished narration.
+
+        A script is sized in words, so the pace decides how long the film runs. Once
+        narration has been produced its measured pace replaces the configured default.
+        """
+        default = int(self.settings.script_words_per_minute)
+        try:
+            rows = (
+                await session.execute(
+                    select(AudioNarration.text, AudioAsset.duration_seconds)
+                    .join(AudioAsset, AudioAsset.id == AudioNarration.generated_asset_id)
+                    .where(AudioAsset.duration_seconds > 1.0)
+                    .order_by(AudioAsset.created_at.desc())
+                    .limit(200)
+                )
+            ).all()
+        except Exception:  # noqa: BLE001 - a missing measurement must never block a script
+            return default
+        words = sum(len(str(text or "").split()) for text, _ in rows)
+        seconds = sum(float(duration or 0.0) for _, duration in rows)
+        if len(rows) < 20 or words < 400 or seconds <= 0:
+            return default
+        return int(min(max(round(words * 60 / seconds), 130), 200))
+
     async def create_project(self, payload: ScriptProjectCreate) -> ScriptProjectOut:
         await self.intelligence.bootstrap()
         async with self.database.session_factory() as session:
@@ -207,7 +235,8 @@ class DocumentaryScriptService:
             if "target_runtime_minutes" not in payload.config.model_fields_set:
                 config["target_runtime_minutes"] = self.settings.script_default_runtime_minutes
             if payload.config.words_per_minute is None:
-                config["words_per_minute"] = self.settings.script_words_per_minute
+                config["words_per_minute"] = await self._narrator_pace(session)
+            config["length_margin"] = self.settings.script_length_margin
             if int(config["target_runtime_minutes"]) > self.settings.script_max_runtime_minutes:
                 raise ScriptConflict("The requested runtime exceeds the configured script limit.")
             if int(config["preferred_chapter_count"]) > self.settings.script_max_chapters:
