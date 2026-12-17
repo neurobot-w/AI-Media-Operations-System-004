@@ -55,6 +55,7 @@ from app.video.timeline import (
 )
 from app.video.workflow import VideoEditingService
 from apps.api.tests.test_storytelling import seed_ready_research_input
+from sqlalchemy import select
 
 # ------------------------------------------------------------------ helpers
 
@@ -1681,3 +1682,61 @@ async def test_quality_findings_can_be_recorded_and_resolved(
 async def test_admin_guard_applies_to_video_routes(client: Any) -> None:
     response = await client.get("/api/v1/video/status")
     assert response.status_code == 401
+
+
+async def test_produce_survives_audio_shorter_than_its_recorded_length(
+    client: Any, admin_headers: dict, app: Any
+) -> None:
+    """A music bed or effect whose file is shorter than its recorded duration used to stop
+    the whole render with "Source media too short"; now the bed loops and the render ends."""
+    from app.video.autopilot import auto_produce
+
+    ids = await seed_video_fixture(app)
+    settings = get_settings()
+    async with app.state.database.session_factory() as session:
+        music = (
+            await session.scalars(
+                select(AudioAsset).where(
+                    AudioAsset.audio_project_id == ids["audio_project_id"],
+                    AudioAsset.asset_type == "music",
+                )
+            )
+        ).first()
+        assert music is not None
+        # the file holds 4 s, while the timeline asks for 9.5 s of it
+        await asyncio.to_thread(
+            _make_wav, Path(settings.audio_storage_root) / music.storage_key, seconds=4.0
+        )
+        await session.commit()
+    created = await client.post(
+        "/api/v1/video/projects",
+        json={
+            "title": "Short music bed",
+            "script_id": str(ids["script_project_id"]),
+            "visual_project_id": str(ids["visual_project_id"]),
+            "audio_project_id": str(ids["audio_project_id"]),
+        },
+        headers=admin_headers,
+    )
+    project_id = uuid.UUID(created.json()["id"])
+    async with app.state.database.session_factory() as session:
+        service = VideoEditingService(session, settings=settings)
+        try:
+            produced = await auto_produce(service, project_id)
+        finally:
+            await service.close()
+    assert produced["render_scope"] == "final"
+    async with app.state.database.session_factory() as session:
+        service = VideoEditingService(session, settings=settings)
+        try:
+            claim = await service.claim_next_render_job("test-worker")
+            assert claim is not None
+            result = await service.execute_render_job(uuid.UUID(claim["job_id"]))
+        finally:
+            await service.close()
+    assert result["status"] == "completed", result
+    detail = await client.get(
+        f"/api/v1/video/projects/{project_id}/renders/{claim['job_id']}", headers=admin_headers
+    )
+    master = next(o for o in detail.json()["outputs"] if o["output_kind"] == "master")
+    assert any("loops" in note for note in master["validation"].get("fitted_sources", []))

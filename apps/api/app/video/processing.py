@@ -8,6 +8,7 @@ AI-generated command text ever reach the executable.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import re
@@ -24,12 +25,14 @@ from typing import Any
 
 from app.core.config import Settings
 from app.reference.captions import force_style as caption_force_style
-from app.reference.captions import rechunk_srt
+from app.reference.captions import rechunk_srt, sentence_srt
 from app.video.timeline import (
     ClipSpec,
     CompiledRenderPlan,
     frames_to_seconds,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class VideoProcessingError(RuntimeError):
@@ -492,7 +495,7 @@ class FFmpegVideoProcessor:
             )
         work_dir.mkdir(parents=True, exist_ok=True)
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        self._verify_source_durations(plan)
+        fitted = self._verify_source_durations(plan)
 
         inputs: list[str] = []
         filter_parts: list[str] = []
@@ -618,20 +621,23 @@ class FFmpegVideoProcessor:
         if subtitle_path is not None and burn:
             if not self._has_filter("subtitles"):
                 raise VideoProcessingError("FFmpeg subtitles filter is unavailable.")
-            # Documentary captions: the house style (bold white, dark outline, low in the
-            # frame) unless the project's production profile sets its own caption look,
-            # in which case long cues are also re-cut into the profile's short chunks.
+            # Documentary captions: one sentence at a time, centred, medium-small. A
+            # profile may still ask for short phrases (``mode: phrase``) instead.
             caption_style = dict(profile.settings.get("caption_style") or {})
-            if caption_style and subtitle_path.is_file():
-                chunked = work_dir / "captions-profile.srt"
-                chunked.write_text(
-                    rechunk_srt(
-                        subtitle_path.read_text(encoding="utf-8"),
+            if subtitle_path.is_file():
+                source = subtitle_path.read_text(encoding="utf-8")
+                if str(caption_style.get("mode") or "sentence") == "phrase":
+                    recut = rechunk_srt(
+                        source,
                         int(caption_style.get("max_words") or 7),
                         str(caption_style.get("case") or "sentence"),
-                    ),
-                    encoding="utf-8",
-                )
+                    )
+                else:
+                    recut = sentence_srt(
+                        source, int(caption_style.get("sentence_max_words") or 14)
+                    )
+                chunked = work_dir / "captions-burn.srt"
+                chunked.write_text(recut, encoding="utf-8")
                 subtitle_path = chunked
             filter_parts.append(
                 f"[{chain_label}]subtitles={subtitle_path}:"
@@ -655,7 +661,10 @@ class FFmpegVideoProcessor:
                 continue
             audio_index = input_index
             input_index += 1
-            inputs.extend(["-i", clip.source_uri])
+            if (clip.metadata or {}).get("loop"):
+                inputs.extend(["-stream_loop", "-1", "-i", clip.source_uri])
+            else:
+                inputs.extend(["-i", clip.source_uri])
             source_in = frames_to_seconds(clip.source_in_frame, plan.fps_num, plan.fps_den)
             source_out = frames_to_seconds(clip.source_out_frame, plan.fps_num, plan.fps_den)
             duration = frames_to_seconds(clip.duration_frames, plan.fps_num, plan.fps_den)
@@ -762,6 +771,8 @@ class FFmpegVideoProcessor:
             },
         )
         report["render_seconds"] = round(time.monotonic() - started, 3)
+        if fitted:
+            report["fitted_sources"] = fitted[:20]
         if loudness:
             report["loudness"] = loudness
         report["encoder"] = {
@@ -1023,22 +1034,28 @@ class FFmpegVideoProcessor:
         )
         return args
 
-    def _verify_source_durations(self, plan: CompiledRenderPlan) -> None:
-        """Fail fast when a clip asks for more source media than exists.
+    def _verify_source_durations(self, plan: CompiledRenderPlan) -> list[str]:
+        """Fit every clip to the media it actually has, instead of failing the render.
 
-        A short source silently truncates xfade chains and would otherwise only
-        surface as a mysteriously short export.
+        Durations recorded at import time (provider metadata, VBR estimates, a 2 s guess
+        for an unknown effect) can be a little longer than the file. A render used to stop
+        with "Source media too short" on the first such clip. Now a moving picture that
+        runs out holds its last frame, a music or ambience bed loops, and any other sound
+        simply ends early (silence pads the rest). Each fix is reported, not hidden.
         """
         if not self.probe_available:
-            return
+            return []
         cache: dict[str, dict[str, Any]] = {}
-        problems: list[str] = []
+        notes: list[str] = []
+        moving = {id(clip) for clip in plan.video_segments}
         for clip in [*plan.video_segments, *plan.audio_clips]:
             if clip.source_kind in {"image", "still"} or not clip.source_uri:
                 continue
-            if (getattr(clip, "metadata", None) or {}).get("loop") or (
-                getattr(clip, "metadata", None) or {}
-            ).get("hold"):
+            meta = getattr(clip, "metadata", None)
+            if meta is None:
+                meta = {}
+                clip.metadata = meta
+            if meta.get("loop") or meta.get("hold"):
                 continue  # looping cards repeat and scene films hold to fill their slot
             needed = frames_to_seconds(clip.source_out_frame, plan.fps_num, plan.fps_den)
             if needed <= 0:
@@ -1055,15 +1072,25 @@ class FFmpegVideoProcessor:
                 available = (info.get("video") or {}).get("duration_seconds")
             if available is None:
                 available = (info.get("audio") or {}).get("duration_seconds")
-            if available is not None and available + 0.05 < needed:
-                problems.append(
-                    f"'{clip.label or clip.id}' needs {needed:.2f}s of source "
-                    f"but '{Path(uri).name}' is only {available:.2f}s"
-                )
-        if problems:
-            raise VideoProcessingError(
-                "Source media too short for the timeline: " + "; ".join(problems[:5])
+            if available is None or available + 0.05 >= needed:
+                continue
+            name = (
+                f"'{clip.label or clip.id}' ({Path(uri).name}, "
+                f"{available:.2f}s of {needed:.2f}s)"
             )
+            if id(clip) in moving:
+                meta["hold"] = True
+                notes.append(f"{name}: holds its last frame")
+            elif clip.kind in {"music", "ambience"}:
+                meta["loop"] = True
+                notes.append(f"{name}: loops")
+            else:
+                usable = int(available * plan.fps_num / plan.fps_den)
+                clip.source_out_frame = max(clip.source_in_frame + 1, usable)
+                notes.append(f"{name}: ends early")
+        if notes:
+            logger.warning("video_sources_fitted: %s", "; ".join(notes[:10]))
+        return notes
 
     # ------------------------------------------------------- post-processing
     def attach_chapters_and_subtitles(

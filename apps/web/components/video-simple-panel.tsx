@@ -80,7 +80,10 @@ export function VideoSimplePanel({
     line = "The video is ready to watch. This is the one step that needs your approval.";
     tone = "ready";
   } else if (failed) {
-    line = "The last render failed. Produce it again, or open Advanced tools for the report.";
+    const reason = String((failed.error_report as { message?: unknown } | null)?.message ?? "").trim();
+    line = reason
+      ? `The last render failed: ${reason.length > 240 ? `${reason.slice(0, 240)}...` : reason} Produce it again to retry.`
+      : "The last render failed. Produce it again, or open Advanced tools for the report.";
   }
 
   return (

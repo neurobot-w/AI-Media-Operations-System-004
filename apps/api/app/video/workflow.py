@@ -2475,6 +2475,9 @@ class VideoEditingService:
             )
             return {"status": "cancelled"}
         except (VideoProcessingError, TimelineError) as exc:
+            # The reason goes in the log line itself: structured extras are not shown by
+            # the platform log view, and an unexplained failure cannot be fixed.
+            logger.warning("video_render_failed job=%s: %s", job_id, str(exc)[:1500])
             await self.db.rollback()
             await self._finish_job(
                 job_id,
