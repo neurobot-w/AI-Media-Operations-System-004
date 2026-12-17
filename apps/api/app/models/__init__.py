@@ -83,6 +83,12 @@ from app.models.publishing import (
     UploadSession,
     WebhookEvent,
 )
+from app.models.reference import (
+    ProjectStyleAssignment,
+    ReferenceAnalysisJob,
+    ReferenceVideo,
+    StyleProfile,
+)
 from app.models.research import (
     ResearchAgentRun,
     ResearchChronologyEntry,
@@ -155,6 +161,10 @@ from app.models.visual import (
 )
 
 __all__ = [
+    "ProjectStyleAssignment",
+    "ReferenceAnalysisJob",
+    "ReferenceVideo",
+    "StyleProfile",
     "AnalyticsAccountPerformance",
     "AnalyticsAlertConfig",
     "AnalyticsAlertHistory",

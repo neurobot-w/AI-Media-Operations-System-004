@@ -23,6 +23,8 @@ from pathlib import Path
 from typing import Any
 
 from app.core.config import Settings
+from app.reference.captions import force_style as caption_force_style
+from app.reference.captions import rechunk_srt
 from app.video.timeline import (
     ClipSpec,
     CompiledRenderPlan,
@@ -616,13 +618,24 @@ class FFmpegVideoProcessor:
         if subtitle_path is not None and burn:
             if not self._has_filter("subtitles"):
                 raise VideoProcessingError("FFmpeg subtitles filter is unavailable.")
+            # Documentary captions: the house style (bold white, dark outline, low in the
+            # frame) unless the project's production profile sets its own caption look,
+            # in which case long cues are also re-cut into the profile's short chunks.
+            caption_style = dict(profile.settings.get("caption_style") or {})
+            if caption_style and subtitle_path.is_file():
+                chunked = work_dir / "captions-profile.srt"
+                chunked.write_text(
+                    rechunk_srt(
+                        subtitle_path.read_text(encoding="utf-8"),
+                        int(caption_style.get("max_words") or 7),
+                        str(caption_style.get("case") or "sentence"),
+                    ),
+                    encoding="utf-8",
+                )
+                subtitle_path = chunked
             filter_parts.append(
                 f"[{chain_label}]subtitles={subtitle_path}:"
-                # Documentary captions: bold white, dark outline and a soft shadow, low
-                # in the frame and narrow enough to stay off the on-screen graphics.
-                f"force_style='FontName=DejaVu Sans,FontSize=13,Bold=1,"
-                "PrimaryColour=&H00F4F4F0,OutlineColour=&H00101010,BackColour=&H96000000,"
-                "BorderStyle=1,Outline=1.6,Shadow=1,MarginV=20,MarginL=40,MarginR=40'[vsub]"
+                f"force_style='{caption_force_style(caption_style)}'[vsub]"
             )
             chain_label = "vsub"
 

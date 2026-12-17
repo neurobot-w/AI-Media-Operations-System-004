@@ -385,3 +385,32 @@ async def test_pollinations_waits_for_its_free_turn() -> None:
     image = await provider.generate(prompt="a dark room", size="1536x1024", quality="low")
     await provider.close()
     assert image.content_type == "image/jpeg" and len(calls) == 2
+
+
+def test_descriptions_and_short_captions_follow_the_skill_repo_rules() -> None:
+    from app.core import youtube_craft as craft
+    from app.video.presentation import caption_options
+
+    script = (
+        "On October 31st, 2008, Satoshi Nakamoto sends a paper to a mailing list. "
+        "He promises money that no bank controls. By 2011, the coins are worth $70 billion. "
+        "But nobody ever sees the founder again. Who was Satoshi Nakamoto?"
+    )
+    chapters = [
+        {"title": "The paper", "start_seconds": 3},
+        {"title": "Too short", "start_seconds": 8},
+        {"title": "The coins", "start_seconds": 60},
+        {"title": "The vanishing", "start_seconds": 140},
+    ]
+    out = caption_options("The Man Who Invented Bitcoin", script, chapters, 300)
+    long = out["long"]
+    top = " ".join(long["description"].splitlines()[:2]).lower()
+    assert all(word in top for word in craft.query_words(long["search_queries"]))
+    assert long["description_issues"] == []
+    assert "0:00 The paper" in long["description"] and "Too short" not in long["description"]
+    assert len(long["tags"]) <= craft.MAX_TAGS and "satoshi nakamoto" in long["tags"]
+    for item in out["shorts"]["items"]:
+        assert not item["first_line"].lower().startswith(("he ", "but ", "it "))
+        assert len(item["caption"]) <= 150 and "#shorts" in item["caption"]
+    assert any("Satoshi Nakamoto promises" in i["first_line"] for i in out["shorts"]["items"])
+    assert craft.valid_chapters([(0, "a"), (5, "b")], 100) == []

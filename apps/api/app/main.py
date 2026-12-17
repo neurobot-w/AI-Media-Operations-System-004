@@ -21,6 +21,7 @@ from app.api.routes import (
     orchestration,
     providers,
     publishing,
+    reference,
     research,
     shorts,
     storytelling,
@@ -35,6 +36,7 @@ from app.core.security import error_payload, is_admin_request_authorized, unauth
 from app.database.engine import Database
 from app.intelligence.service import IntelligenceService
 from app.orchestration.foundation import FoundationWorkflow
+from app.reference.service import ReferenceService
 from app.services.activity import ActivityService
 from app.services.analytics.worker import AnalyticsWorkerLoop
 from app.services.idempotency import IdempotencyGuard
@@ -95,6 +97,7 @@ def create_app(
         llm_router=llm_router,
     )
     visual_service = VisualProductionService(db, runtime_settings)
+    reference_service = ReferenceService(db, runtime_settings)
     visual_workflow = VisualProductionPlanningWorkflow(visual_service)
     visual_worker = VisualRenderWorker(visual_service)
     visual_worker_embedded = (
@@ -200,6 +203,7 @@ def create_app(
     app.state.foundation_workflow = foundation_workflow
     app.state.intelligence_service = intelligence_service
     app.state.visual_service = visual_service
+    app.state.reference_service = reference_service
     app.state.visual_workflow = visual_workflow
     app.state.audio_worker = audio_worker
     app.state.video_worker = video_worker
@@ -350,6 +354,7 @@ def create_app(
     api_router.include_router(research.router)
     api_router.include_router(storytelling.router)
     api_router.include_router(visual.router)
+    api_router.include_router(reference.router)
     api_router.include_router(audio.router)
     api_router.include_router(video.router)
     api_router.include_router(shorts.router)

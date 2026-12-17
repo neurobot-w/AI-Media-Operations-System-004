@@ -327,8 +327,18 @@ export interface VideoPresentation {
   created_at?: string;
   thumbnails?: VideoPresentationThumbnail[];
   captions?: {
-    long: { titles: string[]; description: string; hashtags: string[] };
-    shorts: { captions: string[] };
+    long: {
+      titles: string[];
+      description: string;
+      hashtags: string[];
+      tags?: string[];
+      search_queries?: string[];
+      description_issues?: string[];
+    };
+    shorts: {
+      captions: string[];
+      items?: { caption: string; first_line: string; on_screen_text: string; loop_line: string; issues: string[] }[];
+    };
   };
   chosen?: Partial<Record<"long_thumbnail" | "short_thumbnail" | "title" | "short_caption", string>>;
 }
@@ -351,7 +361,15 @@ export function chooseVideoPresentation(
   });
 }
 
-export function videoPresentationFileUrl(projectId: string, name: string, stamp = ""): string {
-  const query = stamp ? `?v=${encodeURIComponent(stamp)}` : "";
+export function videoPresentationFileUrl(
+  projectId: string,
+  name: string,
+  stamp = "",
+  download = false,
+): string {
+  const params = new URLSearchParams();
+  if (stamp) params.set("v", stamp);
+  if (download) params.set("download", "1");
+  const query = params.size ? `?${params.toString()}` : "";
   return `/api/backend/api/v1/video/projects/${projectId}/presentation/${encodeURIComponent(name)}${query}`;
 }

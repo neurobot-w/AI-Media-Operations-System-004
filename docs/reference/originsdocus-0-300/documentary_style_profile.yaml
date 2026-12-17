@@ -1,0 +1,194 @@
+schema: 1
+name: originsdocus-reference
+version: 1
+generated_at: '2026-12-17T18:44:56.822817+00:00'
+source:
+  input_kind: contact_sheets
+  interval_seconds: 300.0
+  sha256: null
+observed:
+  input_kind: contact_sheets
+  interval_seconds: 300.0
+  frames_measured: 300
+  shots:
+    count: 52
+    per_minute: 10.4
+    duration_p10: 1.0
+    duration_median: 5.0
+    duration_p90: 10.0
+    duration_resolution_s: 1.0
+  grade:
+    monochrome_shot_share: 1.0
+    saturation_mean: 0.0012
+    luma_median: 0.074
+    contrast_median: 0.076
+    ground_time_share:
+      dark: 0.807
+      light: 0.143
+      mid: 0.05
+    light_examples:
+    - 34.00s (S0009)
+    - 89.00s (S0016)
+    - 96.00s (S0019)
+    - 97.00s (S0020)
+  transitions:
+    counts:
+      cut: 51
+    share:
+      cut: 1.0
+    dissolve_seconds_median: 0.0
+  camera:
+    counts:
+      not_observable_at_sample_rate: 52
+    examples:
+      not_observable_at_sample_rate:
+      - 0.00s (S0001)
+      - 1.00s (S0002)
+      - 7.00s (S0003)
+  composition:
+    framing_counts:
+      centered: 42
+      offset: 5
+      rule_of_thirds: 5
+    subject_x_median: 0.486
+    subject_y_median: 0.524
+    detail_counts:
+      sparse: 19
+      dense: 7
+      moderate: 26
+    label_shot_share: 0.462
+  captions:
+    events: 45
+    subtitle_events: 32
+    caption_time_share: 0.954
+    bottom_edge_median: 0.898
+    line_height_median: 0.046
+    duration_median: 5.0
+    words_median: null
+    width_median: 0.156
+    horizontal:
+      left: 1
+      center: 41
+      right: 3
+    categories:
+      title_card: 5
+      subtitle: 32
+      annotation: 8
+    examples:
+    - 3.00s 'a'
+    - 221.00s 'Oe'
+    - 259.00s 'Ow'
+  audio:
+    observed: false
+    loudness: {}
+    speech_share: null
+    music_share: null
+    effects_per_minute: null
+    risers: 0
+    silences: 0
+    cuts_with_sfx_ratio: 0.0
+    words_per_minute: null
+    transcript_status: subtitles_only
+  limitations:
+  - Only one frame per second is available, so native frames, sub-second transitions and camera motion
+    are not observable.
+  - 'No audio: narration, music and sound design are not measured.'
+  - Shot boundaries are accurate to the one-second sample step.
+render:
+  grade:
+    saturation: 0.0
+    contrast: 1.0
+    grain: 1.0
+    vignette: 1.0
+  palette:
+    accent:
+    - 236
+    - 236
+    - 230
+    alert:
+    - 200
+    - 200
+    - 196
+    highlight: invert_box
+  light_ground_share: 0.143
+  pacing:
+    min_beat: 1.2
+    target_beat: 5.0
+    max_beat: 8.0
+  transitions:
+    cut: 1.0
+    dissolve: 0
+    zoom: 0.0
+    whip: 0.0
+    leak: 0.0
+  camera:
+    static_share: 0.0
+    max_zoom: 1.08
+  callouts: true
+  corner_tag: true
+  kind_weights: {}
+captions:
+  burn_in: true
+  position_y: 0.898
+  size: 0.046
+  max_words: 4
+  case: sentence
+  weight: regular
+  box: none
+  colour:
+  - 244
+  - 244
+  - 240
+audio:
+  loudness_target_lufs: -14.0
+  true_peak_dbtp: -1.0
+  music_under_narration_db: -22.0
+  music_exposed_db: -14.0
+  sfx_on_cut_share: 0.5
+  silence_before_chapter_s: 0.4
+  narration_wpm: 145
+editorial:
+  beats_per_minute: 10.4
+  chapter_cards: true
+  light_scenes_for:
+  - map
+  - globe
+provenance:
+  render.grade.saturation: observed
+  render.light_ground_share: observed
+  render.palette.accent: inferred
+  render.palette.alert: inferred
+  render.palette.highlight: inferred
+  render.pacing.min_beat: observed
+  render.pacing.target_beat: observed
+  render.pacing.max_beat: observed
+  editorial.beats_per_minute: observed
+  render.transitions: observed
+  render.callouts: observed
+  captions.burn_in: observed
+  captions.position_y: observed
+  captions.size: observed
+  captions.max_words: inferred
+  captions.weight: inferred
+  captions.box: inferred
+  render.grade.contrast: default
+  render.grade.grain: default
+  render.grade.vignette: default
+  render.camera.static_share: default
+  render.camera.max_zoom: default
+  render.corner_tag: default
+  captions.case: default
+  captions.colour: default
+  audio.loudness_target_lufs: default
+  audio.true_peak_dbtp: default
+  audio.music_under_narration_db: default
+  audio.music_exposed_db: default
+  audio.sfx_on_cut_share: default
+  audio.silence_before_chapter_s: default
+  audio.narration_wpm: default
+  editorial.chapter_cards: default
+  editorial.light_scenes_for: default
+notes:
+- Parameters marked 'default' were not observable in the reference and use the house values; they are
+  not claims about the reference.
+- The reference is used for analysis only; none of its footage, voice or music is reused.

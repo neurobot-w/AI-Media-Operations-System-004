@@ -9,10 +9,11 @@ WORKDIR /app
 # Media pipeline binaries for the video, audio, shorts and visual-QA stages:
 # ffmpeg + ffprobe (the processors resolve them via PATH first), the drawtext
 # and subtitles/libass filters, and DejaVu fonts at the exact path
-# app/video/processing.py::_resolve_font checks. Installed before the pip
+# app/video/processing.py::_resolve_font checks, and tesseract for reading
+# on-screen text in reference analysis. Installed before the pip
 # layer so requirements.lock changes keep this layer cached.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core \
+    && apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core tesseract-ocr \
     && rm -rf /var/lib/apt/lists/*
 
 RUN addgroup --system app && adduser --system --ingroup app app

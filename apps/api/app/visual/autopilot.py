@@ -27,7 +27,9 @@ from app.models import (
     VisualAssetSource,
     VisualStyleVersion,
 )
+from app.reference.service import ReferenceService
 from app.schemas.visual import AssetReviewIn
+from app.visual.look import Look
 from app.visual.origins import MAX_SCENE_SECONDS, music_mood, plan_beats
 from app.visual.providers import ImageProviderError
 
@@ -410,6 +412,11 @@ async def auto_produce(
 ) -> dict[str, Any]:
     style_auto_approved = await _ensure_style(service, project_id)
     scenes = await _scene_rows(service, project_id)
+    # The approved production profile for this project (or the default one) directs
+    # pacing, grade, transitions and motion graphics; with none, the house look.
+    profile = await ReferenceService(service.database, service.settings).resolve(project_id)
+    look = Look.from_profile(profile) if profile else None
+    wpm = float(((profile or {}).get("audio") or {}).get("narration_wpm") or 150)
     async with service.database.session_factory() as session:
         project = await service._project(session, project_id)
         project_title = project.title
@@ -452,7 +459,7 @@ async def auto_produce(
         if not scene["has_film"]:
             # Length follows the words actually spoken, so the film fits its narration
             # without being stretched or left holding on its last frame.
-            spoken = len(scene["narration"].split()) * 60 / 150
+            spoken = len(scene["narration"].split()) * 60 / max(wpm, 90)
             seconds = float(min(max(spoken or scene["duration"] or 12, 6), MAX_SCENE_SECONDS))
             beats = plan_beats(
                 narration=scene["narration"],
@@ -464,6 +471,7 @@ async def auto_produce(
                 image_labels=[p["title"] for p in pictures],
                 seconds=seconds,
                 sources=scene.get("sources") or [],
+                look=look,
             )
             job = await service.enqueue_origins_scene(
                 project_id=project_id,
@@ -472,6 +480,7 @@ async def auto_produce(
                 tag=(scene["chapter_title"] or project_title or "")[:40],
                 source_asset_ids=[p["id"] for p in pictures],
                 music_mood=music_mood(scene["narration"], opens_chapter=scene["opens_chapter"]),
+                look=look.to_dict() if look else None,
             )
             queued.append(str(job.id))
     if down:

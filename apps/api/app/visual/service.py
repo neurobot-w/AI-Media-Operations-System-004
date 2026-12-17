@@ -1042,6 +1042,7 @@ class VisualProductionService:
         source_asset_ids: list[str] | None = None,
         idempotency_key: str | None = None,
         music_mood: str = "",
+        look: dict[str, Any] | None = None,
     ) -> VisualRenderJobOut:
         """Queue one scene in the house style: beats on a dark frame, rendered to MP4.
 
@@ -1068,6 +1069,8 @@ class VisualProductionService:
                 "duration_seconds": round(total, 2),
                 "source_asset_ids": list(source_asset_ids or []),
             }
+            if look:
+                spec["look"] = dict(look)
             asset, job = await self._queue_render(
                 session,
                 project=project,

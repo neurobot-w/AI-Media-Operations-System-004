@@ -302,3 +302,88 @@ def script_craft_warnings(text: str) -> list[str]:
     if " and then " in lowered:
         notes.append("beats linked with 'and then'; use 'but' or 'so'")
     return notes
+
+
+# ------------------------------------------------ descriptions and Shorts captions
+# From the same repositories as the title rules: yt-seo (description, tags, query
+# test), yt-chapters (YouTube's chapter rules) and yt-shorts (a Short must survive
+# without the video around it). Rewritten, not copied.
+
+DESCRIPTION_RULES = (
+    "Description rules: the first two lines are the only ones anyone reads (they show "
+    "above '...more' and are the search snippet), so they say what the video gives the "
+    "viewer in the words they would type, and they contain the named subject from the "
+    "title. Then chapters, then the long version: what is covered, who it is for, what "
+    "it assumes, and the sources. Tags only disambiguate (names, spellings, "
+    "abbreviations), fifteen at most. Never invent a number, a result or a source."
+)
+CHAPTER_RULES = (
+    "Chapter rules YouTube enforces: the first entry is 0:00, there are at least three, "
+    "each lasts at least 10 seconds; each title is the promise of its section in three "
+    "to five words, not topic words."
+)
+SHORTS_CAPTION_RULES = (
+    "Shorts caption rules: the first line is new and stands on its own (no 'he', 'this' "
+    "or 'it' that needs the long video), names the subject, and sets up a turn; the "
+    "on-screen text for the first two seconds uses different words from the spoken line; "
+    "the last line loops back to the first."
+)
+MAX_TAGS = 15
+_DANGLING_START = re.compile(r"^(he|she|it|they|this|that|these|those|then|but|and|so)\b", re.I)
+
+
+def search_queries(title: str, names: list[str], limit: int = 3) -> list[str]:
+    """The searches the video should win (yt-seo's query test), from the title and names."""
+    subject = clean_subject(title).lower()
+    queries = [subject]
+    for name in names:
+        lowered = name.lower()
+        if lowered not in subject:
+            queries.append(f"{subject} {lowered}".strip())
+    queries.append(f"{subject} explained")
+    return list(dict.fromkeys(q for q in queries if q))[:limit]
+
+
+def query_words(queries: list[str]) -> set[str]:
+    return {w for q in queries for w in _words(q) if w not in STOP_WORDS and w != "explained"}
+
+
+def lint_description(description: str, queries: list[str]) -> list[str]:
+    """Issues against the description rules (empty list means it passes)."""
+    issues: list[str] = []
+    top = " ".join(description.strip().splitlines()[:2]).lower()
+    missing = sorted(w for w in query_words(queries) if w not in top)
+    if missing:
+        issues.append("first two lines miss search words: " + ", ".join(missing))
+    lowered = description.lower()
+    issues += [f"machine phrasing: '{p}'" for p in AI_TELLS if p in lowered]
+    if len(description) > 5000:
+        issues.append("over YouTube's 5000-character limit")
+    return issues
+
+
+def valid_chapters(marks: list[tuple[float, str]], duration: float) -> list[tuple[float, str]]:
+    """Chapters YouTube will render, or [] when the list cannot be made valid."""
+    if not marks:
+        return []
+    ordered = sorted(marks, key=lambda m: m[0])
+    ordered[0] = (0.0, ordered[0][1])
+    kept: list[tuple[float, str]] = []
+    for start, name in ordered:
+        if kept and start - kept[-1][0] < 10:
+            continue
+        kept.append((start, name))
+    if kept and duration and duration - kept[-1][0] < 10:
+        kept.pop()
+    return kept if len(kept) >= 3 else []
+
+
+def lint_short_caption(line: str, on_screen: str) -> list[str]:
+    issues: list[str] = []
+    if _DANGLING_START.match(line.strip()):
+        issues.append("opens on a word that needs the long video for context")
+    if on_screen and set(_words(on_screen)) <= set(_words(line)):
+        issues.append("on-screen text repeats the spoken words")
+    if len(line) > 150:
+        issues.append("over 150 characters")
+    return issues

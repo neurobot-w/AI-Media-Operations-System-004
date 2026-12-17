@@ -1,0 +1,2053 @@
+[
+ {
+  "shot_id": "S0001",
+  "scene_id": "SC001",
+  "start_frame": 0,
+  "end_frame": 0,
+  "start": 0.0,
+  "end": 1.0,
+  "frames": 1,
+  "duration": 1.0,
+  "transition_in": "start",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.0212,
+  "ground": "dark",
+  "contrast": 0.0179,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0043,
+  "detail": "sparse",
+  "subject_x": 0.497,
+  "subject_y": 0.629,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": 0.0,
+  "caption_share": 1.0,
+  "label_share": 0.0,
+  "state_changes": [],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0002",
+  "scene_id": "SC001",
+  "start_frame": 1,
+  "end_frame": 6,
+  "start": 1.0,
+  "end": 7.0,
+  "frames": 6,
+  "duration": 6.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.2473,
+  "ground": "dark",
+  "contrast": 0.126,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.1792,
+  "detail": "dense",
+  "subject_x": 0.542,
+  "subject_y": 0.549,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": 1.0,
+  "caption_share": 1.0,
+  "label_share": 0.5,
+  "state_changes": [
+   {
+    "frame": 3,
+    "t": 3.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 4,
+    "t": 4.0,
+    "kind": "caption_change"
+   }
+  ],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0003",
+  "scene_id": "SC001",
+  "start_frame": 7,
+  "end_frame": 8,
+  "start": 7.0,
+  "end": 9.0,
+  "frames": 2,
+  "duration": 2.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.0416,
+  "ground": "dark",
+  "contrast": 0.0192,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0051,
+  "detail": "sparse",
+  "subject_x": 0.499,
+  "subject_y": 0.81,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 3.16,
+  "zoom_rate": 3.5,
+  "caption_share": 1.0,
+  "label_share": 0.0,
+  "state_changes": [
+   {
+    "frame": 8,
+    "t": 8.0,
+    "kind": "caption_change"
+   }
+  ],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0004",
+  "scene_id": "SC001",
+  "start_frame": 9,
+  "end_frame": 12,
+  "start": 9.0,
+  "end": 13.0,
+  "frames": 4,
+  "duration": 4.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.0665,
+  "ground": "dark",
+  "contrast": 0.0729,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0666,
+  "detail": "moderate",
+  "subject_x": 0.572,
+  "subject_y": 0.617,
+  "framing": "offset",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": 0.0,
+  "caption_share": 1.0,
+  "label_share": 0.5,
+  "state_changes": [
+   {
+    "frame": 10,
+    "t": 10.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 11,
+    "t": 11.0,
+    "kind": "caption_change"
+   }
+  ],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0005",
+  "scene_id": "SC001",
+  "start_frame": 13,
+  "end_frame": 15,
+  "start": 13.0,
+  "end": 16.0,
+  "frames": 3,
+  "duration": 3.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.095,
+  "ground": "dark",
+  "contrast": 0.096,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0579,
+  "detail": "moderate",
+  "subject_x": 0.507,
+  "subject_y": 0.491,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 8.14,
+  "zoom_rate": 2.75,
+  "caption_share": 1.0,
+  "label_share": 0.333,
+  "state_changes": [
+   {
+    "frame": 14,
+    "t": 14.0,
+    "kind": "caption_change"
+   }
+  ],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0006",
+  "scene_id": "SC001",
+  "start_frame": 16,
+  "end_frame": 20,
+  "start": 16.0,
+  "end": 21.0,
+  "frames": 5,
+  "duration": 5.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.0756,
+  "ground": "dark",
+  "contrast": 0.0872,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.061,
+  "detail": "moderate",
+  "subject_x": 0.482,
+  "subject_y": 0.597,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": 0.875,
+  "caption_share": 1.0,
+  "label_share": 0.6,
+  "state_changes": [
+   {
+    "frame": 17,
+    "t": 17.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 18,
+    "t": 18.0,
+    "kind": "caption_change"
+   }
+  ],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0007",
+  "scene_id": "SC001",
+  "start_frame": 21,
+  "end_frame": 25,
+  "start": 21.0,
+  "end": 26.0,
+  "frames": 5,
+  "duration": 5.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.0514,
+  "ground": "dark",
+  "contrast": 0.0832,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0281,
+  "detail": "sparse",
+  "subject_x": 0.483,
+  "subject_y": 0.527,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": 0.0,
+  "caption_share": 1.0,
+  "label_share": 0.0,
+  "state_changes": [],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0008",
+  "scene_id": "SC001",
+  "start_frame": 26,
+  "end_frame": 33,
+  "start": 26.0,
+  "end": 34.0,
+  "frames": 8,
+  "duration": 8.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.0322,
+  "ground": "dark",
+  "contrast": 0.0481,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0365,
+  "detail": "moderate",
+  "subject_x": 0.481,
+  "subject_y": 0.492,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": 0.0,
+  "caption_share": 1.0,
+  "label_share": 1.0,
+  "state_changes": [],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0009",
+  "scene_id": "SC002",
+  "start_frame": 34,
+  "end_frame": 35,
+  "start": 34.0,
+  "end": 36.0,
+  "frames": 2,
+  "duration": 2.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.8984,
+  "ground": "light",
+  "contrast": 0.1252,
+  "saturation": 0.0084,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0299,
+  "detail": "sparse",
+  "subject_x": 0.497,
+  "subject_y": 0.348,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": 1.25,
+  "caption_share": 1.0,
+  "label_share": 1.0,
+  "state_changes": [],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0010",
+  "scene_id": "SC002",
+  "start_frame": 36,
+  "end_frame": 40,
+  "start": 36.0,
+  "end": 41.0,
+  "frames": 5,
+  "duration": 5.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.059,
+  "ground": "dark",
+  "contrast": 0.1005,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0406,
+  "detail": "moderate",
+  "subject_x": 0.49,
+  "subject_y": 0.515,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": 0.0,
+  "caption_share": 1.0,
+  "label_share": 0.0,
+  "state_changes": [
+   {
+    "frame": 37,
+    "t": 37.0,
+    "kind": "caption_change"
+   }
+  ],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0011",
+  "scene_id": "SC002",
+  "start_frame": 41,
+  "end_frame": 47,
+  "start": 41.0,
+  "end": 48.0,
+  "frames": 7,
+  "duration": 7.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.1934,
+  "ground": "dark",
+  "contrast": 0.1679,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0919,
+  "detail": "moderate",
+  "subject_x": 0.482,
+  "subject_y": 0.548,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": 0.0,
+  "caption_share": 1.0,
+  "label_share": 0.429,
+  "state_changes": [
+   {
+    "frame": 46,
+    "t": 46.0,
+    "kind": "caption_change"
+   }
+  ],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0012",
+  "scene_id": "SC002",
+  "start_frame": 48,
+  "end_frame": 57,
+  "start": 48.0,
+  "end": 58.0,
+  "frames": 10,
+  "duration": 10.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.0456,
+  "ground": "dark",
+  "contrast": 0.0327,
+  "saturation": 0.0007,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0154,
+  "detail": "sparse",
+  "subject_x": 0.414,
+  "subject_y": 0.649,
+  "framing": "offset",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": -0.5,
+  "caption_share": 1.0,
+  "label_share": 0.0,
+  "state_changes": [
+   {
+    "frame": 49,
+    "t": 49.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 50,
+    "t": 50.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 54,
+    "t": 54.0,
+    "kind": "caption_change"
+   }
+  ],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0013",
+  "scene_id": "SC002",
+  "start_frame": 58,
+  "end_frame": 64,
+  "start": 58.0,
+  "end": 65.0,
+  "frames": 7,
+  "duration": 7.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.031,
+  "ground": "dark",
+  "contrast": 0.0442,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0325,
+  "detail": "moderate",
+  "subject_x": 0.438,
+  "subject_y": 0.537,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": 0.0,
+  "caption_share": 1.0,
+  "label_share": 1.0,
+  "state_changes": [
+   {
+    "frame": 60,
+    "t": 60.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 61,
+    "t": 61.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 62,
+    "t": 62.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 64,
+    "t": 64.0,
+    "kind": "caption_change"
+   }
+  ],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0014",
+  "scene_id": "SC002",
+  "start_frame": 65,
+  "end_frame": 80,
+  "start": 65.0,
+  "end": 81.0,
+  "frames": 16,
+  "duration": 16.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.0518,
+  "ground": "dark",
+  "contrast": 0.0523,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0321,
+  "detail": "moderate",
+  "subject_x": 0.478,
+  "subject_y": 0.57,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": 0.0,
+  "caption_share": 1.0,
+  "label_share": 0.0,
+  "state_changes": [
+   {
+    "frame": 69,
+    "t": 69.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 70,
+    "t": 70.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 71,
+    "t": 71.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 72,
+    "t": 72.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 75,
+    "t": 75.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 76,
+    "t": 76.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 79,
+    "t": 79.0,
+    "kind": "caption_change"
+   }
+  ],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0015",
+  "scene_id": "SC002",
+  "start_frame": 81,
+  "end_frame": 88,
+  "start": 81.0,
+  "end": 89.0,
+  "frames": 8,
+  "duration": 8.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.0364,
+  "ground": "dark",
+  "contrast": 0.0574,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0439,
+  "detail": "moderate",
+  "subject_x": 0.486,
+  "subject_y": 0.506,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 1.41,
+  "zoom_rate": 1.25,
+  "caption_share": 1.0,
+  "label_share": 1.0,
+  "state_changes": [
+   {
+    "frame": 84,
+    "t": 84.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 85,
+    "t": 85.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 86,
+    "t": 86.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 87,
+    "t": 87.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 88,
+    "t": 88.0,
+    "kind": "state_change"
+   }
+  ],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0016",
+  "scene_id": "SC003",
+  "start_frame": 89,
+  "end_frame": 91,
+  "start": 89.0,
+  "end": 92.0,
+  "frames": 3,
+  "duration": 3.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.8868,
+  "ground": "light",
+  "contrast": 0.1295,
+  "saturation": 0.0081,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0412,
+  "detail": "moderate",
+  "subject_x": 0.482,
+  "subject_y": 0.33,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 1.0,
+  "zoom_rate": 0.125,
+  "caption_share": 1.0,
+  "label_share": 1.0,
+  "state_changes": [],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0017",
+  "scene_id": "SC003",
+  "start_frame": 92,
+  "end_frame": 92,
+  "start": 92.0,
+  "end": 93.0,
+  "frames": 1,
+  "duration": 1.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.1488,
+  "ground": "dark",
+  "contrast": 0.0356,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0116,
+  "detail": "sparse",
+  "subject_x": 0.484,
+  "subject_y": 0.458,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": 0.0,
+  "caption_share": 1.0,
+  "label_share": 0.0,
+  "state_changes": [],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0018",
+  "scene_id": "SC003",
+  "start_frame": 93,
+  "end_frame": 95,
+  "start": 93.0,
+  "end": 96.0,
+  "frames": 3,
+  "duration": 3.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.4342,
+  "ground": "mid",
+  "contrast": 0.2096,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.095,
+  "detail": "moderate",
+  "subject_x": 0.442,
+  "subject_y": 0.516,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 17.73,
+  "zoom_rate": 9.875,
+  "caption_share": 1.0,
+  "label_share": 1.0,
+  "state_changes": [
+   {
+    "frame": 94,
+    "t": 94.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 95,
+    "t": 95.0,
+    "kind": "caption_change"
+   }
+  ],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0019",
+  "scene_id": "SC004",
+  "start_frame": 96,
+  "end_frame": 96,
+  "start": 96.0,
+  "end": 97.0,
+  "frames": 1,
+  "duration": 1.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.6801,
+  "ground": "light",
+  "contrast": 0.0922,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0291,
+  "detail": "sparse",
+  "subject_x": 0.482,
+  "subject_y": 0.288,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": 0.0,
+  "caption_share": 1.0,
+  "label_share": 1.0,
+  "state_changes": [],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0020",
+  "scene_id": "SC004",
+  "start_frame": 97,
+  "end_frame": 110,
+  "start": 97.0,
+  "end": 111.0,
+  "frames": 14,
+  "duration": 14.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.902,
+  "ground": "light",
+  "contrast": 0.1262,
+  "saturation": 0.0104,
+  "monochrome_share": 1.0,
+  "edge_density": 0.039,
+  "detail": "moderate",
+  "subject_x": 0.481,
+  "subject_y": 0.3,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": 0.0,
+  "caption_share": 0.929,
+  "label_share": 1.0,
+  "state_changes": [
+   {
+    "frame": 102,
+    "t": 102.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 103,
+    "t": 103.0,
+    "kind": "state_change"
+   },
+   {
+    "frame": 104,
+    "t": 104.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 105,
+    "t": 105.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 106,
+    "t": 106.0,
+    "kind": "caption_change"
+   }
+  ],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0021",
+  "scene_id": "SC004",
+  "start_frame": 111,
+  "end_frame": 117,
+  "start": 111.0,
+  "end": 118.0,
+  "frames": 7,
+  "duration": 7.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.1563,
+  "ground": "dark",
+  "contrast": 0.1011,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0959,
+  "detail": "moderate",
+  "subject_x": 0.508,
+  "subject_y": 0.494,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": 0.125,
+  "caption_share": 1.0,
+  "label_share": 0.143,
+  "state_changes": [
+   {
+    "frame": 116,
+    "t": 116.0,
+    "kind": "state_change"
+   },
+   {
+    "frame": 117,
+    "t": 117.0,
+    "kind": "caption_change"
+   }
+  ],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0022",
+  "scene_id": "SC004",
+  "start_frame": 118,
+  "end_frame": 118,
+  "start": 118.0,
+  "end": 119.0,
+  "frames": 1,
+  "duration": 1.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.0533,
+  "ground": "dark",
+  "contrast": 0.0222,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0057,
+  "detail": "sparse",
+  "subject_x": 0.499,
+  "subject_y": 0.648,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": 0.0,
+  "caption_share": 1.0,
+  "label_share": 0.0,
+  "state_changes": [],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0023",
+  "scene_id": "SC004",
+  "start_frame": 119,
+  "end_frame": 125,
+  "start": 119.0,
+  "end": 126.0,
+  "frames": 7,
+  "duration": 7.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.0706,
+  "ground": "dark",
+  "contrast": 0.0746,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0449,
+  "detail": "moderate",
+  "subject_x": 0.53,
+  "subject_y": 0.511,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": 0.0,
+  "caption_share": 1.0,
+  "label_share": 0.0,
+  "state_changes": [
+   {
+    "frame": 121,
+    "t": 121.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 123,
+    "t": 123.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 124,
+    "t": 124.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 125,
+    "t": 125.0,
+    "kind": "caption_change"
+   }
+  ],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0024",
+  "scene_id": "SC004",
+  "start_frame": 126,
+  "end_frame": 130,
+  "start": 126.0,
+  "end": 131.0,
+  "frames": 5,
+  "duration": 5.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.0435,
+  "ground": "dark",
+  "contrast": 0.0225,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0087,
+  "detail": "sparse",
+  "subject_x": 0.522,
+  "subject_y": 0.637,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": -3.375,
+  "caption_share": 1.0,
+  "label_share": 0.0,
+  "state_changes": [
+   {
+    "frame": 127,
+    "t": 127.0,
+    "kind": "caption_change"
+   }
+  ],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0025",
+  "scene_id": "SC004",
+  "start_frame": 131,
+  "end_frame": 139,
+  "start": 131.0,
+  "end": 140.0,
+  "frames": 9,
+  "duration": 9.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.0547,
+  "ground": "dark",
+  "contrast": 0.0764,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0499,
+  "detail": "moderate",
+  "subject_x": 0.495,
+  "subject_y": 0.432,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": 1.375,
+  "caption_share": 1.0,
+  "label_share": 0.556,
+  "state_changes": [
+   {
+    "frame": 136,
+    "t": 136.0,
+    "kind": "state_change"
+   },
+   {
+    "frame": 137,
+    "t": 137.0,
+    "kind": "state_change"
+   }
+  ],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0026",
+  "scene_id": "SC004",
+  "start_frame": 140,
+  "end_frame": 142,
+  "start": 140.0,
+  "end": 143.0,
+  "frames": 3,
+  "duration": 3.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.0951,
+  "ground": "dark",
+  "contrast": 0.1298,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.1325,
+  "detail": "dense",
+  "subject_x": 0.602,
+  "subject_y": 0.548,
+  "framing": "rule_of_thirds",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": 0.25,
+  "caption_share": 1.0,
+  "label_share": 1.0,
+  "state_changes": [],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0027",
+  "scene_id": "SC004",
+  "start_frame": 143,
+  "end_frame": 147,
+  "start": 143.0,
+  "end": 148.0,
+  "frames": 5,
+  "duration": 5.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.1425,
+  "ground": "dark",
+  "contrast": 0.2099,
+  "saturation": 0.0011,
+  "monochrome_share": 1.0,
+  "edge_density": 0.1366,
+  "detail": "dense",
+  "subject_x": 0.443,
+  "subject_y": 0.462,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": 0.125,
+  "caption_share": 1.0,
+  "label_share": 0.0,
+  "state_changes": [
+   {
+    "frame": 144,
+    "t": 144.0,
+    "kind": "caption_change"
+   }
+  ],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0028",
+  "scene_id": "SC005",
+  "start_frame": 148,
+  "end_frame": 156,
+  "start": 148.0,
+  "end": 157.0,
+  "frames": 9,
+  "duration": 9.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.8993,
+  "ground": "light",
+  "contrast": 0.1153,
+  "saturation": 0.0077,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0292,
+  "detail": "sparse",
+  "subject_x": 0.485,
+  "subject_y": 0.305,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 1.12,
+  "zoom_rate": 0.125,
+  "caption_share": 1.0,
+  "label_share": 0.778,
+  "state_changes": [
+   {
+    "frame": 151,
+    "t": 151.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 152,
+    "t": 152.0,
+    "kind": "caption_change"
+   }
+  ],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0029",
+  "scene_id": "SC005",
+  "start_frame": 157,
+  "end_frame": 165,
+  "start": 157.0,
+  "end": 166.0,
+  "frames": 9,
+  "duration": 9.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.0722,
+  "ground": "dark",
+  "contrast": 0.1072,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.046,
+  "detail": "moderate",
+  "subject_x": 0.478,
+  "subject_y": 0.497,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": 0.0,
+  "caption_share": 1.0,
+  "label_share": 0.0,
+  "state_changes": [
+   {
+    "frame": 158,
+    "t": 158.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 160,
+    "t": 160.0,
+    "kind": "caption_change"
+   }
+  ],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0030",
+  "scene_id": "SC005",
+  "start_frame": 166,
+  "end_frame": 169,
+  "start": 166.0,
+  "end": 170.0,
+  "frames": 4,
+  "duration": 4.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.0506,
+  "ground": "dark",
+  "contrast": 0.057,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0198,
+  "detail": "sparse",
+  "subject_x": 0.512,
+  "subject_y": 0.545,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": 0.0,
+  "caption_share": 1.0,
+  "label_share": 0.0,
+  "state_changes": [],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0031",
+  "scene_id": "SC005",
+  "start_frame": 170,
+  "end_frame": 177,
+  "start": 170.0,
+  "end": 178.0,
+  "frames": 8,
+  "duration": 8.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.0927,
+  "ground": "dark",
+  "contrast": 0.0678,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0368,
+  "detail": "moderate",
+  "subject_x": 0.401,
+  "subject_y": 0.545,
+  "framing": "rule_of_thirds",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": 2.25,
+  "caption_share": 1.0,
+  "label_share": 0.0,
+  "state_changes": [
+   {
+    "frame": 171,
+    "t": 171.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 173,
+    "t": 173.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 174,
+    "t": 174.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 175,
+    "t": 175.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 176,
+    "t": 176.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 177,
+    "t": 177.0,
+    "kind": "caption_change"
+   }
+  ],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0032",
+  "scene_id": "SC006",
+  "start_frame": 178,
+  "end_frame": 180,
+  "start": 178.0,
+  "end": 181.0,
+  "frames": 3,
+  "duration": 3.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.897,
+  "ground": "light",
+  "contrast": 0.1249,
+  "saturation": 0.0084,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0305,
+  "detail": "moderate",
+  "subject_x": 0.482,
+  "subject_y": 0.291,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.5,
+  "zoom_rate": 0.25,
+  "caption_share": 1.0,
+  "label_share": 1.0,
+  "state_changes": [],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0033",
+  "scene_id": "SC006",
+  "start_frame": 181,
+  "end_frame": 183,
+  "start": 181.0,
+  "end": 184.0,
+  "frames": 3,
+  "duration": 3.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.0464,
+  "ground": "dark",
+  "contrast": 0.0506,
+  "saturation": 0.0002,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0154,
+  "detail": "sparse",
+  "subject_x": 0.287,
+  "subject_y": 0.529,
+  "framing": "rule_of_thirds",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 21.5,
+  "zoom_rate": -2.25,
+  "caption_share": 0.667,
+  "label_share": 0.0,
+  "state_changes": [
+   {
+    "frame": 182,
+    "t": 182.0,
+    "kind": "caption_change"
+   }
+  ],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0034",
+  "scene_id": "SC006",
+  "start_frame": 184,
+  "end_frame": 187,
+  "start": 184.0,
+  "end": 188.0,
+  "frames": 4,
+  "duration": 4.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.1003,
+  "ground": "dark",
+  "contrast": 0.1287,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.1237,
+  "detail": "dense",
+  "subject_x": 0.501,
+  "subject_y": 0.569,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 1.0,
+  "zoom_rate": 2.25,
+  "caption_share": 1.0,
+  "label_share": 1.0,
+  "state_changes": [
+   {
+    "frame": 186,
+    "t": 186.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 187,
+    "t": 187.0,
+    "kind": "caption_change"
+   }
+  ],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0035",
+  "scene_id": "SC006",
+  "start_frame": 188,
+  "end_frame": 207,
+  "start": 188.0,
+  "end": 208.0,
+  "frames": 20,
+  "duration": 20.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.0469,
+  "ground": "dark",
+  "contrast": 0.0376,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0164,
+  "detail": "sparse",
+  "subject_x": 0.487,
+  "subject_y": 0.593,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": 0.0,
+  "caption_share": 1.0,
+  "label_share": 0.0,
+  "state_changes": [
+   {
+    "frame": 190,
+    "t": 190.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 197,
+    "t": 197.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 201,
+    "t": 201.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 202,
+    "t": 202.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 207,
+    "t": 207.0,
+    "kind": "caption_change"
+   }
+  ],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0036",
+  "scene_id": "SC006",
+  "start_frame": 208,
+  "end_frame": 213,
+  "start": 208.0,
+  "end": 214.0,
+  "frames": 6,
+  "duration": 6.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.2439,
+  "ground": "dark",
+  "contrast": 0.1537,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.1393,
+  "detail": "dense",
+  "subject_x": 0.491,
+  "subject_y": 0.484,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": 0.5,
+  "caption_share": 1.0,
+  "label_share": 0.0,
+  "state_changes": [],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0037",
+  "scene_id": "SC006",
+  "start_frame": 214,
+  "end_frame": 224,
+  "start": 214.0,
+  "end": 225.0,
+  "frames": 11,
+  "duration": 11.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.0506,
+  "ground": "dark",
+  "contrast": 0.0585,
+  "saturation": 0.0001,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0399,
+  "detail": "moderate",
+  "subject_x": 0.392,
+  "subject_y": 0.542,
+  "framing": "rule_of_thirds",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": -0.125,
+  "caption_share": 1.0,
+  "label_share": 0.0,
+  "state_changes": [
+   {
+    "frame": 215,
+    "t": 215.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 222,
+    "t": 222.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 223,
+    "t": 223.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 224,
+    "t": 224.0,
+    "kind": "caption_change"
+   }
+  ],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0038",
+  "scene_id": "SC007",
+  "start_frame": 225,
+  "end_frame": 229,
+  "start": 225.0,
+  "end": 230.0,
+  "frames": 5,
+  "duration": 5.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.8893,
+  "ground": "light",
+  "contrast": 0.1197,
+  "saturation": 0.0067,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0327,
+  "detail": "moderate",
+  "subject_x": 0.481,
+  "subject_y": 0.332,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 1.0,
+  "zoom_rate": 0.0,
+  "caption_share": 1.0,
+  "label_share": 1.0,
+  "state_changes": [],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0039",
+  "scene_id": "SC007",
+  "start_frame": 230,
+  "end_frame": 230,
+  "start": 230.0,
+  "end": 231.0,
+  "frames": 1,
+  "duration": 1.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.6716,
+  "ground": "light",
+  "contrast": 0.092,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0307,
+  "detail": "moderate",
+  "subject_x": 0.487,
+  "subject_y": 0.324,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": 0.0,
+  "caption_share": 1.0,
+  "label_share": 1.0,
+  "state_changes": [],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0040",
+  "scene_id": "SC007",
+  "start_frame": 231,
+  "end_frame": 248,
+  "start": 231.0,
+  "end": 249.0,
+  "frames": 18,
+  "duration": 18.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.054,
+  "ground": "dark",
+  "contrast": 0.0729,
+  "saturation": 0.0007,
+  "monochrome_share": 1.0,
+  "edge_density": 0.036,
+  "detail": "moderate",
+  "subject_x": 0.428,
+  "subject_y": 0.52,
+  "framing": "offset",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": 0.0,
+  "caption_share": 1.0,
+  "label_share": 0.0,
+  "state_changes": [
+   {
+    "frame": 235,
+    "t": 235.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 236,
+    "t": 236.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 237,
+    "t": 237.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 238,
+    "t": 238.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 242,
+    "t": 242.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 245,
+    "t": 245.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 246,
+    "t": 246.0,
+    "kind": "caption_change"
+   },
+   {
+    "frame": 248,
+    "t": 248.0,
+    "kind": "caption_change"
+   }
+  ],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0041",
+  "scene_id": "SC007",
+  "start_frame": 249,
+  "end_frame": 256,
+  "start": 249.0,
+  "end": 257.0,
+  "frames": 8,
+  "duration": 8.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.1311,
+  "ground": "dark",
+  "contrast": 0.1454,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0737,
+  "detail": "moderate",
+  "subject_x": 0.499,
+  "subject_y": 0.534,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": -0.5,
+  "caption_share": 1.0,
+  "label_share": 1.0,
+  "state_changes": [],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0042",
+  "scene_id": "SC007",
+  "start_frame": 257,
+  "end_frame": 257,
+  "start": 257.0,
+  "end": 258.0,
+  "frames": 1,
+  "duration": 1.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.0842,
+  "ground": "dark",
+  "contrast": 0.0761,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0357,
+  "detail": "moderate",
+  "subject_x": 0.498,
+  "subject_y": 0.571,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": 0.0,
+  "caption_share": 1.0,
+  "label_share": 0.0,
+  "state_changes": [],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0043",
+  "scene_id": "SC007",
+  "start_frame": 258,
+  "end_frame": 264,
+  "start": 258.0,
+  "end": 265.0,
+  "frames": 7,
+  "duration": 7.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.0519,
+  "ground": "dark",
+  "contrast": 0.0643,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0278,
+  "detail": "sparse",
+  "subject_x": 0.486,
+  "subject_y": 0.59,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": 0.0,
+  "caption_share": 1.0,
+  "label_share": 0.0,
+  "state_changes": [
+   {
+    "frame": 260,
+    "t": 260.0,
+    "kind": "caption_change"
+   }
+  ],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0044",
+  "scene_id": "SC007",
+  "start_frame": 265,
+  "end_frame": 274,
+  "start": 265.0,
+  "end": 275.0,
+  "frames": 10,
+  "duration": 10.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.0316,
+  "ground": "dark",
+  "contrast": 0.0435,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0322,
+  "detail": "moderate",
+  "subject_x": 0.425,
+  "subject_y": 0.56,
+  "framing": "offset",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": 0.0,
+  "caption_share": 1.0,
+  "label_share": 1.0,
+  "state_changes": [
+   {
+    "frame": 274,
+    "t": 274.0,
+    "kind": "caption_change"
+   }
+  ],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0045",
+  "scene_id": "SC007",
+  "start_frame": 275,
+  "end_frame": 280,
+  "start": 275.0,
+  "end": 281.0,
+  "frames": 6,
+  "duration": 6.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.3524,
+  "ground": "mid",
+  "contrast": 0.1903,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.1734,
+  "detail": "dense",
+  "subject_x": 0.447,
+  "subject_y": 0.473,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": 0.0,
+  "caption_share": 1.0,
+  "label_share": 0.833,
+  "state_changes": [],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0046",
+  "scene_id": "SC008",
+  "start_frame": 281,
+  "end_frame": 285,
+  "start": 281.0,
+  "end": 286.0,
+  "frames": 5,
+  "duration": 5.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.9058,
+  "ground": "light",
+  "contrast": 0.0932,
+  "saturation": 0.0079,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0222,
+  "detail": "sparse",
+  "subject_x": 0.487,
+  "subject_y": 0.378,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": 0.875,
+  "caption_share": 1.0,
+  "label_share": 0.0,
+  "state_changes": [],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0047",
+  "scene_id": "SC008",
+  "start_frame": 286,
+  "end_frame": 286,
+  "start": 286.0,
+  "end": 287.0,
+  "frames": 1,
+  "duration": 1.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.0208,
+  "ground": "dark",
+  "contrast": 0.0035,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0,
+  "detail": "sparse",
+  "subject_x": 0.411,
+  "subject_y": 0.443,
+  "framing": "offset",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": 0.0,
+  "caption_share": 0.0,
+  "label_share": 0.0,
+  "state_changes": [],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0048",
+  "scene_id": "SC008",
+  "start_frame": 287,
+  "end_frame": 288,
+  "start": 287.0,
+  "end": 289.0,
+  "frames": 2,
+  "duration": 2.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.05,
+  "ground": "dark",
+  "contrast": 0.0593,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0248,
+  "detail": "sparse",
+  "subject_x": 0.338,
+  "subject_y": 0.554,
+  "framing": "rule_of_thirds",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": -0.75,
+  "caption_share": 1.0,
+  "label_share": 0.0,
+  "state_changes": [],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0049",
+  "scene_id": "SC008",
+  "start_frame": 289,
+  "end_frame": 289,
+  "start": 289.0,
+  "end": 290.0,
+  "frames": 1,
+  "duration": 1.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.1302,
+  "ground": "dark",
+  "contrast": 0.0734,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0632,
+  "detail": "moderate",
+  "subject_x": 0.5,
+  "subject_y": 0.512,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": 0.0,
+  "caption_share": 1.0,
+  "label_share": 0.0,
+  "state_changes": [],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0050",
+  "scene_id": "SC008",
+  "start_frame": 290,
+  "end_frame": 295,
+  "start": 290.0,
+  "end": 296.0,
+  "frames": 6,
+  "duration": 6.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.312,
+  "ground": "mid",
+  "contrast": 0.1815,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.2498,
+  "detail": "dense",
+  "subject_x": 0.505,
+  "subject_y": 0.483,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 5.83,
+  "zoom_rate": 2.0,
+  "caption_share": 0.0,
+  "label_share": 1.0,
+  "state_changes": [
+   {
+    "frame": 291,
+    "t": 291.0,
+    "kind": "state_change"
+   },
+   {
+    "frame": 292,
+    "t": 292.0,
+    "kind": "state_change"
+   },
+   {
+    "frame": 293,
+    "t": 293.0,
+    "kind": "state_change"
+   },
+   {
+    "frame": 294,
+    "t": 294.0,
+    "kind": "state_change"
+   }
+  ],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0051",
+  "scene_id": "SC008",
+  "start_frame": 296,
+  "end_frame": 297,
+  "start": 296.0,
+  "end": 298.0,
+  "frames": 2,
+  "duration": 2.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.0471,
+  "ground": "dark",
+  "contrast": 0.0269,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0097,
+  "detail": "sparse",
+  "subject_x": 0.506,
+  "subject_y": 0.603,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": 0.0,
+  "caption_share": 1.0,
+  "label_share": 0.0,
+  "state_changes": [],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ },
+ {
+  "shot_id": "S0052",
+  "scene_id": "SC008",
+  "start_frame": 298,
+  "end_frame": 299,
+  "start": 298.0,
+  "end": 300.0,
+  "frames": 2,
+  "duration": 2.0,
+  "transition_in": "cut",
+  "transition_in_duration": 0.0,
+  "luma_mean": 0.0672,
+  "ground": "dark",
+  "contrast": 0.0427,
+  "saturation": 0.0,
+  "monochrome_share": 1.0,
+  "edge_density": 0.0123,
+  "detail": "sparse",
+  "subject_x": 0.507,
+  "subject_y": 0.56,
+  "framing": "centered",
+  "camera": "not_observable_at_sample_rate",
+  "pan_px_s": 0.0,
+  "zoom_rate": 0.0,
+  "caption_share": 1.0,
+  "label_share": 0.0,
+  "state_changes": [],
+  "semantic": {
+   "status": "not_inspected"
+  }
+ }
+]

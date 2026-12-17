@@ -27,6 +27,8 @@ from typing import Any
 
 from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
+from app.visual.look import Look
+
 LOGICAL_W, LOGICAL_H = 1280, 720
 HEIGHT = 720 if os.environ.get("ORIGINS_RENDER_HEIGHT", "1080").strip() == "720" else 1080
 WIDTH = HEIGHT * 16 // 9
@@ -47,6 +49,7 @@ TARGET_BEAT_SECONDS = 4.0
 MAX_BEAT_SECONDS = 5.5
 MAX_SCENE_SECONDS = 90.0
 TRANSITION_SECONDS = 0.3
+DISSOLVE_SECONDS = 0.6
 
 _FONT_DIRS = (
     "/usr/share/fonts/truetype/dejavu/",
@@ -236,8 +239,19 @@ def _light_leak() -> Image.Image:
     return leak.filter(ImageFilter.GaussianBlur(small[1] // 3)).resize((WIDTH, HEIGHT))
 
 
-def _finish(frame: Image.Image, index: int) -> Image.Image:
+def _finish(frame: Image.Image, index: int, look: Look | None = None) -> Image.Image:
     frame = frame.point(_grade_lut())
+    if look is not None and not look.is_house:
+        # The profile's grade: saturation (0 = black and white) and contrast.
+        if look.saturation < 0.99:
+            frame = ImageEnhance.Color(frame).enhance(max(look.saturation, 0.0))
+        if abs(look.contrast - 1.0) > 0.01:
+            frame = ImageEnhance.Contrast(frame).enhance(look.contrast)
+        if look.vignette > 0.05:
+            frame = ImageChops.multiply(frame, _vignette())
+        return (
+            ImageChops.add(frame, _grain_tiles()[index % 6], 1, -13) if look.grain > 0.05 else frame
+        )
     frame = ImageChops.multiply(frame, _vignette())
     return ImageChops.add(frame, _grain_tiles()[index % 6], 1, -13)
 
@@ -254,19 +268,22 @@ def _camera(frame: Image.Image, zoom: float, cx: float = 0.5, cy: float = 0.5) -
 
 
 _MOVES = ("push", "drift_right", "pull", "drift_left")
+_HOUSE = Look()
 
 
-def _camera_move(frame: Image.Image, move: str, progress: float) -> Image.Image:
+def _camera_move(
+    frame: Image.Image, move: str, progress: float, amount: float = 0.07
+) -> Image.Image:
     p = _ease_io(progress)
     if move == "pull":
-        return _camera(frame, 1.07 - 0.07 * p)
+        return _camera(frame, 1.0 + amount - amount * p)
     if move == "drift_right":
-        return _camera(frame, 1.05, 0.5 + (p - 0.5) * 0.05, 0.5)
+        return _camera(frame, 1.0 + amount * 0.7, 0.5 + (p - 0.5) * 0.05, 0.5)
     if move == "drift_left":
-        return _camera(frame, 1.05, 0.5 - (p - 0.5) * 0.05, 0.5)
+        return _camera(frame, 1.0 + amount * 0.7, 0.5 - (p - 0.5) * 0.05, 0.5)
     if move == "none":
         return frame
-    return _camera(frame, 1.0 + 0.07 * p)
+    return _camera(frame, 1.0 + amount * p)
 
 
 def _dust(pen: _Pen, seed: int, t: float) -> None:
@@ -1023,7 +1040,16 @@ _DRAW = {
     "map": _draw_map,
 }
 # Beats that move their own camera; the generic push would fight them.
-_OWN_CAMERA = {"document": "none", "parallax": "none", "map": "push", "chapter": "pull"}
+# The globe turns itself and the date card is type: a camera move on top only pushes
+# their edge labels off the frame.
+_OWN_CAMERA = {
+    "document": "none",
+    "parallax": "none",
+    "map": "push",
+    "chapter": "pull",
+    "globe": "none",
+    "dateflip": "none",
+}
 
 
 def beat_events(beat: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1064,6 +1090,14 @@ def beat_events(beat: dict[str, Any]) -> list[dict[str, Any]]:
         events += [{"t": round(0.5 + i * leg, 2), "sfx": "ping"} for i in range(1, min(count, 4))]
     elif kind in {"photo", "parallax"}:
         events.append({"t": 0.15, "sfx": "shutter"})
+    elif kind == "globe":
+        count = len(beat.get("places") or [])
+        events.append({"t": 0.0, "sfx": "swell"})
+        events += [{"t": round(1.8 + i * 0.9, 2), "sfx": "ping"} for i in range(min(count, 4))]
+    elif kind == "dateflip":
+        count = len(str(beat.get("value") or ""))
+        events += [{"t": round(0.25 + i * 0.08, 2), "sfx": "tick"} for i in range(min(count, 8))]
+        events.append({"t": round(0.7 + count * 0.08, 2), "sfx": "hit"})
     return [e for e in events if e["t"] < seconds]
 
 
@@ -1075,23 +1109,50 @@ def render_frame(
     *,
     previous: Image.Image | None = None,
     index: int = 0,
+    look: Look | None = None,
 ) -> Image.Image:
-    """One finished frame: content, camera move, transition from the last beat, grade."""
+    """One finished frame: content, camera move, transition from the last beat, grade.
+
+    ``look`` is the production profile's slice for the renderer; without one the
+    frame is the house look, unchanged.
+    """
+    look = look or _HOUSE
     kind = str(beat.get("kind"))
+    number = int(beat.get("_index") or 0)
     frame = scene.base.copy()
-    if kind not in {"map", "parallax"}:
+    if kind not in {"map", "parallax", "globe"}:
         _dust(_Pen(frame), 3, t + index * 0.01)
-    _DRAW.get(kind, _draw_statement)(scene, frame, beat, t)
-    if scene.tag:
+    if kind in {"globe", "dateflip"}:
+        from app.visual import motion
+
+        (motion.draw_globe if kind == "globe" else motion.draw_dateflip)(scene, frame, beat, t)
+    else:
+        _DRAW.get(kind, _draw_statement)(scene, frame, beat, t)
+    if look.callouts and kind in {"photo", "parallax"} and beat.get("callout"):
+        from app.visual import motion
+
+        anchor = tuple(beat.get("callout_at") or (LOGICAL_W * 0.46, LOGICAL_H * 0.42))
+        motion.callout(
+            frame, (float(anchor[0]), float(anchor[1])), str(beat["callout"]).upper(), t - 0.9
+        )
+    if look.wants_light(number, kind):
+        from app.visual import motion
+
+        frame = motion.to_light_ground(frame)
+    move = _OWN_CAMERA.get(kind) or _MOVES[number % len(_MOVES)]
+    if look.camera_still(number) and kind not in _OWN_CAMERA:
+        move = "none"
+    frame = _camera_move(frame, move, t / max(seconds, 0.1), max(look.max_zoom - 1.0, 0.0))
+    # Pinned to the screen, not the picture, so camera moves never crop it.
+    if scene.tag and look.corner_tag:
         pen = _Pen(frame)
         pen.rectangle((40, 32, 43, 44), fill=RED)
         pen.text((50, 30), _spaced(scene.tag)[:60], font=_font(_MONO, 13), fill=DIM)
-    move = _OWN_CAMERA.get(kind) or _MOVES[int(beat.get("_index") or 0) % len(_MOVES)]
-    frame = _camera_move(frame, move, t / max(seconds, 0.1))
     transition = str(beat.get("transition") or "cut")
-    if t < TRANSITION_SECONDS and transition != "cut":
-        frame = _transition(frame, previous or scene.base, transition, t / TRANSITION_SECONDS)
-    return _finish(frame, index)
+    span = DISSOLVE_SECONDS if transition == "dissolve" else TRANSITION_SECONDS
+    if t < span and transition != "cut":
+        frame = _transition(frame, previous or scene.base, transition, t / span)
+    return _finish(frame, index, look)
 
 
 def _transition(
@@ -1112,6 +1173,8 @@ def _transition(
         mixed = Image.blend(out, into, p)
         radius = int(energy * _px(9))
         return mixed.filter(ImageFilter.BoxBlur(radius)) if radius > 1 else mixed
+    if kind == "dissolve":
+        return Image.blend(previous, frame, _clamp(progress))
     if kind == "leak":
         leak = _light_leak()
         shift = int((p - 0.5) * WIDTH * 0.8)
@@ -1149,6 +1212,7 @@ class OriginsRenderer:
         if total > MAX_SCENE_SECONDS + 0.5:
             raise ValueError("An Origins scene is limited to 90 seconds.")
         scene = _Scene(str(spec.get("tag") or ""))
+        look = Look.from_dict(spec.get("look")) if spec.get("look") else None
         command = [
             _ffmpeg(), "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
             "-s", f"{WIDTH}x{HEIGHT}", "-r", str(FPS), "-i", "-", "-an", "-c:v", "libx264",
@@ -1175,8 +1239,9 @@ class OriginsRenderer:
                     if cancel_event is not None and cancel_event.is_set():
                         raise RuntimeError("Render cancelled.")
                     frame = render_frame(
-                        scene, beat, index / FPS, seconds, previous=previous, index=frames
-                    )
+                        scene, beat, index / FPS, seconds, previous=previous, index=frames,
+                        look=look,
+                    )  # fmt: skip
                     process.stdin.write(frame.tobytes())
                     frames += 1
                 previous = frame
@@ -1199,15 +1264,43 @@ class OriginsRenderer:
             "beats": [str(b.get("kind")) for b in beats],
             "events": events,
             "music_mood": str(spec.get("music_mood") or ""),
+            "look": look.profile if look else "house",
         }
 
 
 # --------------------------------------------------------------------------- planning
 
+
+def _apply_look(beat: dict[str, Any], number: int, look: Look) -> None:
+    """Re-express one planned beat in the profile's vocabulary.
+
+    Distant places become a turning 3D globe, years a split-flap date card, a
+    labelled picture gets a callout, and the transition follows the profile's mix.
+    """
+    kind = beat["kind"]
+    if kind == "map":
+        places = beat.get("places") or []
+        lons = [float(p["lon"]) for p in places]
+        if len(places) >= 2 and max(lons) - min(lons) > 25:
+            beat["kind"] = "globe"
+    elif kind == "year" and str(beat.get("value") or "").isdigit():
+        value = str(beat["value"])
+        beat["kind"] = "dateflip"
+        beat.setdefault("from", str(int(value) - 1) if len(value) == 4 else "")
+    elif kind in {"photo", "parallax"} and look.callouts:
+        label = next((str(x) for x in beat.get("labels") or [] if x), "")
+        if label:
+            beat["callout"] = " ".join(label.split()[:4])
+    if beat["kind"] == "chapter":
+        beat["transition"] = "cut" if look.transitions.get("zoom", 0) < 0.15 else "zoom"
+    else:
+        beat["transition"] = look.pick_transition(number, beat["transition"])
+
+
 _QUOTE = re.compile(r"[\u201c\"]([^\u201d\"]{24,260})[\u201d\"]")
 _YEAR = re.compile(r"\b(1[5-9]\d{2}|20\d{2})\b")
 _DATE = re.compile(
-    r"\b(?:(?:January|February|March|April|May|June|July|August|September|October|November|"
+    r"\b(?:(?:\d{1,2}(?:st|nd|rd|th)?\s+)?(?:January|February|March|April|May|June|July|August|September|October|November|"
     r"December)\s+(?:\d{1,2}(?:st|nd|rd|th)?,?\s+)?)?(1[5-9]\d{2}|20\d{2})\b"
 )
 _FIGURE = re.compile(
@@ -1256,10 +1349,22 @@ def _keyword(sentence: str) -> str:
 
 
 def _date_label(sentence: str, match: re.Match[str]) -> str:
-    rest = sentence.replace(match.group(0), "").strip(" ,.")
-    rest = re.sub(r"^(?:On|In|By|During|Since)\s+", "", rest).strip(" ,")
+    """What happened on the date, as a whole phrase: "Four explosions tore the island apart".
+
+    A date inside an opening clause ("On the morning of 27 August 1883, ...") takes the
+    clause with it, and a long remainder is shortened with an ellipsis, never cut mid-phrase.
+    """
+    head, tail = sentence[: match.start()], sentence[match.end() :]
+    if "," not in head and "," in tail[:40]:
+        rest = tail.split(",", 1)[1]
+    else:
+        head = re.sub(r"\s+(?:in|on|by|of|since|during|from|until)\s*$", "", head, flags=re.I)
+        rest = f"{head} {tail}"
+    rest = re.sub(r"^(?:On|In|By|During|Since)\s+", "", rest.strip(" ,.")).strip(" ,.")
+    rest = re.sub(r"\s+,", ",", rest)
     rest = rest[:1].upper() + rest[1:]
-    return " ".join(rest.split()[:9])
+    words = rest.split()
+    return " ".join(words) if len(words) <= 12 else " ".join(words[:9]).rstrip(",;") + "\u2026"
 
 
 def plan_beats(
@@ -1273,6 +1378,7 @@ def plan_beats(
     image_labels: list[str] | None = None,
     seconds: float = 12.0,
     sources: list[dict[str, Any]] | None = None,
+    look: Look | None = None,
 ) -> list[dict[str, Any]]:
     """Cut a scene into three-to-five second beats that follow the narration in order.
 
@@ -1282,11 +1388,15 @@ def plan_beats(
     the scene (title, publisher, date, verified quote) and are shown as they are; no
     headline or wording is ever invented for the screen.
     """
+    look = look or _HOUSE
+    min_beat, max_beat = (
+        (MIN_BEAT_SECONDS, MAX_BEAT_SECONDS) if look.is_house else (look.min_beat, look.max_beat)
+    )
     images = list(images or [])
     labels = list(image_labels or [])
     records = [s for s in (sources or []) if isinstance(s, dict) and s.get("title")]
     sentences = _sentences(narration)
-    budget = min(max(float(seconds), MIN_BEAT_SECONDS), MAX_SCENE_SECONDS)
+    budget = min(max(float(seconds), min_beat), MAX_SCENE_SECONDS)
     beats: list[dict[str, Any]] = []
     if opens_chapter and chapter_title:
         beats.append(
@@ -1423,7 +1533,7 @@ def plan_beats(
     if not beats:
         beats.append({"kind": "statement", "text": title or chapter_title or "\u2026", "_w": 10})
     # Too many beats for the time: fold the lightest ones into their neighbours.
-    limit = max(1, int(budget // MIN_BEAT_SECONDS))
+    limit = max(1, int(budget // min_beat))
     while len(beats) > limit:
         candidates = [i for i, b in enumerate(beats) if b["kind"] in {"statement", "name", "year"}]
         drop = min(candidates or range(1, len(beats)), key=lambda i: beats[i]["_w"])
@@ -1437,7 +1547,7 @@ def plan_beats(
     while index < len(beats) and len(beats) < 40:
         beat = beats[index]
         share = budget * beat["_w"] / total_weight
-        if share > MAX_BEAT_SECONDS and beat["kind"] not in {"chapter"}:
+        if share > max_beat and beat["kind"] not in {"chapter"}:
             half = beat["_w"] / 2
             beat["_w"] = half
             if images:
@@ -1474,7 +1584,7 @@ def plan_beats(
             continue
         index += 1
     total_weight = sum(b["_w"] for b in beats)
-    floor = min(MIN_BEAT_SECONDS, budget / len(beats))
+    floor = min(min_beat, budget / len(beats))
     spare = budget - floor * len(beats)
     cycle = ("whip_left", "cut", "zoom", "cut", "whip_right", "leak")
     for number, beat in enumerate(beats):
@@ -1493,5 +1603,7 @@ def plan_beats(
             beat["transition"] = "cut"
         else:
             beat["transition"] = cycle[number % len(cycle)]
+        if not look.is_house:
+            _apply_look(beat, number, look)
     beats[-1]["seconds"] = round(budget - sum(b["seconds"] for b in beats[:-1]), 2)
     return beats

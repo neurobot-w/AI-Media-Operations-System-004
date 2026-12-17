@@ -241,6 +241,30 @@ def analyze_render(
                 )
             )
 
+    # style adherence to the production profile, when the project uses one
+    style = (profile.settings or {}).get("style_profile")
+    if isinstance(style, dict) and style.get("observed") and full_decode:
+        try:
+            from app.reference.qc import style_report
+
+            report = style_report(output_path, style, cancel=cancellation_event)
+        except Exception as exc:  # noqa: BLE001 - style QC never blocks a render
+            analysis.measurements["style_adherence"] = {"error": type(exc).__name__}
+        else:
+            analysis.measurements["style_adherence"] = report
+            for row in report["dimensions"]:
+                if row["score"] is not None and row["score"] < 50:
+                    analysis.findings.append(
+                        _finding(
+                            "warning",
+                            "style",
+                            "style_profile_drift",
+                            f"{row['dimension']}: {row['note'] or 'far from the profile'} "
+                            f"(score {row['score']}).",
+                            {"target": row["target"], "measured": row["measured"]},
+                        )
+                    )
+
     # plan-level findings from the compiler (already validated, carry them over)
     for finding in plan.findings:
         if finding.severity == "critical":

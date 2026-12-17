@@ -781,14 +781,21 @@ async def choose_video_presentation(
 
 @router.get("/projects/{project_id}/presentation/{name}")
 async def download_video_thumbnail(
-    project_id: uuid.UUID, name: str, service: VideoEditingService = VideoService
+    project_id: uuid.UUID,
+    name: str,
+    download: bool = False,
+    service: VideoEditingService = VideoService,
 ) -> RawResponse:
     try:
         data = await service.read_presentation_file(project_id, name)
     except Exception as exc:
         _raise_video_error(exc)
         raise
-    return RawResponse(content=data, media_type="image/png", headers={"Cache-Control": "no-store"})
+    headers = {"Cache-Control": "private, max-age=300"}
+    if download:
+        safe = "".join(ch for ch in name if ch.isalnum() or ch in "-_.") or "thumbnail.png"
+        headers["Content-Disposition"] = f'attachment; filename="{safe}"'
+    return RawResponse(content=data, media_type="image/png", headers=headers)
 
 
 @router.get("/projects/{project_id}/approvals", response_model=VideoApprovalListOut)

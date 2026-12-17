@@ -1,0 +1,43 @@
+{
+  "analyzer_version": "1.0.0",
+  "input_kind": "contact_sheets",
+  "source": {
+    "label": "Originsdocus JDf0nW49_44 0-300s (user contact sheets, 1 fps)",
+    "samples": 300,
+    "sample_step_seconds": 1.0
+  },
+  "interval": {
+    "start": 0.0,
+    "end": 300.0,
+    "seconds": 300.0
+  },
+  "timebase": {
+    "kind": "sheet_labels",
+    "note": "One sample per second as labelled on the sheets."
+  },
+  "processing": {
+    "analysis_size": [
+      192,
+      108
+    ],
+    "ocr": "tesseract"
+  },
+  "limitations": [
+    "Only one frame per second is available, so native frames, sub-second transitions and camera motion are not observable.",
+    "No audio: narration, music and sound design are not measured.",
+    "Shot boundaries are accurate to the one-second sample step."
+  ],
+  "status": "completed",
+  "completed_at": "2026-12-17T18:44:56.817327+00:00",
+  "frames_decoded": 300,
+  "frames_expected": 300,
+  "frames_accounted": true,
+  "shots": 52,
+  "transitions": 51,
+  "screen_text_events": 45,
+  "audio_events": 0,
+  "contact_sheets": [
+    "sheet-01.jpg",
+    "sheet-02.jpg"
+  ]
+}

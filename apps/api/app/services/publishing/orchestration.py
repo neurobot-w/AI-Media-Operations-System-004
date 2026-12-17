@@ -21,7 +21,13 @@ from app.models.publishing import (
     PublishingEvent,
     PublishingPackage,
 )
-from app.models.shorts import ShortApproval, ShortClip, ShortClipAsset, ShortFormProject
+from app.models.shorts import (
+    ShortApproval,
+    ShortClip,
+    ShortClipAsset,
+    ShortClipStory,
+    ShortFormProject,
+)
 from app.models.video import VideoApproval, VideoProject, VideoRenderJob, VideoRenderOutput
 from app.services.publishing.compliance import evaluate_package
 from app.services.publishing.errors import PublishingError
@@ -172,11 +178,17 @@ async def prepare_package(
                 )
             ).first()
             media_key = output.storage_key if output else ""
-        title = project.title
-        description = (
+        # The upload wording made after the final render (titles, description built
+        # from the approved script under the craft rules); a picked title wins.
+        presentation = dict((project.project_metadata or {}).get("presentation") or {})
+        long_words = dict(dict(presentation.get("captions") or {}).get("long") or {})
+        chosen = dict(presentation.get("chosen") or {})
+        title = str(chosen.get("title") or project.title)
+        description = str(long_words.get("description") or "") or (
             "A documentary produced with NEURO Documentary AI. "
             "Sources and rights manifests are recorded with the production package."
         )
+        tags = [str(t) for t in long_words.get("tags") or []]
         content_type = "documentary"
         clip_id = None
     else:
@@ -205,7 +217,17 @@ async def prepare_package(
         ).first()
         media_key = video_asset.storage_key if video_asset else ""
         title = clip.title
+        story = await session.get(ShortClipStory, clip.story_id) if clip.story_id else None
         description = title
+        tags = []
+        if story is not None and story.narration_text:
+            from app.video.presentation import caption_options
+
+            words = caption_options(clip.title, str(story.narration_text))
+            items = words["shorts"]["items"]
+            if items:
+                description = str(items[0]["caption"])
+            tags = [str(t) for t in words["long"].get("tags") or []]
         content_type = "short"
         clip_id = clip.id
 
@@ -233,6 +255,10 @@ async def prepare_package(
     package.platform_metadata = merge_metadata(
         title, description, content_type=content_type, existing=None
     )
+    if tags and "youtube" in package.platform_metadata:
+        youtube = dict(package.platform_metadata["youtube"])
+        youtube["tags"] = list(dict.fromkeys([*tags, "documentary"]))[:15]
+        package.platform_metadata = {**package.platform_metadata, "youtube": youtube}
     session.add(package)
     await session.flush()
     session.add(
