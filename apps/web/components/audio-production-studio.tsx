@@ -327,6 +327,14 @@ export default function AudioProductionStudio() {
     try {
       const result = await listProviderVoices(voiceProvider);
       setVoices(result.voices);
+      if (voiceProvider === "self_recorded") {
+        setNotice(
+          result.voices.length
+            ? "Your recorded voice is ready. Add it as a profile to use it for this video."
+            : "No saved voice yet. Record a sample in the Record your own voice panel first.",
+        );
+        return;
+      }
       setNotice(
         `Loaded ${result.voices.length} metadata-only voice(s). Audition and human review are required before casting.`,
       );
@@ -845,11 +853,18 @@ export default function AudioProductionStudio() {
                         {name.replaceAll("_", " ")} · {displayStatus(health.health_status)}
                       </button>
                     ))
-                  ) : (
-                    <span className="audio-muted">
-                      No speech providers are configured in this environment.
-                    </span>
-                  )}
+                  ) : null}
+                  <button
+                    className={`audio-provider-chip ${voiceProvider === "self_recorded" ? "configured" : ""}`}
+                    onClick={() => {
+                      setVoiceProvider("self_recorded");
+                      setVoices([]);
+                      setCloneConsent(false);
+                    }}
+                    type="button"
+                  >
+                    my recorded voice
+                  </button>
                 </div>
                 <div className="audio-action-row">
                   <button
@@ -884,16 +899,22 @@ export default function AudioProductionStudio() {
                           {String(voice.voice_id)} · {String(voice.language ?? "en")}
                           {voice.accent ? ` · ${String(voice.accent)}` : ""}
                         </span>
-                        <small>Metadata only · human audition required</small>
+                        <small>
+                          {voiceProvider === "self_recorded"
+                            ? "Your own recording · no audition needed"
+                            : "Metadata only · human audition required"}
+                        </small>
                         <div className="audio-asset-actions">
-                          <button
-                            className="audio-text-button"
-                            disabled={busy || !confirmAuditionCost}
-                            onClick={() => void handleAudition(voice)}
-                            type="button"
-                          >
-                            Queue audition
-                          </button>
+                          {voiceProvider !== "self_recorded" ? (
+                            <button
+                              className="audio-text-button"
+                              disabled={busy || !confirmAuditionCost}
+                              onClick={() => void handleAudition(voice)}
+                              type="button"
+                            >
+                              Queue audition
+                            </button>
+                          ) : null}
                           {voiceProvider === "voicestudio" && (
                             <label className="audio-check">
                               <input

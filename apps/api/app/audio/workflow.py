@@ -801,6 +801,22 @@ class AudioProductionService:
     async def get_provider_voices(
         self, provider_name: str, *, language: str = "en"
     ) -> list[dict[str, Any]]:
+        if provider_name == "self_recorded":
+            from app.audio import autopilot as audio_autopilot
+
+            voice = await audio_autopilot.get_house_voice(self)
+            if voice is None:
+                return []
+            return [
+                {
+                    "voice_id": f"house:{voice.id}",
+                    "name": f"{voice.name} (your voice)",
+                    "language": voice.language,
+                    "accent": "owner",
+                    "labels": "your own recording",
+                    "own_voice": True,
+                }
+            ]
         provider = self.providers.get(provider_name)
         if provider is None or not hasattr(provider, "list_voices"):
             raise AudioProviderNotConfigured(

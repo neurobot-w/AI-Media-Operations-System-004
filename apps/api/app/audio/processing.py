@@ -168,6 +168,30 @@ class FFmpegAudioProcessor:
             )
         return result
 
+    def _measure_decoded_seconds(self, source: Path, timeout_seconds: float) -> float | None:
+        """Length by decoding: browser recordings (webm) carry no duration in the header."""
+        executable = self.executable
+        if not executable:
+            return None
+        try:
+            result = subprocess.run(
+                [
+                    executable, "-hide_banner", "-nostats", "-i", str(source),
+                    "-vn", "-f", "null", "-",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=max(timeout_seconds, 60),
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        stamps = re.findall(r"time=(\d+):(\d+):(\d+(?:\.\d+)?)", result.stderr or "")
+        if not stamps:
+            return None
+        hours, minutes, seconds = stamps[-1]
+        return round(int(hours) * 3600 + int(minutes) * 60 + float(seconds), 3)
+
     def probe(self, path: str | Path, *, timeout_seconds: float = 20) -> dict[str, Any]:
         source = Path(path)
         if not source.is_file() or source.stat().st_size == 0:
@@ -196,9 +220,15 @@ class FFmpegAudioProcessor:
                     data = json.loads(result.stdout)
                     stream = (data.get("streams") or [])[0]
                     duration = stream.get("duration") or data.get("format", {}).get("duration")
+                    try:
+                        seconds = float(duration) if duration is not None else None
+                    except (TypeError, ValueError):
+                        seconds = None  # e.g. "N/A" from a browser recording
+                    if seconds is None or seconds <= 0:
+                        seconds = self._measure_decoded_seconds(source, timeout_seconds)
                     return {
                         "codec": stream.get("codec_name"),
-                        "duration_seconds": float(duration) if duration is not None else None,
+                        "duration_seconds": seconds,
                         "sample_rate": int(stream["sample_rate"])
                         if stream.get("sample_rate")
                         else None,
