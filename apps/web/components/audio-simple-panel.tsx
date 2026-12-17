@@ -69,7 +69,7 @@ export function AudioSimplePanel({
         if (current) return current;
         const preferred = next.saved.find((item) => item.is_default) ?? next.saved[0];
         if (preferred) return `house:${preferred.id}`;
-        return next.builtin[0]?.id ?? "";
+        return (next.builtin.find((item) => item.id === "pocket:george") ?? next.builtin[0])?.id ?? "";
       });
     } catch (reason) {
       setError(message(reason));
