@@ -439,10 +439,21 @@ async function postAudioBlob<T>(path: string, blob: Blob, headers: Record<string
   }
   const payload = (await response.json().catch(() => ({}))) as T & {
     detail?: string | { message?: string };
+    error?: { message?: string };
   };
   if (!response.ok) {
-    const detail = typeof payload.detail === "string" ? payload.detail : payload.detail?.message;
-    throw new ApiError(detail ?? "The recording could not be saved.", response.status, payload);
+    const raw = payload.detail as unknown;
+    const detail =
+      typeof raw === "string"
+        ? raw
+        : Array.isArray(raw)
+          ? raw.map((item) => String((item as { msg?: string }).msg ?? "")).filter(Boolean).join("; ")
+          : ((raw as { message?: string } | undefined)?.message ?? payload.error?.message);
+    throw new ApiError(
+      detail || `The recording could not be saved (HTTP ${response.status}).`,
+      response.status,
+      payload,
+    );
   }
   return payload;
 }
