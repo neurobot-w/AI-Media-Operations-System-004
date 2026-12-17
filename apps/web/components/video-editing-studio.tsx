@@ -489,6 +489,35 @@ export default function VideoEditingStudio() {
 
   const readinessTone = readiness?.status ?? "blocked";
   const renderable = timeline?.renderable ?? false;
+  const currentProject = projects.find((row) => row.id === projectId) ?? null;
+  const gaps = readiness?.critical_gaps.length ?? 0;
+  const healthSteps: { key: string; label: string; value: string; detail: string; tone: "ok" | "warn" | "bad" }[] = [
+    {
+      key: "renderer",
+      label: "Renderer",
+      value: status?.worker_enabled ? "Online" : "Offline",
+      detail: `${status?.worker_enabled ? "Worker running" : "Worker disabled"} · ${status?.storage_mode ?? "storage unknown"} storage`,
+      tone: status?.worker_enabled && status?.status === "ok" ? "ok" : status ? "warn" : "bad",
+    },
+    {
+      key: "timeline",
+      label: "Timeline",
+      value: timeline?.version ? `Version ${timeline.version.version_number}` : "No cut yet",
+      detail: renderable ? `${humanise(timeline?.version?.status ?? "")} · ready to render` : "Not renderable yet",
+      tone: renderable ? "ok" : timeline?.version ? "warn" : "bad",
+    },
+    {
+      key: "readiness",
+      label: "Inputs",
+      value: readiness ? (gaps ? `${gaps} blocker${gaps === 1 ? "" : "s"}` : "All in place") : "Not checked yet",
+      detail: readiness
+        ? gaps
+          ? `Needs ${readiness.critical_gaps.slice(0, 2).map(humanise).join(", ").toLowerCase()}`
+          : "Script, visuals and audio approved"
+        : "Checked when the video is produced",
+      tone: readiness ? (gaps ? "bad" : readinessTone === "ready" ? "ok" : "warn") : "warn",
+    },
+  ];
   const activeJobs = useMemo(() => renders.filter((row) => ACTIVE_JOB_STATUSES.has(row.status)), [renders]);
   const masterPackage = packages?.items?.[0] ?? null;
 
@@ -520,35 +549,31 @@ export default function VideoEditingStudio() {
       {error ? <Notice tone="error">{error}</Notice> : null}
       {notice ? <Notice tone="success">{notice}</Notice> : null}
 
-      <section className="audio-panel audio-project-toolbar" aria-label="Project selection">
-        <div className="audio-action-row">
-          <label className="audio-field" style={{ flex: "1 1 320px" }}>
-            <span>Video project</span>
-            <select aria-label="Video project" value={projectId} onChange={(e) => void selectProject(e.target.value)}>
-              {projects.length === 0 ? <option value="">No video projects yet</option> : null}
-              {projects.map((row) => (
-                <option key={row.id} value={row.id}>
-                  {row.title} · {row.status}
-                </option>
-              ))}
-            </select>
-          </label>
-          <div className="audio-stat-card">
-            <span className="eyebrow">STATUS</span>
-            <strong>{status?.status ?? "unknown"}</strong>
-            <small>{status?.worker_enabled ? "worker enabled" : "worker disabled"} · {status?.storage_mode ?? "—"}</small>
-          </div>
-          <div className="audio-stat-card">
-            <span className="eyebrow">TIMELINE</span>
-            <strong>{renderable ? "renderable" : "blocked"}</strong>
-            <small>v{timeline?.version?.version_number ?? "—"} · {timeline?.version?.status ?? "no version"}</small>
-          </div>
-          <div className="audio-stat-card">
-            <span className="eyebrow">READINESS</span>
-            <strong>{readinessTone}</strong>
-            <small>{readiness ? `${readiness.critical_gaps.length} critical gap(s)` : "—"}</small>
-          </div>
-        </div>
+      <section className="vp-bar" aria-label="Project selection">
+        <label className="vp-bar-project">
+          <span className="vp-bar-kicker">Video project</span>
+          <select aria-label="Video project" value={projectId} onChange={(e) => void selectProject(e.target.value)}>
+            {projects.length === 0 ? <option value="">No video projects yet</option> : null}
+            {projects.map((row) => (
+              <option key={row.id} value={row.id}>
+                {row.title}
+              </option>
+            ))}
+          </select>
+          {currentProject ? <span className={`vp-chip is-${stageTone(currentProject.status)}`}>{humanise(currentProject.status)}</span> : null}
+        </label>
+        <ol className="vp-bar-steps" aria-label="Production health">
+          {healthSteps.map((step) => (
+            <li className={`vp-step is-${step.tone}`} key={step.key} title={step.detail}>
+              <span className="vp-step-dot" aria-hidden="true" />
+              <span className="vp-step-text">
+                <span className="vp-step-label">{step.label}</span>
+                <strong>{step.value}</strong>
+                <small>{step.detail}</small>
+              </span>
+            </li>
+          ))}
+        </ol>
       </section>
 
       {!projects.length && !loading ? (
@@ -1451,4 +1476,15 @@ function ApprovalForm({
       </button>
     </form>
   );
+}
+
+function humanise(value: string): string {
+  const text = value.replace(/_/g, " ").trim();
+  return text ? text[0].toUpperCase() + text.slice(1) : "";
+}
+
+function stageTone(status: string): "ok" | "warn" | "bad" {
+  if (/fail|error|reject|blocked/.test(status)) return "bad";
+  if (/render|queued|progress|draft|pending/.test(status)) return "warn";
+  return "ok";
 }

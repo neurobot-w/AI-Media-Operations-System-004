@@ -1,5 +1,6 @@
 "use client";
 
+import { SidebarHotzone, SidebarToggle, useSidebarPinned } from "@/components/sidebar-toggle";
 import {
   Activity,
   AlertTriangle,
@@ -165,6 +166,7 @@ function ActivityRow({ item }: { item: ActivityItem }) {
 }
 
 export default function Dashboard() {
+  const [navPinned, toggleNav] = useSidebarPinned();
   const [overview, setOverview] = useState<RequestState<SystemOverview>>({ data: null, error: null });
   const [pipelineState, setPipelineState] = useState<RequestState<DashboardPipeline>>({ data: null, error: null });
   const [activity, setActivity] = useState<RequestState<ActivityItem[]>>({ data: null, error: null });
@@ -251,7 +253,8 @@ export default function Dashboard() {
     : null;
 
   return (
-    <div className="dashboard-shell mc-shell">
+    <div className={`dashboard-shell mc-shell ${navPinned ? "nav-pinned" : "nav-hidden"}`}>
+      <SidebarHotzone />
       <aside className="sidebar">
         <div className="brand-lockup">
           <div className="brand-mark"><Orbit size={22} strokeWidth={1.65} /></div>
@@ -283,6 +286,7 @@ export default function Dashboard() {
 
       <main className="main-content mc-main" id="overview">
         <header className="topbar">
+          <SidebarToggle onToggle={toggleNav} pinned={navPinned} />
           <div className="topbar-focus">
             <span className="topbar-focus-label">CURRENT NICHE</span>
             {nicheChip ? (

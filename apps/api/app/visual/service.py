@@ -1043,6 +1043,7 @@ class VisualProductionService:
         idempotency_key: str | None = None,
         music_mood: str = "",
         look: dict[str, Any] | None = None,
+        brief: dict[str, Any] | None = None,
     ) -> VisualRenderJobOut:
         """Queue one scene in the house style: beats on a dark frame, rendered to MP4.
 
@@ -1071,6 +1072,10 @@ class VisualProductionService:
             }
             if look:
                 spec["look"] = dict(look)
+            if brief:
+                spec["brief"] = {
+                    k: brief[k] for k in ("motif", "accent", "accent_name") if k in brief
+                }
             asset, job = await self._queue_render(
                 session,
                 project=project,

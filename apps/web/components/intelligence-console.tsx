@@ -1,5 +1,6 @@
 "use client";
 
+import { SidebarHotzone, SidebarToggle, useSidebarPinned } from "@/components/sidebar-toggle";
 import NicheSwitcher from "@/components/niche-switcher";
 import ProviderControls from "@/components/provider-controls";
 import { DiscoveryPulse } from "@/components/discovery-pulse";
@@ -301,6 +302,7 @@ function AppShell({
   onRefresh?: () => void;
   refreshing?: boolean;
 }) {
+  const [navPinned, toggleNav] = useSidebarPinned();
   const meta = sectionMeta[section];
   const isVideo = section === "video";
   const isShorts = section === "shorts";
@@ -361,7 +363,8 @@ function AppShell({
         ? "PHASE 03 · NO SCRIPT OR MEDIA PRODUCTION"
         : "PHASE 02 · NOT PRODUCTION AUTHORIZATION";
   return (
-    <div className="dashboard-shell intelligence-shell">
+    <div className={`dashboard-shell intelligence-shell ${navPinned ? "nav-pinned" : "nav-hidden"}`}>
+      <SidebarHotzone />
       <aside className="sidebar">
         <div className="brand-lockup">
           <div className="brand-mark"><Orbit size={22} strokeWidth={1.65} /></div>
@@ -401,6 +404,7 @@ function AppShell({
 
       <main className="main-content intelligence-main">
         <header className="topbar">
+          <SidebarToggle onToggle={toggleNav} pinned={navPinned} />
           <div className="breadcrumb">
             <Link href="/">Workspace</Link><ChevronRight size={14} /><strong>{meta.title}</strong>
           </div>

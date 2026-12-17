@@ -231,7 +231,15 @@ async def test_reference_api_upload_analyse_profile_and_assign(
     )
     assert bad.status_code == 404
     profile_id = done["summary"]["profile_id"]
-    project = uuid.uuid4()
+    from tests.test_video_editing import seed_video_fixture
+
+    missing = await client.put(
+        f"/api/v1/reference/projects/{uuid.uuid4()}/profile",
+        json={"style_profile_id": profile_id},
+        headers=admin_headers,
+    )
+    assert missing.status_code == 404
+    project = (await seed_video_fixture(app, scene_count=1))["visual_project_id"]
     refused = await client.put(
         f"/api/v1/reference/projects/{project}/profile",
         json={"style_profile_id": profile_id},

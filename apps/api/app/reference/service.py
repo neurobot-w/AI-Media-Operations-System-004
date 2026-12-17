@@ -33,6 +33,7 @@ from app.models import (
     ReferenceAnalysisJob,
     ReferenceVideo,
     StyleProfile,
+    VisualProject,
 )
 from app.reference import analyzer as az
 from app.reference import pipeline
@@ -667,6 +668,11 @@ class ReferenceService:
     ) -> dict[str, Any]:
         async with self.database.session_factory() as session:
             current = await session.get(ProjectStyleAssignment, visual_project_id)
+            if (
+                profile_id is not None
+                and await session.get(VisualProject, visual_project_id) is None
+            ):
+                raise ReferenceNotFound("Visual project not found.")
             if profile_id is None:
                 if current is not None:
                     await session.delete(current)
