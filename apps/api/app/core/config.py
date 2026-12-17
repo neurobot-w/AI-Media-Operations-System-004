@@ -307,6 +307,10 @@ class Settings(BaseSettings):
     publishing_max_publications_per_day: int = Field(default=10, ge=1, le=1000)
     publishing_status_poll_seconds: int = Field(default=60, ge=10, le=3600)
     publishing_token_encryption_key: SecretStr = Field(default_factory=lambda: SecretStr(""))
+    # Postiz posts and schedules to every connected social channel. Cloud by default;
+    # a self-hosted Postiz takes its own address (https://postiz.example.com).
+    postiz_api_url: str = "https://api.postiz.com/public/v1"
+    postiz_api_key: SecretStr = Field(default_factory=lambda: SecretStr(""))
     # OAuth clients (never stored in ordinary application tables)
     youtube_client_id: str = ""
     youtube_client_secret: SecretStr = Field(default_factory=lambda: SecretStr(""))
