@@ -18,6 +18,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from app.core import youtube_craft as craft
 from app.visual.origins import _FIGURE, _FONT_DIRS, _TENSION, _YEAR, _ffmpeg, _sentences
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps, ImageStat
 
@@ -97,56 +98,173 @@ def _stamp(seconds: float) -> str:
     return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
 
 
-def _hashtags(title: str, script: str, limit: int = 5) -> list[str]:
+def _names(title: str, script: str, limit: int = 8) -> list[str]:
+    """Proper names and multi-word names, most mentioned first (people, places, bodies)."""
     counts: dict[str, int] = {}
-    for word in re.findall(r"\b[A-Z][a-z]{3,}\b", f"{title} {script}"):
-        if word.lower() not in _SMALL and word not in _MONTHS:
-            counts[word] = counts.get(word, 0) + 1
-    ranked = sorted(counts, key=lambda w: (-counts[w], w))
-    tags = ["#documentary", *(f"#{w.lower()}" for w in ranked)]
+    pattern = r"\b[A-Z][a-zA-Z]{2,}(?:\s+[A-Z][a-zA-Z]{2,}){0,2}\b"
+    for sentence in _sentences(script or title):
+        for match in re.finditer(pattern, sentence):
+            name = match.group(0)
+            if match.start() == 0 and " " not in name:
+                continue  # a capital at sentence start is not a name by itself
+            parts = [w for w in name.split() if w not in _MONTHS and w.lower() not in _SMALL]
+            if parts:
+                name = " ".join(parts)
+                counts[name] = counts.get(name, 0) + 1
+    ranked = sorted(counts, key=lambda w: (-counts[w], -len(w), w))
+    return ranked[:limit]
+
+
+def _hashtags(title: str, script: str, limit: int = 5) -> list[str]:
+    tags = ["#documentary"]
+    for name in _names(title, script):
+        tag = "#" + re.sub(r"[^a-z0-9]", "", name.lower())
+        if len(tag) > 3:
+            tags.append(tag)
     return list(dict.fromkeys(tags))[:limit]
 
 
+def _standalone(sentence: str, who: str) -> str:
+    """Make a script line survive without the long video (yt-shorts' first-line rule).
+
+    A leading connective is dropped and a leading pronoun becomes the main name, so
+    "But he never returns." reads "Satoshi Nakamoto never returns."
+    """
+    text = sentence.strip()
+    head, _, rest = text.partition(" ")
+    if head.lower() in {"but", "and", "so", "then"} and rest:
+        text = rest[:1].upper() + rest[1:]
+        head, _, rest = text.partition(" ")
+    if head.lower() in {"he", "she", "they"} and rest:
+        text = f"{who} {rest}"
+    elif craft._DANGLING_START.match(text):
+        text = f"{who}: {text[:1].lower()}{text[1:]}"
+    return text
+
+
 def caption_options(
-    title: str, script: str, chapters: list[dict[str, Any]] | None = None
+    title: str, script: str, chapters: list[dict[str, Any]] | None = None, duration: float = 0
 ) -> dict[str, Any]:
-    """Upload wording for the long video and for Shorts, from the approved script only."""
+    """Upload wording for the long video and for Shorts, from the approved script only.
+
+    Follows the description, chapter and Shorts rules in ``app.core.youtube_craft``
+    (taken from the same skill repositories the title rules come from).
+    """
     sentences = _sentences(script)
-    hook = " ".join(sentences[:2])[:300]
     heads = headline_options(title, script)
     clean = title.strip().rstrip(".")
+    subject = craft.clean_subject(clean)
+    names = _names(title, script)
+    queries = craft.search_queries(clean, names[:2])
+
     titles = [clean]
     figure = _FIGURE.search(script)
     if figure:
-        titles.append(f"{clean}: The {figure.group(0).strip()} Question"[:100])
+        titles.append(f"{subject}: The {figure.group(0).strip()} Question")
     turn = next((s for s in sentences if _TENSION.search(s) and 30 < len(s) < 90), "")
     if turn:
-        titles.append(turn.rstrip(".")[:100])
-    if len(titles) < 3:
-        titles.append(f"The Untold Story of {clean}"[:100])
-    if len(titles) < 3:
-        titles.append(f"What Really Happened: {clean}"[:100])
-    lines = [hook, ""]
-    marks = [c for c in chapters or [] if c.get("title")]
-    if marks:
+        titles.append(turn.rstrip("."))
+    titles += [f"The Untold Story of {subject}", f"What Really Happened: {subject}"]
+    ranked = craft.rank_titles([craft.fit_title(t, craft.HARD_LIMIT) for t in titles])
+    titles = list(dict.fromkeys(c.title for c in ranked))[:3]
+
+    # Lines one and two: what the viewer gets, in the words they would search for.
+    fact = next((s for s in sentences if _FIGURE.search(s) or _YEAR.search(s)), "")
+    opener = sentences[0] if sentences else clean
+    line_one = opener if subject.lower() in opener.lower() else f"{subject}: {opener}"
+    line_two = fact if fact and fact != opener else (sentences[1] if len(sentences) > 1 else "")
+    line_two = _standalone(line_two, names[0] if names else subject) if line_two else ""
+    missing = [w for w in craft.query_words(queries) if w not in f"{line_one} {line_two}".lower()]
+    if missing:
+        line_two = f"{line_two} The full story of {subject}, explained from the record.".strip()
+    lines = [line_one[:300], line_two[:300], ""]
+
+    marks = [
+        (float(c.get("start_seconds") or 0), str(c["title"]))
+        for c in chapters or []
+        if c.get("title")
+    ]
+    valid = craft.valid_chapters(marks, duration)
+    if valid:
         lines.append("Chapters")
-        lines += [f"{_stamp(float(c.get('start_seconds') or 0))} {c['title']}" for c in marks]
+        lines += [f"{_stamp(start)} {name}" for start, name in valid]
         lines.append("")
+    covered = ", ".join(name for _, name in valid) if valid else ""
+    about = f"In this documentary: {covered}." if covered else ""
+    people = ", ".join(names[:5])
+    if people:
+        about = f"{about} Featuring {people}.".strip()
+    if about:
+        lines += [about, ""]
+    lines.append(
+        "Every date, figure and quote comes from the sources in the research dossier; "
+        "where the record is uncertain, the film says so."
+    )
+    lines.append("")
     tags = _hashtags(title, script)
     lines.append(" ".join(tags))
+    description = "\n".join(lines).strip()
+    keyword_tags = list(dict.fromkeys([subject.lower(), *(n.lower() for n in names if len(n) > 3)]))
+    keyword_tags = keyword_tags[: craft.MAX_TAGS]
+
+    # Shorts: a standalone first line with a turn, different words on screen, a loop back.
     punchy = [s for s in sentences if 5 <= len(s.split()) <= 18]
-    shorts = []
-    for line in (punchy[:1] + [s for s in punchy if _TENSION.search(s)][:1] + punchy[1:3])[:3]:
-        shorts.append(f"{line} {' '.join(['#shorts', *tags[:3]])}"[:150])
-    if not shorts:
-        shorts.append(f"{clean} #shorts {' '.join(tags[:3])}"[:150])
+    picks = (punchy[:1] + [s for s in punchy if _TENSION.search(s)][:1] + punchy[1:3])[:3]
+    items: list[dict[str, Any]] = []
+    who = names[0] if names else subject
+    for index, line in enumerate(dict.fromkeys(picks)):
+        spoken = _standalone(line, who)
+        if not any(n.lower() in spoken.lower() for n in [subject, *names[:3]]):
+            spoken = f"{who}: {spoken[:1].lower()}{spoken[1:]}"
+        # On-screen words must differ from the spoken line; take the first wording that does.
+        options = [h["text"] for h in heads[index:] + heads[:index]] or [subject.upper()]
+        on_screen = next(
+            (o for o in options if not craft.lint_short_caption(spoken, o)), options[0]
+        )
+        # The loop: a question from the script that the first line answers, if one exists.
+        loop = next((q for q in sentences if q.endswith("?") and q != line), "")
+        tag_text = " ".join(["#shorts", *tags[:3]])
+        while len(f"{spoken} {tag_text}") > 150 and tag_text.count("#") > 1:
+            tag_text = tag_text.rsplit(" ", 1)[0]
+        body = (
+            spoken
+            if len(f"{spoken} {tag_text}") <= 150
+            else craft.fit_title(spoken, 149 - len(tag_text))
+        )
+        items.append(
+            {
+                "caption": f"{body} {tag_text}",
+                "first_line": spoken,
+                "on_screen_text": on_screen,
+                "loop_line": loop,
+                "issues": craft.lint_short_caption(spoken, on_screen),
+            }
+        )
+    if not items:
+        items.append(
+            {
+                "caption": f"{subject} #shorts {' '.join(tags[:3])}"[:150],
+                "first_line": subject,
+                "on_screen_text": subject.upper(),
+                "loop_line": "",
+                "issues": [],
+            }
+        )
     return {
         "long": {
-            "titles": list(dict.fromkeys(titles))[:3],
-            "description": "\n".join(lines).strip(),
+            "titles": titles,
+            "description": description,
             "hashtags": tags,
+            "tags": keyword_tags,
+            "search_queries": queries,
+            "description_issues": craft.lint_description(description, queries),
+            "rules": [craft.DESCRIPTION_RULES, craft.CHAPTER_RULES],
         },
-        "shorts": {"captions": list(dict.fromkeys(shorts))[:3]},
+        "shorts": {
+            "captions": [item["caption"] for item in items][:3],
+            "items": items[:3],
+            "rules": craft.SHORTS_CAPTION_RULES,
+        },
         "thumbnail_text": heads,
     }
 
@@ -320,7 +438,7 @@ def build_kit(
     chapters: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Everything offered after the edit: six thumbnails (as PNG bytes) and the captions."""
-    captions = caption_options(title, script, chapters)
+    captions = caption_options(title, script, chapters, duration)
     heads = captions["thumbnail_text"]
     frames = candidate_frames(video_path, duration) if video_path else []
     thumbnails: list[dict[str, Any]] = []

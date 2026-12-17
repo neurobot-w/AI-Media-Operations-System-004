@@ -1605,6 +1605,8 @@ a.mc-queue-item:hover { border-color: #5c4f35; transform: translateX(2px); }
 .kit-option { text-align: left; border: 1px solid #22302a; border-radius: 8px; padding: 8px 10px; background: none; color: #dfe9e4; font-size: 13px; cursor: pointer; }
 .kit-option.is-on { border-color: #3ddc97; background: rgba(61, 220, 151, 0.07); }
 .kit-description { white-space: pre-wrap; font-size: 12px; color: #b4c6bd; border: 1px solid #22302a; border-radius: 8px; padding: 10px; margin: 0; max-height: 180px; overflow: auto; font-family: inherit; }
+.kit-note { font-size: 12px; color: #8fa59a; margin: 6px 0 0; }
+.kit-sub { display: block; font-size: 11px; color: #8fa59a; margin-top: 4px; }
 .kit-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 @media (max-width: 900px) { .kit-grid { grid-template-columns: 1fr; } }
 .pq-mini { padding: 4px 8px; font-size: 11px; display: inline-flex; gap: 4px; align-items: center; }

@@ -133,7 +133,11 @@ export function VideoPresentationStep({ projectId, renderId }: { projectId: stri
               })}
           </div>
           {chosen[group.key] ? (
-            <a className="flow-secondary" download href={videoPresentationFileUrl(projectId, chosen[group.key] ?? "")}>
+            <a
+              className="flow-secondary"
+              download={chosen[group.key]}
+              href={videoPresentationFileUrl(projectId, chosen[group.key] ?? "", kit.created_at, true)}
+            >
               <Download size={14} /> Download the picked {group.format === "long" ? "thumbnail" : "cover"}
             </a>
           ) : null}
@@ -165,19 +169,36 @@ export function VideoPresentationStep({ projectId, renderId }: { projectId: stri
             </button>
           </div>
 
+          {captions.long.search_queries?.length ? (
+            <p className="kit-note">Written to be found for: {captions.long.search_queries.join(" · ")}</p>
+          ) : null}
+          {captions.long.tags?.length ? (
+            <p className="kit-note">Tags: {captions.long.tags.join(", ")}</p>
+          ) : null}
+          {captions.long.description_issues?.length ? (
+            <p className="kit-note" role="status">Check: {captions.long.description_issues.join("; ")}</p>
+          ) : null}
+
           <p className="kit-label">Shorts captions</p>
           <div className="kit-options">
-            {captions.shorts.captions.map((text) => (
-              <button
-                aria-pressed={chosen.short_caption === text}
-                className={`kit-option ${chosen.short_caption === text ? "is-on" : ""}`}
-                key={text}
-                onClick={() => void choose("short_caption", text)}
-                type="button"
-              >
-                {text}
-              </button>
-            ))}
+            {captions.shorts.captions.map((text, index) => {
+              const item = captions.shorts.items?.[index];
+              return (
+                <button
+                  aria-pressed={chosen.short_caption === text}
+                  className={`kit-option ${chosen.short_caption === text ? "is-on" : ""}`}
+                  key={text}
+                  onClick={() => void choose("short_caption", text)}
+                  type="button"
+                >
+                  {text}
+                  {item?.on_screen_text ? (
+                    <span className="kit-sub">On screen, first 2 s: {item.on_screen_text}</span>
+                  ) : null}
+                  {item?.loop_line ? <span className="kit-sub">Loops back to: {item.loop_line}</span> : null}
+                </button>
+              );
+            })}
           </div>
         </>
       ) : null}

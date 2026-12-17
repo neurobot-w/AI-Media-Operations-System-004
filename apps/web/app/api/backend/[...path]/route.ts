@@ -23,7 +23,9 @@ async function proxy(request: NextRequest, context: RouteContext): Promise<Respo
     path.length < 3 ||
     path[0] !== "api" ||
     path[1] !== "v1" ||
-    path.some((segment) => !/^[a-zA-Z0-9_-]+$/.test(segment))
+    // Dots are allowed (file names such as thumbnail-long-1.png) but never a
+    // segment made only of dots, so the path cannot climb out of /api/v1.
+    path.some((segment) => !/^[a-zA-Z0-9_.-]+$/.test(segment) || /^\.+$/.test(segment))
   ) {
     return error(404, "route_not_found", "The requested backend route is not available.");
   }
@@ -74,7 +76,14 @@ async function proxy(request: NextRequest, context: RouteContext): Promise<Respo
       signal: AbortSignal.timeout(20_000),
     });
     const responseHeaders = new Headers();
-    for (const name of ["content-type", "cache-control", "x-request-id", "retry-after"]) {
+    for (const name of [
+      "content-type",
+      "cache-control",
+      "content-disposition",
+      "content-length",
+      "x-request-id",
+      "retry-after",
+    ]) {
       const value = upstreamResponse.headers.get(name);
       if (value) responseHeaders.set(name, value);
     }
