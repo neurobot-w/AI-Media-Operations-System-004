@@ -1,0 +1,27 @@
+{
+ "status": "subtitles_only",
+ "asr": {
+  "status": "no_audio_in_stills"
+ },
+ "words": [
+  {
+   "word": "Oe",
+   "start": 221.0,
+   "end": 225.0,
+   "confidence": 0.57,
+   "speaker": "narrator",
+   "review": true,
+   "timing": "spread over the caption span"
+  },
+  {
+   "word": "Ow",
+   "start": 259.0,
+   "end": 267.0,
+   "confidence": 0.58,
+   "speaker": "narrator",
+   "review": true,
+   "timing": "spread over the caption span"
+  }
+ ],
+ "note": "Speech recognition did not run; words are read from on-screen subtitles and their times are spread across each caption, so every word is flagged for review."
+}

@@ -227,6 +227,12 @@ class Settings(BaseSettings):
     audio_default_loudness_range_lu: float = Field(default=11.0, ge=1, le=20)
     audio_max_attempts_per_block: int = Field(default=3, ge=1, le=10)
 
+    # Reference intelligence — analysed reference videos and style profiles
+    reference_storage_root: str = ".data/reference"
+    reference_max_upload_bytes: int = Field(default=2_000_000_000, ge=1_000_000)
+    reference_worker_poll_seconds: float = Field(default=3.0, ge=0.2, le=60)
+    reference_lease_seconds: int = Field(default=120, ge=30, le=3600)
+
     # Phase 7 — video editing, documentary assembly and rendering
     video_storage_root: str = ".data/video-outputs"
     video_s3_endpoint_url: str = ""

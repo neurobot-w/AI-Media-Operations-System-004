@@ -4,7 +4,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { isDashboardSessionValid, SESSION_COOKIE_NAME } from "@/lib/auth";
 
 export const runtime = "nodejs";
-export const maxDuration = 30;
+export const maxDuration = 900;
 
 type RouteContext = { params: Promise<{ path: string[] }> };
 
@@ -60,21 +60,39 @@ async function proxy(request: NextRequest, context: RouteContext): Promise<Respo
   if (idempotencyKey) headers.set("idempotency-key", idempotencyKey);
   // Audio uploads describe themselves in headers (filename, voice name, consent, clone);
   // dropping them made every voice save look like "no consent" to the API.
-  for (const name of ["x-audio-filename", "x-voice-name", "x-voice-consent", "x-voice-clone"]) {
+  for (const name of [
+    "x-audio-filename",
+    "x-voice-name",
+    "x-voice-consent",
+    "x-voice-clone",
+    "x-reference-filename",
+    "x-reference-title",
+    "x-reference-source-url",
+    "x-reference-url-offset",
+  ]) {
     const value = request.headers.get(name);
     if (value) headers.set(name, value);
   }
   if (process.env.ADMIN_API_TOKEN) headers.set("x-admin-token", process.env.ADMIN_API_TOKEN);
 
+  // Reference videos can be hundreds of megabytes: stream them through instead of
+  // buffering, and give the upload time to finish.
+  const streamed = request.method === "POST" && path.join("/") === "api/v1/reference/videos";
   try {
     const upstreamResponse = await fetch(upstream, {
       method: request.method,
       headers,
-      body: request.method === "GET" || request.method === "HEAD" ? undefined : await request.arrayBuffer(),
+      body:
+        request.method === "GET" || request.method === "HEAD"
+          ? undefined
+          : streamed
+            ? request.body
+            : await request.arrayBuffer(),
+      ...(streamed ? { duplex: "half" } : {}),
       cache: "no-store",
       redirect: "manual",
-      signal: AbortSignal.timeout(20_000),
-    });
+      signal: AbortSignal.timeout(streamed ? 900_000 : 20_000),
+    } as RequestInit);
     const responseHeaders = new Headers();
     for (const name of [
       "content-type",

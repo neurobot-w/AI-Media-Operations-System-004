@@ -223,7 +223,7 @@ def test_house_voice_migration_is_head() -> None:
     root = Path(__file__).resolve().parents[1]
     config = Config(str(root / "alembic.ini"))
     config.set_main_option("script_location", str(root / "alembic"))
-    assert ScriptDirectory.from_config(config).get_heads() == ["a7c3e9d1f204"]
+    assert ScriptDirectory.from_config(config).get_heads() == ["b5d2f8a1c937"]
 
 
 @pytest.mark.asyncio

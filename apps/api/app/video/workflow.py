@@ -2526,6 +2526,39 @@ class VideoEditingService:
         job.updated_at = utcnow()
         await self.db.commit()
 
+    async def _with_caption_style(
+        self, project: VideoProject, profile: RenderProfileSpec
+    ) -> RenderProfileSpec:
+        """Carry the production profile's caption look into the render, if one applies."""
+        if "caption_style" in profile.settings:
+            return profile
+        try:
+            from app.reference.service import resolve_in_session
+
+            resolved = await resolve_in_session(self.db, project.visual_project_id)
+        except Exception:  # noqa: BLE001 - captions fall back to the house style
+            return profile
+        if not resolved:
+            return profile
+        from dataclasses import replace as _replace
+
+        captions = dict(resolved.get("captions") or {})
+        burn = profile.burn_subtitles or bool(captions.get("burn_in"))
+        return _replace(
+            profile,
+            burn_subtitles=burn,
+            settings={
+                **profile.settings,
+                "caption_style": captions,
+                # What QC compares the finished render against (measurements only).
+                "style_profile": {
+                    "name": resolved.get("name"),
+                    "version": resolved.get("version"),
+                    "observed": resolved.get("observed") or {},
+                },
+            },
+        )
+
     async def _run_render(
         self,
         job: VideoRenderJob,
@@ -2567,6 +2600,7 @@ class VideoEditingService:
             from dataclasses import replace as _replace
 
             profile = _replace(profile, burn_subtitles=burn)
+        profile = await self._with_caption_style(project, profile)
         work_dir = local_work_dir(self.settings, str(job.id))
         try:
             # subtitles for burn-in / soft-subtitle attachment

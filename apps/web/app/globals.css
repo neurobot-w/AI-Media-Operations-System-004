@@ -1610,3 +1610,27 @@ a.mc-queue-item:hover { border-color: #5c4f35; transform: translateX(2px); }
 .kit-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 @media (max-width: 900px) { .kit-grid { grid-template-columns: 1fr; } }
 .pq-mini { padding: 4px 8px; font-size: 11px; display: inline-flex; gap: 4px; align-items: center; }
+
+/* Reference Studio */
+.ref-row { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; }
+.ref-row .audio-field { flex: 1 1 70px; }
+.ref-row select { background: #0d1512; color: #dfe9e4; border: 1px solid #22302a; border-radius: 6px; padding: 6px; font-size: 12px; }
+.ref-job { grid-template-columns: 1fr auto; }
+.ref-job .pq-row-actions, .ref-job .pq-warn { grid-column: 1 / -1; }
+.ref-link { background: none; border: 0; padding: 0; color: #dfe9e4; text-align: left; cursor: pointer; font-size: 12px; }
+.ref-state-succeeded, .ref-state-approved { color: #3ddc97; }
+.ref-state-failed { color: #ff7a6b; }
+.ref-state-running, .ref-state-queued { color: #7cc4ff; }
+.ref-limits { margin: 6px 0 10px; padding-left: 18px; color: #e8b64c; font-size: 12px; }
+.ref-files { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 12px; margin-bottom: 10px; }
+.ref-timeline { width: 100%; max-height: 120px; object-fit: fill; border: 1px solid #22302a; border-radius: 6px; margin-bottom: 10px; }
+.ref-sheets { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }
+.ref-sheet { width: 100%; height: auto; display: block; border-radius: 6px; }
+.ref-table { max-height: 320px; overflow: auto; margin-top: 12px; }
+.ref-table table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.ref-table th, .ref-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #1b2622; }
+.ref-lower { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 16px; }
+@media (max-width: 900px) { .ref-lower { grid-template-columns: 1fr; } }
+.audio-error-banner, .audio-success-banner { margin: 0 0 12px; padding: 8px 10px; border-radius: 6px; font-size: 12px; }
+.audio-error-banner { border: 1px solid #5a2c27; background: #24130f; color: #ffb1a6; }
+.audio-success-banner { border: 1px solid #2f5a40; background: #13241a; color: #a8e6bf; }

@@ -1,0 +1,807 @@
+{
+ "tolerance_seconds": 0.12,
+ "cut_to_sfx": [
+  {
+   "t": 1.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 7.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 9.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 13.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 16.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 21.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 26.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 34.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 36.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 41.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 48.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 58.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 65.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 81.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 89.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 92.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 93.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 96.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 97.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 111.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 118.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 119.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 126.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 131.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 140.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 143.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 148.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 157.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 166.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 170.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 178.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 181.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 184.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 188.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 208.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 214.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 225.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 230.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 231.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 249.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 257.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 258.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 265.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 275.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 281.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 286.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 287.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 289.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 290.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 296.0,
+   "sfx_offset": null,
+   "aligned": false
+  },
+  {
+   "t": 298.0,
+   "sfx_offset": null,
+   "aligned": false
+  }
+ ],
+ "cuts_with_sfx_ratio": 0.0,
+ "caption_to_words": [
+  {
+   "text_id": "T0001",
+   "start": 3.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0002",
+   "start": 16.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0003",
+   "start": 21.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0004",
+   "start": 26.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0005",
+   "start": 36.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0006",
+   "start": 41.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0007",
+   "start": 48.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0008",
+   "start": 51.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0009",
+   "start": 58.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0010",
+   "start": 65.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0011",
+   "start": 72.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0012",
+   "start": 76.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0013",
+   "start": 81.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0014",
+   "start": 84.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0015",
+   "start": 89.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0016",
+   "start": 93.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0017",
+   "start": 106.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0018",
+   "start": 111.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0019",
+   "start": 121.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0020",
+   "start": 127.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0021",
+   "start": 130.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0022",
+   "start": 140.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0023",
+   "start": 144.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0024",
+   "start": 148.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0025",
+   "start": 157.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0026",
+   "start": 161.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0027",
+   "start": 166.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0028",
+   "start": 170.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0029",
+   "start": 175.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0030",
+   "start": 178.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0031",
+   "start": 182.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0032",
+   "start": 190.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0033",
+   "start": 197.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0034",
+   "start": 202.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0035",
+   "start": 208.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0036",
+   "start": 215.0,
+   "first_word_offset": 6.0,
+   "words": [
+    "Oe"
+   ]
+  },
+  {
+   "text_id": "T0037",
+   "start": 221.0,
+   "first_word_offset": 0.0,
+   "words": [
+    "Oe"
+   ]
+  },
+  {
+   "text_id": "T0038",
+   "start": 225.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0039",
+   "start": 231.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0040",
+   "start": 235.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0041",
+   "start": 249.0,
+   "first_word_offset": 10.0,
+   "words": [
+    "Ow"
+   ]
+  },
+  {
+   "text_id": "T0042",
+   "start": 259.0,
+   "first_word_offset": 0.0,
+   "words": [
+    "Ow"
+   ]
+  },
+  {
+   "text_id": "T0043",
+   "start": 267.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0044",
+   "start": 277.0,
+   "first_word_offset": null,
+   "words": []
+  },
+  {
+   "text_id": "T0045",
+   "start": 281.0,
+   "first_word_offset": null,
+   "words": []
+  }
+ ],
+ "shot_to_narration": [
+  {
+   "shot_id": "S0001",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0002",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0003",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0004",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0005",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0006",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0007",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0008",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0009",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0010",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0011",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0012",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0013",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0014",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0015",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0016",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0017",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0018",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0019",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0020",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0021",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0022",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0023",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0024",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0025",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0026",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0027",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0028",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0029",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0030",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0031",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0032",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0033",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0034",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0035",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0036",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0037",
+   "speech_cover": 0.0,
+   "words": "Oe"
+  },
+  {
+   "shot_id": "S0038",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0039",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0040",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0041",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0042",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0043",
+   "speech_cover": 0.0,
+   "words": "Ow"
+  },
+  {
+   "shot_id": "S0044",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0045",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0046",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0047",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0048",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0049",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0050",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0051",
+   "speech_cover": 0.0,
+   "words": ""
+  },
+  {
+   "shot_id": "S0052",
+   "speech_cover": 0.0,
+   "words": ""
+  }
+ ],
+ "music_spans": [],
+ "silences_before_cuts": [],
+ "observed": false,
+ "note": "Stills carry no audio, so sound-to-picture timing is not observed."
+}
