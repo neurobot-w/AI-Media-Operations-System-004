@@ -68,9 +68,12 @@ from app.visual.connectors import (
 from app.visual.free_sources import FreeArchiveSearch
 from app.visual.origins import MAX_SCENE_SECONDS, OriginsRenderer
 from app.visual.providers import (
+    AIHordeImageProvider,
+    FallbackImageProvider,
     GeminiImageGenerationProvider,
     ImageGenerationProvider,
     OpenAIImageGenerationProvider,
+    PollinationsImageProvider,
 )
 from app.visual.renderers import (
     BlenderCliRenderer,
@@ -189,8 +192,9 @@ class VisualProductionService:
         self.storage = storage or build_asset_storage(settings)
         if image_provider is not None:
             self.image_provider = image_provider
+            keyed = None
         elif settings.gemini_api_key.get_secret_value().strip():
-            self.image_provider = GeminiImageGenerationProvider(
+            keyed = GeminiImageGenerationProvider(
                 api_key=settings.gemini_api_key,
                 model=settings.visual_gemini_image_model,
                 base_url=settings.gemini_base_url,
@@ -198,13 +202,25 @@ class VisualProductionService:
                 max_response_bytes=settings.visual_image_max_generation_bytes,
             )
         else:
-            self.image_provider = OpenAIImageGenerationProvider(
+            keyed = OpenAIImageGenerationProvider(
                 api_key=settings.visual_openai_api_key,
                 model=settings.visual_openai_image_model,
                 enabled=settings.visual_openai_enabled,
                 timeout_seconds=settings.visual_image_request_timeout_seconds,
                 max_response_bytes=settings.visual_image_max_generation_bytes,
             )
+        if keyed is not None:
+            # Free, keyless generators stand behind the keyed one, so pictures keep
+            # coming when Gemini is out of quota, refuses a prompt, or has no key.
+            free: list[ImageGenerationProvider] = []
+            if settings.visual_free_image_fallback:
+                timeout = settings.visual_image_request_timeout_seconds
+                limit = settings.visual_image_max_generation_bytes
+                free = [
+                    PollinationsImageProvider(timeout_seconds=timeout, max_response_bytes=limit),
+                    AIHordeImageProvider(max_response_bytes=limit),
+                ]
+            self.image_provider = FallbackImageProvider([keyed, *free])
         self.wikimedia = wikimedia or WikimediaCommonsVisualConnector(
             timeout_seconds=settings.research_connector_timeout_seconds
         )

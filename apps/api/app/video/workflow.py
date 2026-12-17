@@ -2145,9 +2145,7 @@ class VideoEditingService:
             "created_at": utcnow().isoformat(),
             "thumbnails": thumbnails,
             "captions": kit["captions"],
-            "chosen": dict(
-                (project.project_metadata or {}).get("presentation", {}).get("chosen") or {}
-            ),
+            "chosen": dict(earlier.get("chosen") or {}),
         }
         project.project_metadata = {
             **dict(project.project_metadata or {}),

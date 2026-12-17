@@ -468,6 +468,14 @@ class ScriptDevelopmentWorkflow:
                 added = list(getattr(more.output, "narration", []) or [])
                 if more.analysis_method != "llm" or not added:
                     break
+                # A model that repeats itself adds nothing: keep only new wording.
+                seen = {
+                    " ".join(str(b["text"] if isinstance(b, dict) else b.text).split()).lower()
+                    for b in normalized_blocks
+                }
+                added = [b for b in added if " ".join(b.text.split()).lower() not in seen]
+                if not added:
+                    break
                 for block in added:
                     item = block.model_dump(mode="json")
                     order = len(normalized_blocks)

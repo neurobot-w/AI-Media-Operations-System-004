@@ -246,7 +246,9 @@ class Settings(BaseSettings):
     video_max_render_seconds: int = Field(default=7200, ge=10, le=21600)
     video_max_output_bytes: int = Field(default=4_000_000_000, ge=1_000_000)
     video_max_upload_bytes: int = Field(default=100_000_000, ge=1024)
-    video_burn_subtitles: bool = False
+    video_burn_subtitles: bool = True
+    # Keyless image generators (Pollinations, AI Horde) used when Gemini cannot deliver.
+    visual_free_image_fallback: bool = True
     video_subtitle_max_line_chars: int = Field(default=42, ge=20, le=80)
     video_subtitle_max_cps: float = Field(default=17.0, ge=5.0, le=40.0)
     video_worker_enabled: bool = False
@@ -307,10 +309,6 @@ class Settings(BaseSettings):
     publishing_max_publications_per_day: int = Field(default=10, ge=1, le=1000)
     publishing_status_poll_seconds: int = Field(default=60, ge=10, le=3600)
     publishing_token_encryption_key: SecretStr = Field(default_factory=lambda: SecretStr(""))
-    # Postiz posts and schedules to every connected social channel. Cloud by default;
-    # a self-hosted Postiz takes its own address (https://postiz.example.com).
-    postiz_api_url: str = "https://api.postiz.com/public/v1"
-    postiz_api_key: SecretStr = Field(default_factory=lambda: SecretStr(""))
     # OAuth clients (never stored in ordinary application tables)
     youtube_client_id: str = ""
     youtube_client_secret: SecretStr = Field(default_factory=lambda: SecretStr(""))

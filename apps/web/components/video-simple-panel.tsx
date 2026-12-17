@@ -4,6 +4,7 @@ import { Check, LoaderCircle, RefreshCw, Sparkles } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { FlowNotes, FlowStep, StudioFlow } from "@/components/studio-flow";
+import { VideoPresentationStep } from "@/components/video-presentation-step";
 import { getVideoRender } from "@/lib/video-api";
 import type { VideoRenderJob } from "@/lib/types";
 
@@ -70,7 +71,7 @@ export function VideoSimplePanel({
   let line = "Nothing produced yet.";
   let tone: "idle" | "working" | "ready" | "done" = "idle";
   if (approved) {
-    line = "Approved. The video is ready for shorts and publishing.";
+    line = "Approved. It is now in Shorts, ready to be clipped, and in Publishing.";
     tone = "done";
   } else if (running) {
     line = `Rendering the video: ${Math.round((running.progress ?? 0) * 100)}%.`;
@@ -85,7 +86,7 @@ export function VideoSimplePanel({
   return (
     <StudioFlow eyebrow="VIDEO" status={line} title={title} tone={tone}>
       <FlowStep
-        hint="Plays each scene film against its narration, dissolves between chapters, fades in and out, lays the approved audio underneath and renders the full video."
+        hint="Plays each scene film against its narration, cuts on the beat, lays the narration, music and sound effects underneath, burns in the captions and renders the full video at -14 LUFS."
         number={1}
         state={latest ? "done" : "active"}
         title="Produce"
@@ -108,7 +109,16 @@ export function VideoSimplePanel({
         ) : null}
       </FlowStep>
 
-      <FlowStep number={3} state={!latest ? "todo" : approved ? "done" : "active"} title="Decide">
+      <FlowStep
+        hint={latest ? "Pick the thumbnail, title and captions to publish with." : "Thumbnail and caption options appear here once the video is rendered."}
+        number={3}
+        state={!latest ? "todo" : "active"}
+        title="Thumbnails and captions"
+      >
+        {latest?.scope === "final" ? <VideoPresentationStep projectId={projectId} renderId={latestId} /> : null}
+      </FlowStep>
+
+      <FlowStep number={4} state={!latest ? "todo" : approved ? "done" : "active"} title="Decide">
         <div className="flow-actions">
           <button
             className="flow-primary"

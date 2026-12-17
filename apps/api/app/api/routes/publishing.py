@@ -9,7 +9,7 @@ platforms call them without admin headers — each carries its own credential
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any, cast
 
 import httpx
@@ -30,6 +30,7 @@ from app.models.publishing import (
     PublishingNotification,
     PublishingPackage,
     PublishingPlatformProfile,
+    PublishQueueItem,
 )
 from app.services.publishing import orchestration
 from app.services.publishing.accounts import PLATFORMS, AccountService
@@ -50,7 +51,6 @@ from app.services.publishing.packaging import (
     disclosure_payload_for,
     validate_metadata,
 )
-from app.services.publishing.postiz import PostizClient, PostizError
 from app.services.publishing.scheduling import (
     DEFAULT_TZ,
     calendar_window,
@@ -100,7 +100,6 @@ def _db(request: Request):
 
 
 def _settings(request: Request) -> Settings:
-    from typing import cast
 
     return cast(Settings, request.app.state.settings)
 
@@ -1143,153 +1142,170 @@ def _local(publication: Publication, tz_name: str) -> str | None:
     return utc_to_local(publication.scheduled_at, tz_name).isoformat()
 
 
-# ------------------------------------------------------------------ Postiz
-# Postiz holds the social channels and does the posting and scheduling.
+# ------------------------------------------------------------- publish queue
+# The built-in queue plans what goes out, where and when, with no outside service and
+# no key. Channels connected with a platform's own free sign-in upload by themselves
+# through the publications above; everything else becomes a ready-to-post pack at its
+# time: the video, its thumbnail and its caption, one click from the platform's upload
+# page.
+
+QUEUE_PLATFORMS: dict[str, dict[str, str]] = {
+    "youtube": {"name": "YouTube", "upload_url": "https://studio.youtube.com/"},
+    "youtube_shorts": {"name": "YouTube Shorts", "upload_url": "https://studio.youtube.com/"},
+    "tiktok": {"name": "TikTok", "upload_url": "https://www.tiktok.com/tiktokstudio/upload"},
+    "instagram": {"name": "Instagram Reels", "upload_url": "https://www.instagram.com/"},
+    "facebook": {"name": "Facebook", "upload_url": "https://business.facebook.com/latest/composer"},
+    "x": {"name": "X", "upload_url": "https://x.com/compose/post"},
+    "linkedin": {"name": "LinkedIn", "upload_url": "https://www.linkedin.com/feed/"},
+}
 
 
-def _postiz(request: Request) -> PostizClient:
-    override = getattr(request.app.state, "postiz_client", None)
-    if override is not None:
-        return cast(PostizClient, override)
-    settings = _settings(request)
-    return PostizClient(base_url=settings.postiz_api_url, api_key=settings.postiz_api_key)
-
-
-def _postiz_fail(request: Request, exc: PostizError) -> Response:
-    return fail(request, "postiz_error", exc.message, exc.status_code)
-
-
-@router.get("/postiz/status")
-async def postiz_status(request: Request) -> Response:
-    client = _postiz(request)
-    status: dict[str, Any] = {
-        "configured": client.configured,
-        "api_url": client.base_url,
-        "connected": False,
-        "message": None,
+def _queue_dict(item: PublishQueueItem, now: datetime) -> dict[str, Any]:
+    publish_at = item.publish_at if item.publish_at.tzinfo else item.publish_at.replace(tzinfo=UTC)
+    status = item.status
+    if status == "scheduled" and publish_at <= now:
+        status = "ready"
+    platform = QUEUE_PLATFORMS.get(item.platform, {"name": item.platform, "upload_url": ""})
+    return {
+        "id": str(item.id),
+        "platform": item.platform,
+        "platform_name": platform["name"],
+        "upload_url": platform["upload_url"],
+        "source_type": item.source_type,
+        "source_project_id": item.source_project_id,
+        "source_clip_id": item.source_clip_id,
+        "title": item.title,
+        "caption": item.caption,
+        "thumbnail_name": item.thumbnail_name,
+        "publish_at": publish_at.isoformat(),
+        "status": status,
+        "posted_url": item.posted_url,
+        "posted_at": item.posted_at.isoformat() if item.posted_at else None,
+        "media_url": f"/api/v1/publishing/planner/{item.id}/media",
     }
-    if not client.configured:
-        status["message"] = "Add POSTIZ_API_KEY (Postiz Settings, Public API) to publish."
-        return ok(status)
-    try:
-        status["connected"] = await client.is_connected()
-    except PostizError as exc:
-        status["message"] = exc.message
-    return ok(status)
 
 
-@router.get("/postiz/channels")
-async def postiz_channels(request: Request) -> Response:
-    try:
-        return ok({"items": await _postiz(request).channels()})
-    except PostizError as exc:
-        return _postiz_fail(request, exc)
+@router.get("/planner/platforms")
+async def queue_platforms(request: Request) -> Response:
+    return ok({"items": [{"key": key, **value} for key, value in QUEUE_PLATFORMS.items()]})
 
 
-class PostizConnectBody(BaseModel):
-    platform: str = Field(min_length=1, max_length=40, pattern="^[a-z0-9-]+$")
-    redirect_url: str | None = Field(default=None, max_length=500)
-
-
-@router.post("/postiz/connect")
-async def postiz_connect(body: PostizConnectBody, request: Request) -> Response:
-    redirect = (
-        body.redirect_url if body.redirect_url and body.redirect_url.startswith("http") else None
-    )
-    try:
-        url = await _postiz(request).connect_link(body.platform, redirect)
-    except PostizError as exc:
-        return _postiz_fail(request, exc)
-    return ok({"url": url})
-
-
-@router.get("/postiz/posts")
-async def postiz_posts(
-    request: Request,
-    days_back: int = Query(default=7, ge=0, le=90),
-    days_ahead: int = Query(default=30, ge=1, le=180),
-) -> Response:
+@router.get("/planner")
+async def queue_list(request: Request) -> Response:
     now = datetime.now(UTC)
-    try:
-        items = await _postiz(request).posts(
-            now - timedelta(days=days_back), now + timedelta(days=days_ahead)
-        )
-    except PostizError as exc:
-        return _postiz_fail(request, exc)
-    return ok({"items": items})
+    async with _db(request).session_factory() as session:
+        rows = (
+            await session.scalars(select(PublishQueueItem).order_by(PublishQueueItem.publish_at))
+        ).all()
+        items = [_queue_dict(row, now) for row in rows]
+    return ok(
+        {
+            "items": items,
+            "ready": sum(1 for item in items if item["status"] == "ready"),
+            "scheduled": sum(1 for item in items if item["status"] == "scheduled"),
+        }
+    )
 
 
-class PostizPostBody(BaseModel):
+class QueueItemBody(BaseModel):
     source_type: str = Field(pattern="^(longform|short)$")
     source_project_id: str
     source_clip_id: str | None = None
-    channel_ids: list[str] = Field(min_length=1, max_length=30)
+    platforms: list[str] = Field(min_length=1, max_length=10)
+    title: str = Field(default="", max_length=300)
     caption: str = Field(default="", max_length=5000)
-    title: str = Field(default="", max_length=200)
-    when: str = Field(default="now", pattern="^(now|schedule|draft)$")
+    thumbnail_name: str | None = Field(default=None, max_length=200)
     publish_at: datetime | None = None
-    made_with_ai: bool = True
 
 
-@router.post("/postiz/posts")
-async def postiz_create_post(body: PostizPostBody, request: Request) -> Response:
-    client = _postiz(request)
-    async with _db(request).session_factory() as session:
-        items = await orchestration.list_publishable_content(session)
-    item = next(
-        (
-            entry
-            for entry in items
-            if entry["source_type"] == body.source_type
-            and entry["source_project_id"] == body.source_project_id
-            and (body.source_type == "longform" or entry["source_clip_id"] == body.source_clip_id)
-        ),
-        None,
-    )
-    if item is None or not item.get("media_key"):
-        return fail(request, "content_not_found", "That video has no finished render yet.", 404)
-    try:
-        path = local_media_path(_settings(request), item["media_key"])
-    except FileNotFoundError:
-        return fail(request, "media_missing", "The rendered file is missing on the server.", 409)
+@router.post("/planner")
+async def queue_create(body: QueueItemBody, request: Request) -> Response:
+    unknown = [key for key in body.platforms if key not in QUEUE_PLATFORMS]
+    if unknown:
+        return fail(request, "unknown_platform", f"Unknown platform: {unknown[0]}.", 400)
     publish_at = body.publish_at or datetime.now(UTC)
     if publish_at.tzinfo is None:
         publish_at = publish_at.replace(tzinfo=UTC)
-    if body.when == "schedule" and publish_at <= datetime.now(UTC):
-        return fail(request, "schedule_in_past", "Pick a time in the future to schedule.", 400)
-    try:
-        channels = {channel["id"]: channel for channel in await client.channels()}
-        chosen = [channels[cid] for cid in body.channel_ids if cid in channels]
-        if not chosen:
-            return fail(request, "no_channels", "None of those Postiz channels exist.", 400)
-        media = await client.upload(path)
-        title = (body.title or item["title"] or "New video").strip()
-        created = await client.create_post(
-            channels=chosen,
-            caption=body.caption.strip() or title,
-            title=title,
-            media=media,
-            when=body.when,
-            date=publish_at,
-            made_with_ai=body.made_with_ai,
+    now = datetime.now(UTC)
+    async with _db(request).session_factory() as session:
+        content = await orchestration.list_publishable_content(session)
+        item = next(
+            (
+                entry
+                for entry in content
+                if entry["source_type"] == body.source_type
+                and entry["source_project_id"] == body.source_project_id
+                and (
+                    body.source_type == "longform" or entry["source_clip_id"] == body.source_clip_id
+                )
+            ),
+            None,
         )
-    except PostizError as exc:
-        return _postiz_fail(request, exc)
-    return ok(
-        {
-            "posts": created,
-            "channels": [channel["name"] for channel in chosen],
-            "when": body.when,
-            "publish_at": publish_at.isoformat(),
-        },
-        201,
-    )
+        if item is None or not item.get("media_key"):
+            return fail(request, "content_not_found", "That video has no finished render yet.", 404)
+        title = (body.title or item["title"] or "New video").strip()[:300]
+        rows = [
+            PublishQueueItem(
+                id=uuid.uuid4(),
+                platform=platform,
+                source_type=body.source_type,
+                source_project_id=body.source_project_id,
+                source_clip_id=body.source_clip_id,
+                media_key=str(item["media_key"]),
+                title=title,
+                caption=body.caption.strip() or title,
+                thumbnail_name=body.thumbnail_name,
+                publish_at=publish_at,
+                status="scheduled",
+            )
+            for platform in dict.fromkeys(body.platforms)
+        ]
+        session.add_all(rows)
+        await session.commit()
+        return ok({"items": [_queue_dict(row, now) for row in rows]}, 201)
 
 
-@router.delete("/postiz/posts/{post_id}")
-async def postiz_delete_post(post_id: str, request: Request) -> Response:
+class QueuePostedBody(BaseModel):
+    posted_url: str = Field(default="", max_length=1000)
+
+
+@router.post("/planner/{item_id}/posted")
+async def queue_mark_posted(
+    item_id: uuid.UUID, body: QueuePostedBody, request: Request
+) -> Response:
+    async with _db(request).session_factory() as session:
+        row = await session.get(PublishQueueItem, item_id)
+        if row is None:
+            return fail(request, "not_found", "That queued post no longer exists.", 404)
+        row.status = "posted"
+        row.posted_url = body.posted_url.strip() or None
+        row.posted_at = datetime.now(UTC)
+        await session.commit()
+        return ok(_queue_dict(row, datetime.now(UTC)))
+
+
+@router.delete("/planner/{item_id}")
+async def queue_delete(item_id: uuid.UUID, request: Request) -> Response:
+    async with _db(request).session_factory() as session:
+        row = await session.get(PublishQueueItem, item_id)
+        if row is not None:
+            await session.delete(row)
+            await session.commit()
+    return ok({"deleted": str(item_id)})
+
+
+@router.get("/planner/{item_id}/media")
+async def queue_media(item_id: uuid.UUID, request: Request) -> Response:
+    """The finished video file for one queued post, as a download."""
+    from fastapi.responses import FileResponse
+
+    async with _db(request).session_factory() as session:
+        row = await session.get(PublishQueueItem, item_id)
+    if row is None:
+        return fail(request, "not_found", "That queued post no longer exists.", 404)
     try:
-        await _postiz(request).delete_post(post_id)
-    except PostizError as exc:
-        return _postiz_fail(request, exc)
-    return ok({"deleted": post_id})
+        path = local_media_path(_settings(request), row.media_key)
+    except FileNotFoundError:
+        return fail(request, "media_missing", "The rendered file is missing on the server.", 409)
+    safe = "".join(c if c.isalnum() or c in " -_" else "" for c in row.title).strip() or "video"
+    return FileResponse(path, media_type="video/mp4", filename=f"{safe[:80]}.mp4")

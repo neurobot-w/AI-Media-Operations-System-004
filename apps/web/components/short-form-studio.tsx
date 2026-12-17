@@ -20,6 +20,9 @@ import {
   approveShortsClip,
   cancelShortsRender,
   createShortsProject,
+  listShortsCaptionStyles,
+  setShortsCaptionStyle,
+  type ShortsCaptionStyle,
   enqueueShortsRender,
   getShortsQa,
   getShortsReadiness,
@@ -120,6 +123,19 @@ export default function ShortFormStudio() {
   const [notice, setNotice] = useState<string | null>(null);
   const [createForm, setCreateForm] = useState({ video_project_id: "", title: "" });
   const [renderMode, setRenderMode] = useState("clip");
+  const [captionStyles, setCaptionStyles] = useState<ShortsCaptionStyle[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void listShortsCaptionStyles()
+      .then((rows) => {
+        if (!cancelled) setCaptionStyles(rows);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const [reviewNote, setReviewNote] = useState("");
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -259,6 +275,34 @@ export default function ShortFormStudio() {
             ))}
           </select>
         </div>
+        {projectId && captionStyles.length > 0 ? (
+          <div className="audio-field">
+            <label htmlFor="shorts-caption-style">Caption style</label>
+            <select
+              id="shorts-caption-style"
+              disabled={busy !== null}
+              value={projects.find((project) => project.id === projectId)?.config.caption_style ?? "auto"}
+              onChange={(event) => {
+                const next = event.target.value;
+                void run("caption-style", async () => {
+                  const updated = await setShortsCaptionStyle(projectId, next);
+                  setProjects((rows) => rows.map((row) => (row.id === updated.id ? { ...row, config: updated.config } : row)));
+                  setNotice(
+                    next === "auto"
+                      ? "Captions: the system picks the style for each clip from its words. Render again to see it."
+                      : "Caption style saved. Render again to see it.",
+                  );
+                });
+              }}
+            >
+              {captionStyles.map((style) => (
+                <option key={style.key} title={style.about} value={style.key}>
+                  {style.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        ) : null}
         <form className="audio-inline-form" onSubmit={handleCreate}>
           <div className="audio-field">
             <label htmlFor="shorts-source">Phase 7 video project id</label>

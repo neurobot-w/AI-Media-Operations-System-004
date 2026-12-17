@@ -423,63 +423,55 @@ export function stateTone(state: string): "ok" | "warn" | "bad" | "neutral" {
 }
 
 // ---------------------------------------------------------------------------
-// Postiz: posting and scheduling to every connected social channel
+// Built-in publish queue: plan what goes out, where and when. No outside service.
 // ---------------------------------------------------------------------------
 
-export interface PostizStatus {
-  configured: boolean;
-  connected: boolean;
-  api_url: string;
-  message: string | null;
-}
-
-export interface PostizChannel {
-  id: string;
+export interface QueuePlatform {
+  key: string;
   name: string;
-  platform: string;
-  picture: string | null;
-  profile: string | null;
-  disabled: boolean;
-  reconnect: boolean;
-  needs_target: boolean;
+  upload_url: string;
 }
 
-export interface PostizPost {
+export interface QueueItem {
   id: string;
-  content: string;
-  publish_date: string | null;
-  state: string;
-  url: string | null;
-  error: string | null;
-  channel: { id: string | null; name: string | null; platform: string | null; picture: string | null };
-}
-
-export interface PostizPostInput {
+  platform: string;
+  platform_name: string;
+  upload_url: string;
   source_type: "longform" | "short";
   source_project_id: string;
   source_clip_id: string | null;
-  channel_ids: string[];
-  caption: string;
   title: string;
-  when: "now" | "schedule" | "draft";
-  publish_at: string | null;
-  made_with_ai: boolean;
+  caption: string;
+  thumbnail_name: string | null;
+  publish_at: string;
+  status: "scheduled" | "ready" | "posted";
+  posted_url: string | null;
+  posted_at: string | null;
+  media_url: string;
 }
 
-export const postizApi = {
-  status: () => publishingRequest<PostizStatus>("/postiz/status"),
-  channels: () => publishingRequest<{ items: PostizChannel[] }>("/postiz/channels"),
-  connect: (platform: string, redirectUrl: string) =>
-    publishingRequest<{ url: string }>(
-      "/postiz/connect",
-      jsonInit("POST", { platform, redirect_url: redirectUrl }),
+export interface QueueItemInput {
+  source_type: "longform" | "short";
+  source_project_id: string;
+  source_clip_id: string | null;
+  platforms: string[];
+  title: string;
+  caption: string;
+  thumbnail_name: string | null;
+  publish_at: string | null;
+}
+
+export const queueApi = {
+  platforms: () => publishingRequest<{ items: QueuePlatform[] }>("/planner/platforms"),
+  list: () => publishingRequest<{ items: QueueItem[]; ready: number; scheduled: number }>("/planner"),
+  create: (input: QueueItemInput) =>
+    publishingRequest<{ items: QueueItem[] }>("/planner", jsonInit("POST", input)),
+  markPosted: (id: string, postedUrl: string) =>
+    publishingRequest<QueueItem>(
+      `/planner/${encodeURIComponent(id)}/posted`,
+      jsonInit("POST", { posted_url: postedUrl }),
     ),
-  posts: () => publishingRequest<{ items: PostizPost[] }>("/postiz/posts?days_back=7&days_ahead=60"),
-  createPost: (input: PostizPostInput) =>
-    publishingRequest<{ posts: { postId: string }[]; channels: string[]; when: string; publish_at: string }>(
-      "/postiz/posts",
-      jsonInit("POST", input),
-    ),
-  deletePost: (id: string) =>
-    publishingRequest<{ deleted: string }>(`/postiz/posts/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  remove: (id: string) =>
+    publishingRequest<{ deleted: string }>(`/planner/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  mediaUrl: (id: string) => `/api/backend/api/v1/publishing/planner/${encodeURIComponent(id)}/media`,
 };

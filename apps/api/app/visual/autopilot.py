@@ -341,7 +341,7 @@ async def _generate_still(
     scene: dict[str, Any],
     project_title: str,
 ) -> dict[str, Any]:
-    """Make a picture with Gemini when no free archive photo fits the scene."""
+    """Make a picture when no free archive photo fits: Gemini, then the free generators."""
     prompt = _image_prompt(project_title, scene)
     generated = await service.image_provider.generate(
         prompt=prompt, size="1280x720", quality="low", output_format="png"
@@ -383,10 +383,17 @@ async def _generate_still(
                     "prompt": prompt,
                     "ai_generated": True,
                     "rights_review": {
-                        "status": "provider_terms_reviewed",
-                        "note": "Made with Gemini on the paid plan; output may be used "
-                        "commercially under Google's terms. Shown as an illustration, "
-                        "never as a real photograph.",
+                        "status": "provider_terms_reviewed"
+                        if generated.provider.startswith("gemini")
+                        else "provider_terms_review_required",
+                        "note": (
+                            "Made with Gemini on the paid plan; output may be used "
+                            "commercially under Google's terms."
+                            if generated.provider.startswith("gemini")
+                            else f"Made with the free generator {generated.provider}; check "
+                            "its terms before monetising."
+                        )
+                        + " Shown as an illustration, never as a real photograph.",
                     },
                 },
             )
@@ -485,7 +492,7 @@ async def auto_produce(
                 action="generated",
                 note=(
                     f"Autopilot queued {len(queued)} scene film(s), pulled {len(stills)} free "
-                    f"archive picture(s) and made {len(generated)} with Gemini for "
+                    f"archive picture(s) and made {len(generated)} with an image generator for "
                     f"{len(scenes)} scene(s)."
                 ),
             )

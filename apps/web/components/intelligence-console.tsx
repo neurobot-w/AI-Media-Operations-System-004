@@ -80,7 +80,7 @@ import {
 import AudioProductionStudio from "@/components/audio-production-studio";
 import ResearchStudio from "@/components/research-studio";
 import ScriptStudio from "@/components/script-studio";
-import { PostizPanel } from "@/components/postiz-panel";
+import { PublishQueuePanel } from "@/components/publish-queue-panel";
 import PublishingStudio from "@/components/publishing-studio";
 import GrowthIntelligenceStudio from "@/components/growth-intelligence-studio";
 import ShortFormStudio from "@/components/short-form-studio";
@@ -174,7 +174,7 @@ const sectionMeta: Record<IntelligenceSection, { title: string; description: str
   publishing: {
     title: "Publishing & Distribution Studio",
     description:
-      "Post and schedule the final video and shorts to every channel connected in Postiz, and see what is queued or published.",
+      "Plan when the final video and its shorts go out on each platform, with the thumbnail and caption ready to post. No outside service or key.",
   },
   runs: {
     title: "Discovery Runs",
@@ -1873,9 +1873,9 @@ export default function IntelligenceConsole({ section }: { section: string }) {
       {currentSection === "shorts" ? <ShortFormStudio /> : null}
       {currentSection === "publishing" ? (
         <>
-          <PostizPanel />
+          <PublishQueuePanel />
           <details className="audio-advanced">
-            <summary>Direct platform connections and approval packages (older, needs each platform&apos;s own API)</summary>
+            <summary>Automatic upload: connect a channel with the platform&apos;s own free sign-in</summary>
             <PublishingStudio />
           </details>
         </>

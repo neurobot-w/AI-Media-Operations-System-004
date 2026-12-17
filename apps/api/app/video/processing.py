@@ -618,8 +618,11 @@ class FFmpegVideoProcessor:
                 raise VideoProcessingError("FFmpeg subtitles filter is unavailable.")
             filter_parts.append(
                 f"[{chain_label}]subtitles={subtitle_path}:"
-                f"force_style='FontName=DejaVu Sans,FontSize=14,PrimaryColour=&H00F0F0F0,"
-                "BorderStyle=1,Outline=1,Shadow=0,MarginV=30'[vsub]"
+                # Documentary captions: bold white, dark outline and a soft shadow, low
+                # in the frame and narrow enough to stay off the on-screen graphics.
+                f"force_style='FontName=DejaVu Sans,FontSize=13,Bold=1,"
+                "PrimaryColour=&H00F4F4F0,OutlineColour=&H00101010,BackColour=&H96000000,"
+                "BorderStyle=1,Outline=1.6,Shadow=1,MarginV=20,MarginL=40,MarginR=40'[vsub]"
             )
             chain_label = "vsub"
 
@@ -729,6 +732,11 @@ class FFmpegVideoProcessor:
         )
         if not output_path.is_file() or output_path.stat().st_size == 0:
             raise VideoProcessingError("FFmpeg did not produce a video file.")
+        loudness = None
+        if audio_labels:
+            loudness = self._settle_loudness(
+                executable, output_path, float(profile.settings.get("loudness_lufs", -14.0))
+            )
 
         report = self.validate_output(
             output_path,
@@ -741,6 +749,8 @@ class FFmpegVideoProcessor:
             },
         )
         report["render_seconds"] = round(time.monotonic() - started, 3)
+        if loudness:
+            report["loudness"] = loudness
         report["encoder"] = {
             "video_codec": profile.video_codec,
             "audio_codec": profile.audio_codec,
@@ -753,6 +763,108 @@ class FFmpegVideoProcessor:
                 "Rendered output failed validation: " + "; ".join(report.get("errors", [])[:5])
             )
         return report
+
+    @staticmethod
+    def _measure_loudness(executable: str, path: Path) -> tuple[float, float] | None:
+        """Integrated loudness (LUFS) and true peak (dBTP) of a finished file."""
+        try:
+            done = subprocess.run(  # noqa: S603
+                [
+                    executable,
+                    "-hide_banner",
+                    "-nostdin",
+                    "-i",
+                    str(path),
+                    "-vn",
+                    "-af",
+                    "loudnorm=print_format=json",
+                    "-f",
+                    "null",
+                    "-",
+                ],  # fmt: skip
+                capture_output=True,
+                text=True,
+                timeout=900,
+                check=False,
+            )
+            found = re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", done.stderr or "")
+            if not found:
+                return None
+            data = json.loads(found.group(0))
+            level, peak = float(data["input_i"]), float(data["input_tp"])
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            return None
+        if level != level or level in (float("inf"), float("-inf")):
+            return None
+        return level, peak
+
+    def _settle_loudness(
+        self, executable: str, output_path: Path, target: float
+    ) -> dict[str, Any] | None:
+        """Bring the finished master onto its loudness target.
+
+        The streaming normaliser in the render follows the programme as it goes, so a
+        film with deliberate silences can leave up to a few LU off target. This measures
+        the real file and applies one fixed gain (picture untouched), with a limiter
+        holding the peaks when the gain would push them past -1 dBTP.
+        """
+        measured = self._measure_loudness(executable, output_path)
+        if measured is None:
+            return None
+        level, peak = measured
+        gain = max(-12.0, min(target - level, 6.0))
+        # Gain past the peak headroom is caught by a limiter rather than given up.
+        limiter = ",alimiter=limit=0.89:level=disabled" if gain > -1.0 - peak else ""
+        result: dict[str, Any] = {
+            "target_lufs": target,
+            "measured_lufs": round(level, 2),
+            "true_peak_dbtp": round(peak, 2),
+            "gain_db": 0.0,
+        }
+        if abs(target - level) <= 0.4 or abs(gain) < 0.2:
+            return result
+        fixed = output_path.with_name(f"{output_path.stem}.level{output_path.suffix}")
+        try:
+            subprocess.run(  # noqa: S603
+                [
+                    executable,
+                    "-hide_banner",
+                    "-nostdin",
+                    "-y",
+                    "-i",
+                    str(output_path),
+                    "-map",
+                    "0",
+                    "-c:v",
+                    "copy",
+                    "-af",
+                    f"volume={gain:.2f}dB{limiter}",
+                    "-c:a",
+                    "aac",
+                    "-b:a",
+                    "192k",
+                    "-movflags",
+                    "+faststart",
+                    str(fixed),
+                ],  # fmt: skip
+                capture_output=True,
+                timeout=900,
+                check=True,
+            )
+            after = self._measure_loudness(executable, fixed)
+            if after is None or not fixed.is_file() or fixed.stat().st_size == 0:
+                raise OSError("level pass produced nothing")
+            fixed.replace(output_path)
+            result.update(
+                {
+                    "gain_db": round(gain, 2),
+                    "measured_lufs": round(after[0], 2),
+                    "true_peak_dbtp": round(after[1], 2),
+                }
+            )
+        except (OSError, subprocess.SubprocessError):
+            fixed.unlink(missing_ok=True)
+        return result
 
     def _segment_source(
         self,

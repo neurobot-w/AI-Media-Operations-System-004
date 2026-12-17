@@ -387,3 +387,31 @@ class PublishingSettings(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now(), onupdate=_client_updated_at
     )
+
+
+class PublishQueueItem(Base):
+    """One planned post in the built-in queue (no outside scheduling service).
+
+    The queue holds what goes out, where and when. At the planned time the item becomes
+    "ready": the video, its thumbnail and its caption are one click away, and the item
+    is marked posted with the link once it is up.
+    """
+
+    __tablename__ = "publish_queue_items"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    platform: Mapped[str] = mapped_column(String(40), nullable=False)
+    source_type: Mapped[str] = mapped_column(String(24), nullable=False)
+    source_project_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_clip_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    media_key: Mapped[str] = mapped_column(String(1000), nullable=False)
+    title: Mapped[str] = mapped_column(String(300), nullable=False, default="")
+    caption: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    thumbnail_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    publish_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="scheduled")
+    posted_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    posted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
