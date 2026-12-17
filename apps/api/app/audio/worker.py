@@ -18,6 +18,7 @@ from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging
 from app.database.engine import Database
 from app.models.audio import AudioCue, AudioJob, AudioNarration, AudioProject
+from app.orchestration import handoff
 
 logger = logging.getLogger(__name__)
 
@@ -229,6 +230,17 @@ class AudioBackgroundWorker:
                     )
             finally:
                 await service.close()
+        await self._hand_off(claim.job_id)
+
+    async def _hand_off(self, job_id: uuid.UUID) -> None:
+        """Approve finished audio automatically and start video editing when both are ready."""
+        try:
+            outcome = await handoff.after_audio_job(self.database, self.settings, job_id)
+        except Exception:
+            logger.exception("audio_handoff_failed", extra={"job_id": str(job_id)})
+            return
+        if "skipped" not in outcome:
+            logger.info("audio_handoff", extra={"job_id": str(job_id), "outcome": outcome})
 
     async def _finish_cancelled(self, job_id: uuid.UUID) -> None:
         async with self.database.session_factory() as session:

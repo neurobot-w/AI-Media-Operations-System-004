@@ -208,6 +208,9 @@ class Settings(BaseSettings):
     audio_max_project_cost_usd: float | None = Field(default=None, ge=0)
     audio_require_unknown_cost_confirmation: bool = True
     audio_worker_enabled: bool = False
+    # Approve finished visuals and audio automatically and start video editing; a person
+    # approves only the final video.
+    pipeline_auto_approve: bool = True
     audio_worker_poll_seconds: float = Field(default=3, ge=1, le=60)
     audio_worker_lease_seconds: int = Field(default=300, ge=30, le=3600)
     audio_worker_max_attempts: int = Field(default=2, ge=1, le=5)

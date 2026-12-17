@@ -17,6 +17,7 @@ from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging
 from app.database.engine import Database
 from app.models import VisualRenderJob
+from app.orchestration import handoff
 from app.visual.providers import ImageProviderError
 from app.visual.renderers import RenderCancelled, RendererUnavailable, RenderFailed
 from app.visual.service import VisualConflict, VisualNotFound, VisualProductionService
@@ -144,7 +145,18 @@ class VisualRenderWorker:
                 await cancellation_watch
             self._active_count = max(0, self._active_count - 1)
             await self._write_worker_heartbeat("idle")
+        await self._hand_off(claim.job_id)
         return True
+
+    async def _hand_off(self, job_id: uuid.UUID) -> None:
+        """Approve the visuals once the last scene is done and start video editing."""
+        try:
+            outcome = await handoff.after_visual_job(self.service, job_id)
+        except Exception:
+            logger.exception("visual_handoff_failed", extra={"job_id": str(job_id)})
+            return
+        if "skipped" not in outcome:
+            logger.info("visual_handoff", extra={"job_id": str(job_id), "outcome": outcome})
 
     async def _watch_cancellation(
         self,
