@@ -167,3 +167,24 @@ It ends with the style QC report. Run it with:
   scene pipeline.
 - Style QC compares measured statistics. It does not judge storytelling, and it does not
   match frames or shot sequences.
+
+## Per-video creative direction
+
+The profile fixes the grammar every video shares (grade, pacing, captions, transitions).
+`app/visual/direction.py` gives each video its own brief on top of it, stored on the visual
+project as `config.creative_brief`:
+
+- **motif** scored from the script (human, cartographic, cosmic, industrial, technical, archive);
+- **accent** colour, the one colour kept through the black-and-white grade;
+- **signature graphics** that lead: 2D crowds of people, 3D terrain fly-overs, 3D figure towers
+  (`app/visual/scenery.py`), plus globes, date cards and documents;
+- **picture treatment** rotation (parallax, dealt prints, callouts) and the **AI illustration style**.
+
+A new brief reads the last three projects' briefs and moves away from their accent and lead
+graphic, so consecutive videos never look the same. Autopilot gathers up to three archive
+pictures per scene and adds one illustration in the brief's style.
+
+Thumbnails use one or two words in three looks: split white and red words, a grainy
+black-and-white picture with a hand-drawn red circle and worn red type, and one huge 3D word with
+a falling red line and a cut-out subject. They are built from the scene films and pictures, which
+carry no burned captions.

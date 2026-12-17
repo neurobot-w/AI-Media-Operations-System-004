@@ -2116,6 +2116,26 @@ class VideoEditingService:
                     }
                 )
             spoken += len(str(block.text).split())
+        # Scene films and pictures carry no burned captions, so thumbnails are built on
+        # them first; the finished film is the fallback.
+        clean_sources: list[str] = []
+        if project.visual_project_id is not None:
+            rows = await self.db.scalars(
+                select(VisualAsset)
+                .where(
+                    VisualAsset.visual_project_id == project.visual_project_id,
+                    VisualAsset.storage_key.is_not(None),
+                    VisualAsset.asset_type.in_(("video", "image")),
+                )
+                .order_by(VisualAsset.created_at)
+                .limit(24)
+            )
+            root = Path(str(self.settings.visual_storage_root))
+            clean_sources = [
+                str(root / str(row.storage_key))
+                for row in rows
+                if (root / str(row.storage_key)).is_file()
+            ]
         work_dir = local_work_dir(self.settings, f"presentation-{project.id}")
         video_path: Path | None = None
         try:
@@ -2130,6 +2150,7 @@ class VideoEditingService:
                 title=str(project.title),
                 script=script,
                 chapters=chapters,
+                sources=clean_sources,
             )
         finally:
             shutil.rmtree(work_dir, ignore_errors=True)
@@ -2475,6 +2496,9 @@ class VideoEditingService:
             )
             return {"status": "cancelled"}
         except (VideoProcessingError, TimelineError) as exc:
+            # The reason goes in the log line itself: structured extras are not shown by
+            # the platform log view, and an unexplained failure cannot be fixed.
+            logger.warning("video_render_failed job=%s: %s", job_id, str(exc)[:1500])
             await self.db.rollback()
             await self._finish_job(
                 job_id,

@@ -91,7 +91,9 @@ async function proxy(request: NextRequest, context: RouteContext): Promise<Respo
       ...(streamed ? { duplex: "half" } : {}),
       cache: "no-store",
       redirect: "manual",
-      signal: AbortSignal.timeout(streamed ? 900_000 : 20_000),
+      // Autopilot calls plan a whole phase (search, download, queue renders) before they
+      // answer; cutting them at 20 s left half-built visual projects behind.
+      signal: AbortSignal.timeout(streamed ? 900_000 : path.at(-1) === "autopilot" ? 180_000 : 20_000),
     } as RequestInit);
     const responseHeaders = new Headers();
     for (const name of [

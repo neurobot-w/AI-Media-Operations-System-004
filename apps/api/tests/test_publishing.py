@@ -105,12 +105,16 @@ async def seed_longform(app: Any) -> dict[str, Any]:
     now = _utcnow()
     project_id = uuid.uuid4()
     job_id = uuid.uuid4()
+    # Real upstream rows: foreign keys are enforced in tests as in Postgres.
+    from tests.test_video_editing import seed_video_fixture
+
+    upstream = await seed_video_fixture(app, scene_count=1)
     async with app.state.database.session_factory() as session:
         session.add(
             VideoProject(
                 id=project_id,
-                script_project_id=uuid.uuid4(),
-                script_version_id=uuid.uuid4(),
+                script_project_id=upstream["script_project_id"],
+                script_version_id=upstream["script_version_id"],
                 title="Publishing test documentary",
                 status="approved",
                 created_at=now,

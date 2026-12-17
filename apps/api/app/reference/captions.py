@@ -24,30 +24,35 @@ def _ass_colour(rgb: Any, alpha: int = 0) -> str:
 
 
 def force_style(captions: dict[str, Any] | None) -> str:
-    """ASS overrides for the subtitles filter; empty input gives the house style."""
+    """ASS overrides for the subtitles filter.
+
+    Captions sit in the middle of the frame, medium-small, so they read without covering
+    the picture's subject or pulling the eye off it. A profile can still ask for the old
+    lower-third placement with ``layout: bottom``.
+    """
     c = dict(captions or {})
-    if not c:
-        return (
-            "FontName=DejaVu Sans,FontSize=13,Bold=1,"
-            "PrimaryColour=&H00F4F4F0,OutlineColour=&H00101010,BackColour=&H96000000,"
-            "BorderStyle=1,Outline=1.6,Shadow=1,MarginV=20,MarginL=40,MarginR=40"
-        )
-    size = float(c.get("size") or 0.036)  # line height as a share of frame height
+    size = float(c.get("size") or 0.034)  # line height as a share of frame height
+    size = min(max(size, 0.026), 0.042)  # medium to small, never a headline
     font_size = max(8, round(size * _ASS_HEIGHT / 1.15))
-    bottom = float(c.get("position_y") or 0.9)  # bottom edge of the caption
-    margin_v = max(4, round((1.0 - min(max(bottom, 0.5), 0.99)) * _ASS_HEIGHT))
-    bold = 1 if str(c.get("weight") or "bold") == "bold" else 0
+    bold = 1 if str(c.get("weight") or "regular") == "bold" else 0
     box = str(c.get("box") or "outline")
     if box == "box":
         border = "BorderStyle=3,Outline=2,Shadow=0,BackColour=&H64000000"
     elif box == "none":
-        border = "BorderStyle=1,Outline=0.6,Shadow=0.6,BackColour=&H96000000"
+        border = "BorderStyle=1,Outline=0.8,Shadow=0.8,BackColour=&H96000000"
     else:
-        border = "BorderStyle=1,Outline=1.6,Shadow=1,BackColour=&H96000000"
+        border = "BorderStyle=1,Outline=1.2,Shadow=0.8,BackColour=&H96000000"
+    if str(c.get("layout") or "center") == "bottom":
+        bottom = float(c.get("position_y") or 0.9)  # bottom edge of the caption
+        margin_v = max(4, round((1.0 - min(max(bottom, 0.5), 0.99)) * _ASS_HEIGHT))
+        placement = f"Alignment=2,MarginV={margin_v}"
+    else:
+        # SRT styles use the legacy SSA numbering, where 10 is the middle of the frame.
+        placement = "Alignment=10,MarginV=0"
     return (
         f"FontName=DejaVu Sans,FontSize={font_size},Bold={bold},"
         f"PrimaryColour={_ass_colour(c.get('colour'))},OutlineColour=&H00101010,"
-        f"{border},Alignment=2,MarginV={margin_v},MarginL=60,MarginR=60"
+        f"{border},{placement},MarginL=90,MarginR=90,WrapStyle=0"
     )
 
 
@@ -110,4 +115,72 @@ def rechunk_srt(text: str, max_words: int, case: str = "sentence") -> str:
             number += 1
             out.append(f"{number}\n{_stamp(t)} --> {_stamp(t + span)}\n{line}\n")
             t += span
+    return "\n".join(out)
+
+
+_SENTENCE_END = (".", "?", "!", ";")
+
+
+def _split_long(words: list[tuple[str, float, float]], max_words: int):
+    """Halve a long sentence at the comma nearest its middle (else the middle word)."""
+    if len(words) <= max_words:
+        return [words]
+    middle = len(words) / 2
+    commas = [i + 1 for i, w in enumerate(words[:-1]) if w[0][-1:] in {",", ":", "\u2014"}]
+    cut = min(commas, key=lambda i: abs(i - middle)) if commas else round(middle)
+    if commas and abs(cut - middle) > len(words) / 3:
+        cut = round(middle)
+    cut = min(max(cut, 1), len(words) - 1)
+    return _split_long(words[:cut], max_words) + _split_long(words[cut:], max_words)
+
+
+def sentence_srt(text: str, max_words: int = 14, min_words: int = 4) -> str:
+    """Re-cut subtitles so each caption is one sentence.
+
+    Words keep the timing of the cue they came from (shared by length inside it), then
+    are regrouped at sentence ends. A sentence longer than ``max_words`` is split at its
+    most natural comma; a fragment shorter than ``min_words`` joins its neighbour, so a
+    caption is never a lone word and never a paragraph.
+    """
+    timed: list[tuple[str, float, float]] = []
+    for match in _CUE.finditer(text.replace("\r\n", "\n")):
+        start, end = _seconds(match.group(2)), _seconds(match.group(3))
+        words = match.group(4).split()
+        if not words or end <= start:
+            continue
+        total = sum(len(w) + 1 for w in words)
+        t = start
+        for word in words:
+            span = (end - start) * (len(word) + 1) / total
+            timed.append((word, t, t + span))
+            t += span
+    sentences: list[list[tuple[str, float, float]]] = []
+    current: list[tuple[str, float, float]] = []
+    for item in timed:
+        current.append(item)
+        if item[0].rstrip("\"'\u201d)")[-1:] in _SENTENCE_END:
+            sentences.append(current)
+            current = []
+    if current:
+        sentences.append(current)
+    pieces: list[list[tuple[str, float, float]]] = []
+    for sentence in sentences:
+        parts = _split_long(sentence, max_words)
+        for part in parts:
+            short = len(part) < min_words
+            if short and pieces and len(pieces[-1]) + len(part) <= max_words + 2:
+                pieces[-1] = pieces[-1] + part
+            else:
+                pieces.append(list(part))
+    # a short opener joins the caption after it
+    merged: list[list[tuple[str, float, float]]] = []
+    for piece in pieces:
+        if merged and len(merged[-1]) < min_words and len(merged[-1]) + len(piece) <= max_words + 2:
+            merged[-1] = merged[-1] + piece
+        else:
+            merged.append(piece)
+    out = []
+    for number, piece in enumerate(merged, start=1):
+        line = " ".join(w for w, _, _ in piece)
+        out.append(f"{number}\n{_stamp(piece[0][1])} --> {_stamp(piece[-1][2])}\n{line}\n")
     return "\n".join(out)

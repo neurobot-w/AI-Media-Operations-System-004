@@ -151,10 +151,30 @@ def test_captions_follow_the_profile() -> None:
     assert all(len(x.split()) <= 5 for x in lines) and len(lines) >= 3
     assert chunked.splitlines()[1].startswith("00:00:01,000")
     style = captions.force_style(
-        {"position_y": 0.9, "size": 0.046, "weight": "regular", "box": "none"}
+        {"layout": "bottom", "position_y": 0.9, "size": 0.046, "weight": "regular", "box": "none"}
     )
     assert "Bold=0" in style and "MarginV=29" in style
-    assert "Bold=1" in captions.force_style(None)
+    house = captions.force_style(None)
+    assert "Alignment=10" in house and "FontSize=9" in house
+
+
+def test_burned_captions_are_one_sentence_at_a_time() -> None:
+    srt = (
+        "1\n00:00:01,000 --> 00:00:06,000\n"
+        "On 27 August 1883 the island tore itself apart. Ships\n\n"
+        "2\n00:00:06,000 --> 00:00:12,000\n"
+        "far out at sea heard it. The sound of the eruption, the loudest in recorded "
+        "history, was heard four thousand kilometres away in Perth.\n"
+    )
+    lines = [
+        x
+        for x in captions.sentence_srt(srt).splitlines()
+        if x and "-->" not in x and not x.isdigit()
+    ]
+    assert lines[0] == "On 27 August 1883 the island tore itself apart."
+    assert lines[1] == "Ships far out at sea heard it."
+    assert all(4 <= len(x.split()) <= 16 for x in lines)
+    assert len(lines) == 4  # the 20-word sentence is split at its comma
 
 
 async def _service(app: Any, tmp_path: Path) -> ReferenceService:
@@ -211,7 +231,15 @@ async def test_reference_api_upload_analyse_profile_and_assign(
     )
     assert bad.status_code == 404
     profile_id = done["summary"]["profile_id"]
-    project = uuid.uuid4()
+    from tests.test_video_editing import seed_video_fixture
+
+    missing = await client.put(
+        f"/api/v1/reference/projects/{uuid.uuid4()}/profile",
+        json={"style_profile_id": profile_id},
+        headers=admin_headers,
+    )
+    assert missing.status_code == 404
+    project = (await seed_video_fixture(app, scene_count=1))["visual_project_id"]
     refused = await client.put(
         f"/api/v1/reference/projects/{project}/profile",
         json={"style_profile_id": profile_id},

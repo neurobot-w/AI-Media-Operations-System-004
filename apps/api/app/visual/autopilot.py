@@ -25,10 +25,12 @@ from app.models import (
     VisualApprovalEvent,
     VisualAsset,
     VisualAssetSource,
+    VisualProject,
     VisualStyleVersion,
 )
 from app.reference.service import ReferenceService
 from app.schemas.visual import AssetReviewIn
+from app.visual.direction import CreativeBrief, build_brief
 from app.visual.look import Look
 from app.visual.origins import MAX_SCENE_SECONDS, music_mood, plan_beats
 from app.visual.providers import ImageProviderError
@@ -234,6 +236,7 @@ async def _download_still(
     scene: dict[str, Any],
     query: str,
     unavailable_sources: set[str] | None = None,
+    exclude: set[str] | None = None,
 ) -> dict[str, Any] | None:
     usable, unavailable = await service.free_archive.search(query, limit=6)
     if unavailable_sources is not None:
@@ -244,7 +247,11 @@ async def _download_still(
         c for c in usable if not words or words & set(re.findall(r"[a-z]+", c.title.casefold()))
     ]
     usable.sort(key=lambda c: service._candidate_score(c, query), reverse=True)
+    if exclude is not None:
+        usable = [c for c in usable if str(c.file_url) not in exclude]
     for candidate in usable[:3]:
+        if exclude is not None:
+            exclude.add(str(candidate.file_url))
         try:
             async with httpx.AsyncClient(
                 timeout=httpx.Timeout(20),
@@ -325,9 +332,22 @@ async def _download_still(
     return None
 
 
-def _image_prompt(project_title: str, scene: dict[str, Any]) -> str:
-    """A prompt for the house look: one plain object or place, never a real person's face."""
+def _image_prompt(
+    project_title: str, scene: dict[str, Any], brief: CreativeBrief | None = None
+) -> str:
+    """A prompt for the house look: one plain object or place, never a real person's face.
+
+    With a creative brief the picture follows this video's direction instead: 2D or 3D
+    people, environments or objects in the brief's style, so each video's illustrations
+    look like that video and not like every other one.
+    """
     subject = _keywords(scene["title"], scene["visual_intention"], limit=6) or project_title
+    if brief is not None:
+        return brief.ai_prompt(
+            f"Documentary illustration about {project_title}: {subject}. "
+            "Anonymous figures only, no recognisable real people, no letters, no logos, "
+            "no watermarks"
+        )
     return (
         f"A single photorealistic 3D render for a documentary about {project_title}: "
         f"{subject}. One clear object or place on a dark matte table or in a dark room, "
@@ -342,9 +362,10 @@ async def _generate_still(
     project_id: uuid.UUID,
     scene: dict[str, Any],
     project_title: str,
+    brief: CreativeBrief | None = None,
 ) -> dict[str, Any]:
-    """Make a picture when no free archive photo fits: Gemini, then the free generators."""
-    prompt = _image_prompt(project_title, scene)
+    """Make a picture for the scene: Gemini, then the free generators."""
+    prompt = _image_prompt(project_title, scene, brief)
     generated = await service.image_provider.generate(
         prompt=prompt, size="1280x720", quality="low", output_format="png"
     )
@@ -404,6 +425,39 @@ async def _generate_still(
     return {"id": str(asset_id), "key": storage_key, "title": "Illustration"}
 
 
+async def _creative_brief(
+    service: VisualProductionService, project_id: uuid.UUID, scenes: list[dict[str, Any]]
+) -> CreativeBrief:
+    """This video's direction, kept on the project so a re-run keeps its look.
+
+    A new brief reads the briefs of the last few projects and steers away from their
+    accent, motif and lead graphic.
+    """
+    async with service.database.session_factory() as session:
+        project = await service._project(session, project_id)
+        config = dict(project.config or {})
+        existing = CreativeBrief.from_dict(config.get("creative_brief"))
+        if existing is not None:
+            return existing
+        rows = await session.execute(
+            select(VisualProject.config)
+            .where(VisualProject.id != project.id)
+            .order_by(VisualProject.created_at.desc())
+            .limit(3)
+        )
+        previous = [
+            dict(c.get("creative_brief") or {})
+            for c in rows.scalars()
+            if isinstance(c, dict) and c.get("creative_brief")
+        ][::-1]
+        text = " ".join(str(s.get("narration") or "") for s in scenes)
+        brief = build_brief(str(project.id), project.title or "", text, previous)
+        config["creative_brief"] = brief.to_dict()
+        project.config = config
+        await session.commit()
+    return brief
+
+
 async def auto_produce(
     service: VisualProductionService,
     project_id: uuid.UUID,
@@ -417,6 +471,7 @@ async def auto_produce(
     profile = await ReferenceService(service.database, service.settings).resolve(project_id)
     look = Look.from_profile(profile) if profile else None
     wpm = float(((profile or {}).get("audio") or {}).get("narration_wpm") or 150)
+    brief = await _creative_brief(service, project_id, scenes)
     async with service.database.session_factory() as session:
         project = await service._project(session, project_id)
         project_title = project.title
@@ -430,24 +485,35 @@ async def auto_produce(
     bare = 0
     for scene in scenes:
         pictures = list(scene["stills"])
-        if include_archival and not pictures:
+        seen_files: set[str] = set()
+        if include_archival and len(pictures) < brief.pictures_per_scene:
             scene_terms = _keywords(scene["title"], scene["visual_intention"], limit=3)
             intention = _keywords(scene["visual_intention"], limit=4)
             short = " ".join(intention.split()[:2])
             wanted = (intention, short, f"{subject} {scene_terms}".strip(), subject)
             for query in [q for q in dict.fromkeys(wanted) if q]:
+                if len(pictures) >= brief.pictures_per_scene:
+                    break
                 try:
-                    found = await _download_still(service, project_id, scene, query, down)
+                    found = await _download_still(
+                        service, project_id, scene, query, down, exclude=seen_files
+                    )
                 except Exception as exc:  # archive search is a bonus, never a blocker
                     notes.append(f"{scene['title']}: archive search failed ({type(exc).__name__})")
                     break
                 if found:
                     pictures.append(found)
                     stills.append(found["id"])
-                    break
-        if not pictures and service.image_provider.configured and gemini_refusal is None:
+        # Every scene also gets an illustration in this video's own style (2D/3D people,
+        # places or objects), so a scene is never only one archive photo and text.
+        if (
+            brief.ai_per_scene
+            and len(pictures) < brief.pictures_per_scene + brief.ai_per_scene
+            and service.image_provider.configured
+            and gemini_refusal is None
+        ):
             try:
-                made = await _generate_still(service, project_id, scene, project_title)
+                made = await _generate_still(service, project_id, scene, project_title, brief)
                 pictures.append(made)
                 generated.append(made["id"])
             except ImageProviderError as exc:
@@ -472,6 +538,7 @@ async def auto_produce(
                 seconds=seconds,
                 sources=scene.get("sources") or [],
                 look=look,
+                brief=brief.to_dict(),
             )
             job = await service.enqueue_origins_scene(
                 project_id=project_id,
@@ -481,6 +548,7 @@ async def auto_produce(
                 source_asset_ids=[p["id"] for p in pictures],
                 music_mood=music_mood(scene["narration"], opens_chapter=scene["opens_chapter"]),
                 look=look.to_dict() if look else None,
+                brief=brief.to_dict(),
             )
             queued.append(str(job.id))
     if down:
@@ -514,6 +582,7 @@ async def auto_produce(
         "archival_stills_added": len(stills),
         "generated_images": len(generated),
         "style_auto_approved": style_auto_approved,
+        "creative_brief": brief.to_dict(),
         "notes": notes[:10],
     }
 

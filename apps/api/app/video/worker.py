@@ -250,7 +250,9 @@ class VideoRenderWorkerLoop:
 
         status = str(result.get("status") or "failed")
         logger.info(
-            "video_render_finished",
+            "video_render_finished job=%s status=%s",
+            claim.job_id,
+            status,
             extra={"job_id": str(claim.job_id), "status": status},
         )
         if status == "completed":

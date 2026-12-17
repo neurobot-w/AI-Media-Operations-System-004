@@ -129,8 +129,11 @@ render:
   kind_weights: {}
 captions:
   burn_in: true
+  layout: center
+  mode: sentence
+  sentence_max_words: 14
   position_y: 0.898
-  size: 0.046
+  size: 0.034
   max_words: 4
   case: sentence
   weight: regular
