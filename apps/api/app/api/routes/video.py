@@ -743,6 +743,54 @@ async def get_video_package_file(
 # ---------------------------------------------------------------- approvals
 
 
+@router.get("/projects/{project_id}/presentation")
+async def get_video_presentation(
+    project_id: uuid.UUID, service: VideoEditingService = VideoService
+) -> dict[str, Any]:
+    """Thumbnail options and upload captions for the finished film (empty until made)."""
+    try:
+        return await service.get_presentation(project_id)
+    except Exception as exc:
+        _raise_video_error(exc)
+        raise
+
+
+@router.post("/projects/{project_id}/presentation")
+async def build_video_presentation(
+    project_id: uuid.UUID, service: VideoEditingService = VideoService
+) -> dict[str, Any]:
+    try:
+        return await service.build_presentation(project_id)
+    except Exception as exc:
+        _raise_video_error(exc)
+        raise
+
+
+@router.post("/projects/{project_id}/presentation/choice")
+async def choose_video_presentation(
+    project_id: uuid.UUID,
+    payload: dict[str, Any],
+    service: VideoEditingService = VideoService,
+) -> dict[str, Any]:
+    try:
+        return await service.choose_presentation(project_id, payload)
+    except Exception as exc:
+        _raise_video_error(exc)
+        raise
+
+
+@router.get("/projects/{project_id}/presentation/{name}")
+async def download_video_thumbnail(
+    project_id: uuid.UUID, name: str, service: VideoEditingService = VideoService
+) -> RawResponse:
+    try:
+        data = await service.read_presentation_file(project_id, name)
+    except Exception as exc:
+        _raise_video_error(exc)
+        raise
+    return RawResponse(content=data, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
 @router.get("/projects/{project_id}/approvals", response_model=VideoApprovalListOut)
 async def list_video_approvals(
     project_id: uuid.UUID, service: VideoEditingService = VideoService

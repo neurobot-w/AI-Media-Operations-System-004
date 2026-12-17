@@ -106,23 +106,135 @@ def write_caption_files(
     return {"srt": str(srt_path), "vtt": str(vtt_path)}
 
 
-def caption_style(profile_spec: dict[str, Any]) -> dict[str, Any]:
-    """Burn-in style derived from the platform's safe zones (deterministic)."""
+# Burn-in looks for vertical clips. Sizes are libass units on its 288-line canvas.
+CAPTION_STYLES: dict[str, dict[str, Any]] = {
+    "bold_pop": {
+        "label": "Bold pop",
+        "about": "Two or three big white capitals at a time, heavy black outline.",
+        "font_size": 21, "primary_colour": "&H00FFFFFF", "outline_colour": "&H00000000",
+        "outline": 3, "shadow": 0, "border_style": 1, "words_per_cue": 3, "uppercase": True,
+        "position": 0.34,
+    },
+    "highlight": {
+        "label": "Yellow highlight",
+        "about": "Short yellow capitals, the house highlighter colour.",
+        "font_size": 20, "primary_colour": "&H002CC8FF", "outline_colour": "&H00000000",
+        "outline": 3, "shadow": 0, "border_style": 1, "words_per_cue": 2, "uppercase": True,
+        "position": 0.34,
+    },
+    "boxed": {
+        "label": "Boxed",
+        "about": "White text on a dark box; stays readable over busy pictures.",
+        "font_size": 16, "primary_colour": "&H00FFFFFF", "outline_colour": "&HC0100C0A",
+        "outline": 4, "shadow": 0, "border_style": 3, "words_per_cue": 5, "uppercase": False,
+        "position": 0.26,
+    },
+    "minimal": {
+        "label": "Minimal",
+        "about": "A quiet full sentence low in the frame, for calm passages.",
+        "font_size": 13, "primary_colour": "&H00FFFFFF", "outline_colour": "&H00000000",
+        "outline": 2, "shadow": 1, "border_style": 1, "words_per_cue": 0, "uppercase": False,
+        "position": 0.16,
+    },
+}  # fmt: skip
+
+
+def pick_caption_style(text: str, *, seconds: float = 0.0) -> str:
+    """Choose the look from the words themselves.
+
+    Fast, punchy clips get big popping words; figures and dates get the highlighter;
+    long measured sentences sit in a box so they can be read; slow passages stay quiet.
+    """
+    words = text.split()
+    if not words:
+        return "bold_pop"
+    pace = len(words) / seconds if seconds > 0 else 2.6
+    digits = sum(1 for word in words if any(char.isdigit() for char in word))
+    sentences = max(sum(text.count(mark) for mark in ".!?"), 1)
+    if digits / len(words) >= 0.04:
+        return "highlight"
+    if len(words) / sentences > 22:
+        return "boxed"
+    if pace < 1.9:
+        return "minimal"
+    return "bold_pop"
+
+
+def caption_style(
+    profile_spec: dict[str, Any], *, text: str = "", seconds: float = 0.0
+) -> dict[str, Any]:
+    """Burn-in style: the chosen look, placed inside the platform's safe zones."""
     safe = profile_spec.get("safe_zones") or {}
     bottom_pct = float(safe.get("bottom_pct") or 0.15)
-    margin_v = max(40, int(1920 * bottom_pct * 0.55))
+    key = str(profile_spec.get("caption_style_key") or "auto")
+    if key not in CAPTION_STYLES:
+        key = pick_caption_style(text, seconds=seconds)
+    look = CAPTION_STYLES[key]
+    # libass lays SRT out on a 288-line canvas. Punchy styles sit in the lower third,
+    # clear of the subject's face; every style stays above the platform's own buttons.
+    margin_v = int(288 * max(float(look["position"]), bottom_pct + 0.03))
     return {
-        "font_size": 14,
-        "primary_colour": "&H00FFFFFF",
-        "outline_colour": "&H00000000",
-        "outline": 2,
-        "shadow": 1,
+        "key": key,
+        "label": look["label"],
+        "font_size": look["font_size"],
+        "primary_colour": look["primary_colour"],
+        "outline_colour": look["outline_colour"],
+        "outline": look["outline"],
+        "shadow": look["shadow"],
+        "border_style": look["border_style"],
         "alignment": 2,  # bottom-center
         "margin_v": margin_v,
-        "margin_l": 60,
-        "margin_r": 60,
+        "margin_l": 30,
+        "margin_r": 30,
         "bold": 1,
+        "words_per_cue": look["words_per_cue"],
+        "uppercase": look["uppercase"],
     }
+
+
+def style_units(units: list[CaptionUnit], style: dict[str, Any]) -> list[CaptionUnit]:
+    """Re-cut sentence captions into the short bursts a punchy style needs.
+
+    Each burst keeps its share of the sentence's time by length, so words appear about
+    when they are spoken.
+    """
+    size = int(style.get("words_per_cue") or 0)
+    upper = bool(style.get("uppercase"))
+    output: list[CaptionUnit] = []
+    for unit in units:
+        words = unit.text.split()
+        if size <= 0 or len(words) <= size:
+            text = unit.text.upper() if upper else unit.text
+            output.append(
+                CaptionUnit(
+                    unit.start_frame, unit.end_frame, text, unit.source_sentence_index, unit.source
+                )
+            )
+            continue
+        groups = [" ".join(words[i : i + size]) for i in range(0, len(words), size)]
+        total = sum(len(group) for group in groups) or 1
+        span = unit.end_frame - unit.start_frame
+        cursor = unit.start_frame
+        spent = 0
+        for number, group in enumerate(groups):
+            spent += len(group)
+            end = (
+                unit.end_frame
+                if number == len(groups) - 1
+                else (unit.start_frame + round(span * spent / total))
+            )
+            if end > cursor:
+                output.append(
+                    CaptionUnit(
+                        cursor,
+                        end,
+                        group.upper().strip(",.") if upper else group,
+                        unit.source_sentence_index,
+                        unit.source,
+                    )
+                )
+                cursor = end
+    return output
 
 
 def validate_captions(
@@ -198,6 +310,8 @@ def burn_in_chain(srt_path: Path, style: dict[str, Any]) -> str:
         f"OutlineColour={style['outline_colour']},"
         f"Outline={style['outline']},"
         f"Shadow={style['shadow']},"
+        f"BorderStyle={style.get('border_style', 1)},"
+        "FontName=DejaVu Sans,"
         f"Alignment={style['alignment']},"
         f"MarginV={style['margin_v']},"
         f"MarginL={style['margin_l']},"

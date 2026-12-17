@@ -78,6 +78,7 @@ export function createShortsProject(input: {
   target_platforms?: string[];
   duration_band_seconds?: number[];
   candidate_count?: number;
+  caption_style?: string;
 }): Promise<ShortsProject> {
   return send<ShortsProject>("/projects", input);
 }
@@ -223,4 +224,18 @@ export interface ShortsClip {
 
 export function listShortsClips(projectId: string): Promise<ShortsClip[]> {
   return shortsRequest<ShortsClip[]>(`/projects/${projectId}/clips`);
+}
+
+export interface ShortsCaptionStyle {
+  key: string;
+  label: string;
+  about: string;
+}
+
+export function listShortsCaptionStyles(): Promise<ShortsCaptionStyle[]> {
+  return shortsRequest<ShortsCaptionStyle[]>("/caption-styles");
+}
+
+export function setShortsCaptionStyle(projectId: string, captionStyle: string): Promise<ShortsProject> {
+  return send<ShortsProject>(`/projects/${projectId}/caption-style`, { caption_style: captionStyle });
 }

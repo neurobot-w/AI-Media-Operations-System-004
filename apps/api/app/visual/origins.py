@@ -1,86 +1,154 @@
-"""The house look: a dark "case file" documentary built from simple images and motion graphics.
+"""The house look: a dark "case file" documentary built from sources and motion graphics.
 
-Every scene is a short film of beats on a near-black frame with one amber accent:
-typed quotes, black-and-white framed photos with small labels, big number counters,
-split-flap years, timelines, typed names and chapter cards. Elements arrive one at a
-time while the camera pushes in slowly. Nothing here needs stock footage.
+Every scene is a short film of three-to-five second beats on a charcoal frame with a
+yellow highlighter and a red accent: documents with a highlighter sweep and the rest of
+the page blurred, source headline cards, maps with glowing routes, layered photographs
+that drift in depth, typed quotes, counters, timelines and chapter cards. The camera
+never stops: every beat has an eased push, pull or drift, film grain and a vignette,
+and beats join with whip-pans, zoom-throughs, light leaks or hard cuts.
+
+The renderer also reports *when* each visual action happens (a page landing, a marker
+stroke, a whip-pan) so the edit can fire a sound effect on exactly that frame.
 """
 
 from __future__ import annotations
 
+import json
 import math
+import os
+import random
 import re
 import shutil
 import subprocess
 import threading
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
-WIDTH, HEIGHT, FPS = 1280, 720, 24
-BG = (9, 9, 10)
-AMBER = (245, 166, 35)
+LOGICAL_W, LOGICAL_H = 1280, 720
+HEIGHT = 720 if os.environ.get("ORIGINS_RENDER_HEIGHT", "1080").strip() == "720" else 1080
+WIDTH = HEIGHT * 16 // 9
+SCALE = HEIGHT / LOGICAL_H
+FPS = 30
+BG = (10, 12, 16)
+PANEL = (21, 25, 32)
+AMBER = (255, 200, 44)
+RED = (228, 58, 52)
+BLUE = (104, 140, 178)
 WHITE = (236, 236, 230)
-DIM = (128, 128, 124)
-FAINT = (34, 34, 36)
-MIN_BEAT_SECONDS = 3.0
+DIM = (128, 134, 142)
+FAINT = (30, 34, 42)
+PAPER = (233, 229, 217)
+INK = (26, 26, 30)
+MIN_BEAT_SECONDS = 2.5
+TARGET_BEAT_SECONDS = 4.0
+MAX_BEAT_SECONDS = 5.5
 MAX_SCENE_SECONDS = 90.0
+TRANSITION_SECONDS = 0.3
 
-_SANS = (
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-    "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+_FONT_DIRS = (
+    "/usr/share/fonts/truetype/dejavu/",
+    "/usr/share/fonts/truetype/liberation/",
+    "/usr/share/fonts/truetype/liberation2/",
 )
-_SANS_BOLD = (
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-    "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf",
-)
-_MONO = (
-    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
-    "/usr/share/fonts/truetype/liberation2/LiberationMono-Regular.ttf",
-)
-_MONO_BOLD = (
-    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf",
-    "/usr/share/fonts/truetype/liberation2/LiberationMono-Bold.ttf",
-)
+_SANS = ("DejaVuSans.ttf", "LiberationSans-Regular.ttf")
+_SANS_BOLD = ("DejaVuSans-Bold.ttf", "LiberationSans-Bold.ttf")
+_MONO = ("DejaVuSansMono.ttf", "LiberationMono-Regular.ttf")
+_MONO_BOLD = ("DejaVuSansMono-Bold.ttf", "LiberationMono-Bold.ttf")
+_SERIF = ("DejaVuSerif.ttf", "LiberationSerif-Regular.ttf", "DejaVuSans.ttf")
+_SERIF_BOLD = ("DejaVuSerif-Bold.ttf", "LiberationSerif-Bold.ttf", "DejaVuSans-Bold.ttf")
 _FONT_CACHE: dict[tuple[tuple[str, ...], int], Any] = {}
 
 
-def _font(paths: tuple[str, ...], size: int) -> Any:
-    key = (paths, size)
+def _font(names: tuple[str, ...], size: float) -> Any:
+    """A font at a *logical* size; it is loaded at the physical render scale."""
+    pixels = max(int(round(size * SCALE)), 6)
+    key = (names, pixels)
     if key not in _FONT_CACHE:
         font: Any = None
-        for candidate in paths:
-            if Path(candidate).is_file():
-                try:
-                    font = ImageFont.truetype(candidate, size=size)
-                    break
-                except OSError:
-                    continue
-        _FONT_CACHE[key] = font or ImageFont.load_default(size=size)
+        for name in names:
+            for folder in _FONT_DIRS:
+                if Path(folder + name).is_file():
+                    try:
+                        font = ImageFont.truetype(folder + name, size=pixels)
+                        break
+                    except OSError:
+                        continue
+            if font is not None:
+                break
+        _FONT_CACHE[key] = font or ImageFont.load_default(size=pixels)
     return _FONT_CACHE[key]
 
 
+def _px(value: float) -> int:
+    return int(round(value * SCALE))
+
+
+class _Pen:
+    """Draws in 1280x720 logical units onto a frame of any render size."""
+
+    def __init__(self, image: Image.Image) -> None:
+        self.image = image
+        self.draw = ImageDraw.Draw(image)
+
+    @staticmethod
+    def _xy(values: Any) -> Any:
+        if values and isinstance(values[0], (tuple, list)):
+            return [(p[0] * SCALE, p[1] * SCALE) for p in values]
+        return tuple(v * SCALE for v in values)
+
+    def text(self, xy: Any, text: str, *, font: Any, fill: Any, anchor: str | None = None) -> None:
+        self.draw.text(self._xy(xy), text, font=font, fill=fill, anchor=anchor)
+
+    def textlength(self, text: str, font: Any) -> float:
+        return float(self.draw.textlength(text, font=font)) / SCALE
+
+    def line(self, xy: Any, *, fill: Any, width: float = 1) -> None:
+        self.draw.line(self._xy(xy), fill=fill, width=max(_px(width), 1))
+
+    def rectangle(
+        self, xy: Any, *, fill: Any = None, outline: Any = None, width: float = 1
+    ) -> None:
+        self.draw.rectangle(self._xy(xy), fill=fill, outline=outline, width=max(_px(width), 1))
+
+    def rounded(self, xy: Any, radius: float, *, fill: Any = None, outline: Any = None) -> None:
+        self.draw.rounded_rectangle(self._xy(xy), radius=_px(radius), fill=fill, outline=outline)
+
+    def ellipse(self, xy: Any, *, fill: Any = None, outline: Any = None, width: float = 1) -> None:
+        self.draw.ellipse(self._xy(xy), fill=fill, outline=outline, width=max(_px(width), 1))
+
+
+# ----------------------------------------------------------------------------- easing
+
+
+def _clamp(value: float) -> float:
+    return min(max(value, 0.0), 1.0)
+
+
 def _ease(value: float) -> float:
-    value = min(max(value, 0.0), 1.0)
-    return 1 - (1 - value) ** 3
+    """Ease-out cubic: fast arrival, soft landing."""
+    return 1 - (1 - _clamp(value)) ** 3
 
 
-def _mix(colour: tuple[int, int, int], alpha: float) -> tuple[int, int, int]:
-    alpha = min(max(alpha, 0.0), 1.0)
-    return tuple(int(BG[i] + (colour[i] - BG[i]) * alpha) for i in range(3))  # type: ignore[return-value]
+def _ease_io(value: float) -> float:
+    """Ease-in-out: the camera never starts or stops abruptly."""
+    value = _clamp(value)
+    return value * value * (3 - 2 * value)
 
 
-def _wrap(draw: ImageDraw.ImageDraw, text: str, font: Any, width: int) -> list[str]:
+def _mix(colour: tuple[int, int, int], alpha: float, base: tuple[int, int, int] = BG) -> Any:
+    alpha = _clamp(alpha)
+    return tuple(int(base[i] + (colour[i] - base[i]) * alpha) for i in range(3))
+
+
+def _wrap(pen: _Pen, text: str, font: Any, width: float) -> list[str]:
     lines: list[str] = []
     line = ""
     for word in text.split():
         trial = f"{line} {word}".strip()
-        if draw.textlength(trial, font=font) <= width or not line:
+        if pen.textlength(trial, font) <= width or not line:
             line = trial
         else:
             lines.append(line)
@@ -94,41 +162,153 @@ def _spaced(text: str) -> str:
     return " ".join(text.upper())
 
 
+# ------------------------------------------------------------------- frame finishing
+
+
+@lru_cache(maxsize=1)
 def _base_frame() -> Image.Image:
-    """Near-black frame with a soft centre glow, so the edges fall off like a vignette."""
-    glow = Image.new("L", (WIDTH // 8, HEIGHT // 8), 0)
+    """Charcoal frame with a cool glow off-centre, so no area is ever flat black."""
+    small = (WIDTH // 8, HEIGHT // 8)
+    glow = Image.new("L", small, 0)
     ImageDraw.Draw(glow).ellipse(
-        (WIDTH // 32, HEIGHT // 40, WIDTH // 8 - WIDTH // 32, HEIGHT // 8 - HEIGHT // 40), fill=26
+        (small[0] * 0.18, small[1] * 0.05, small[0] * 0.92, small[1] * 0.95), fill=30
     )
-    glow = glow.filter(ImageFilter.GaussianBlur(14)).resize((WIDTH, HEIGHT), Image.BILINEAR)
+    glow = glow.filter(ImageFilter.GaussianBlur(small[1] // 5)).resize((WIDTH, HEIGHT))
     frame = Image.new("RGB", (WIDTH, HEIGHT), BG)
-    frame.paste(Image.new("RGB", (WIDTH, HEIGHT), (30, 30, 32)), (0, 0), glow)
+    frame.paste(Image.new("RGB", (WIDTH, HEIGHT), (34, 42, 56)), (0, 0), glow)
+    # A faint drafting grid gives the camera something to move against.
+    draw = ImageDraw.Draw(frame)
+    for x in range(0, WIDTH, _px(80)):
+        draw.line((x, 0, x, HEIGHT), fill=(17, 20, 27), width=1)
+    for y in range(0, HEIGHT, _px(80)):
+        draw.line((0, y, WIDTH, y), fill=(17, 20, 27), width=1)
+    frame = Image.composite(
+        Image.new("RGB", (WIDTH, HEIGHT), BG), frame, glow.point(lambda v: 255 - min(v * 8, 255))
+    )
     return frame
 
 
+@lru_cache(maxsize=1)
+def _vignette() -> Image.Image:
+    small = (WIDTH // 8, HEIGHT // 8)
+    mask = Image.new("L", small, 150)
+    ImageDraw.Draw(mask).ellipse(
+        (-small[0] * 0.12, -small[1] * 0.2, small[0] * 1.12, small[1] * 1.2), fill=255
+    )
+    mask = mask.filter(ImageFilter.GaussianBlur(small[1] // 4)).resize((WIDTH, HEIGHT))
+    return Image.merge("RGB", (mask, mask, mask))
+
+
+@lru_cache(maxsize=1)
+def _grain_tiles() -> tuple[Image.Image, ...]:
+    """A few frames of film grain, cycled so the grain shimmers like real stock."""
+    tiles = []
+    rng = random.Random(7)
+    for _ in range(6):
+        noise = Image.frombytes(
+            "L", (WIDTH // 2, HEIGHT // 2), rng.randbytes((WIDTH // 2) * (HEIGHT // 2))
+        )
+        noise = noise.point(lambda v: 11 + v * 5 // 255).resize((WIDTH, HEIGHT), Image.BILINEAR)
+        tiles.append(Image.merge("RGB", (noise, noise, noise)))
+    return tuple(tiles)
+
+
+@lru_cache(maxsize=1)
+def _grade_lut() -> list[int]:
+    """Dark-mode grade: lifted cool shadows, gently rolled highlights."""
+    red = [int(255 * ((v / 255) ** 1.06) * 0.97) for v in range(256)]
+    green = [int(255 * ((v / 255) ** 1.03) * 0.985) for v in range(256)]
+    blue = [min(255, int(255 * ((v / 255) ** 0.97)) + 3) for v in range(256)]
+    return red + green + blue
+
+
+@lru_cache(maxsize=1)
+def _light_leak() -> Image.Image:
+    small = (WIDTH // 8, HEIGHT // 8)
+    leak = Image.new("RGB", small, (0, 0, 0))
+    draw = ImageDraw.Draw(leak)
+    draw.ellipse(
+        (-small[0] * 0.2, -small[1] * 0.4, small[0] * 0.5, small[1] * 1.4), fill=(255, 120, 40)
+    )
+    draw.ellipse(
+        (small[0] * 0.05, small[1] * 0.1, small[0] * 0.3, small[1] * 0.9), fill=(255, 210, 150)
+    )
+    return leak.filter(ImageFilter.GaussianBlur(small[1] // 3)).resize((WIDTH, HEIGHT))
+
+
+def _finish(frame: Image.Image, index: int) -> Image.Image:
+    frame = frame.point(_grade_lut())
+    frame = ImageChops.multiply(frame, _vignette())
+    return ImageChops.add(frame, _grain_tiles()[index % 6], 1, -13)
+
+
+def _camera(frame: Image.Image, zoom: float, cx: float = 0.5, cy: float = 0.5) -> Image.Image:
+    if zoom <= 1.0005:
+        return frame
+    w, h = WIDTH / zoom, HEIGHT / zoom
+    left = min(max(cx * WIDTH - w / 2, 0), WIDTH - w)
+    top = min(max(cy * HEIGHT - h / 2, 0), HEIGHT - h)
+    return frame.resize(
+        (WIDTH, HEIGHT), Image.BILINEAR, box=(left, top, left + w, top + h), reducing_gap=None
+    )
+
+
+_MOVES = ("push", "drift_right", "pull", "drift_left")
+
+
+def _camera_move(frame: Image.Image, move: str, progress: float) -> Image.Image:
+    p = _ease_io(progress)
+    if move == "pull":
+        return _camera(frame, 1.07 - 0.07 * p)
+    if move == "drift_right":
+        return _camera(frame, 1.05, 0.5 + (p - 0.5) * 0.05, 0.5)
+    if move == "drift_left":
+        return _camera(frame, 1.05, 0.5 - (p - 0.5) * 0.05, 0.5)
+    if move == "none":
+        return frame
+    return _camera(frame, 1.0 + 0.07 * p)
+
+
+def _dust(pen: _Pen, seed: int, t: float) -> None:
+    """Slow drifting motes: a near-invisible layer that keeps empty space alive."""
+    rng = random.Random(seed)
+    for _ in range(26):
+        x0, y0 = rng.uniform(0, LOGICAL_W), rng.uniform(0, LOGICAL_H)
+        speed, size, phase = rng.uniform(4, 16), rng.uniform(0.8, 2.2), rng.uniform(0, 6.3)
+        x = (x0 + t * speed) % LOGICAL_W
+        y = (y0 - t * speed * 0.35 + math.sin(t * 0.7 + phase) * 6) % LOGICAL_H
+        glow = 0.10 + 0.08 * math.sin(t * 1.3 + phase)
+        pen.ellipse((x, y, x + size, y + size), fill=_mix(BLUE, glow, (16, 19, 25)))
+
+
+# ------------------------------------------------------------------------- pictures
+
+
 def prepare_photo(path: str | Path, box: tuple[int, int]) -> Image.Image | None:
-    """Any picture becomes a high-contrast black-and-white print cropped to the box."""
+    """Any picture becomes a graded duotone print cropped to the box (physical pixels)."""
     try:
         with Image.open(path) as source:
             image = ImageOps.exif_transpose(source).convert("L")
     except (OSError, ValueError):
         return None
     image = ImageOps.autocontrast(image, cutoff=1)
-    image = ImageEnhance.Contrast(image).enhance(1.25)
-    return ImageOps.fit(image, box, Image.LANCZOS, centering=(0.5, 0.35)).convert("RGB")
+    image = ImageEnhance.Contrast(image).enhance(1.2)
+    image = ImageOps.fit(image, box, Image.LANCZOS, centering=(0.5, 0.35))
+    return ImageOps.colorize(image, black=(9, 12, 20), white=(240, 236, 224), mid=(112, 122, 136))
 
 
 class _Scene:
     def __init__(self, tag: str) -> None:
         self.tag = tag
         self.base = _base_frame()
-        self.photos: dict[tuple[str, int, int], Image.Image | None] = {}
+        self.cache: dict[Any, Any] = {}
 
     def photo(self, path: str, box: tuple[int, int]) -> Image.Image | None:
-        key = (path, box[0], box[1])
-        if key not in self.photos:
-            self.photos[key] = prepare_photo(path, box)
-        return self.photos[key]
+        """``box`` is in logical units."""
+        key = ("photo", path, box)
+        if key not in self.cache:
+            self.cache[key] = prepare_photo(path, (_px(box[0]), _px(box[1])))
+        return self.cache[key]
 
 
 def _typed(text: str, seconds: float, *, cps: float = 22.0) -> tuple[str, bool]:
@@ -136,9 +316,9 @@ def _typed(text: str, seconds: float, *, cps: float = 22.0) -> tuple[str, bool]:
     return text[:shown], shown < len(text)
 
 
-def _cursor(draw: ImageDraw.ImageDraw, x: float, y: float, size: int, seconds: float) -> None:
+def _cursor(pen: _Pen, x: float, y: float, size: float, seconds: float) -> None:
     if int(seconds * 2.4) % 2 == 0:
-        draw.rectangle((x + 4, y + 2, x + 4 + size * 0.55, y + size * 1.05), fill=AMBER)
+        pen.rectangle((x + 4, y + 2, x + 4 + size * 0.55, y + size * 1.05), fill=AMBER)
 
 
 def _highlight_span(line: str, highlight: str) -> tuple[int, int] | None:
@@ -158,15 +338,19 @@ def _highlight_span(line: str, highlight: str) -> tuple[int, int] | None:
     return None
 
 
+# ------------------------------------------------------------------------ beat kinds
+
+
 def _draw_quote(scene: _Scene, frame: Image.Image, beat: dict[str, Any], t: float) -> None:
-    draw = ImageDraw.Draw(frame)
-    font = _font(_SANS, 44)
+    pen = _Pen(frame)
+    font = _font(_SERIF, 42)
     text = f"\u201c{str(beat.get('text') or '').strip()}\u201d"
-    lines = _wrap(draw, text, font, WIDTH - 320)[:6]
-    top = HEIGHT / 2 - (len(lines) * 62 + 110) / 2
+    lines = _wrap(pen, text, font, LOGICAL_W - 340)[:6]
+    top = LOGICAL_H / 2 - (len(lines) * 60 + 110) / 2
     label = str(beat.get("label") or "ON THE RECORD")
-    draw.text((160, top), _spaced(label)[:80], font=_font(_MONO, 14), fill=_mix(AMBER, t / 0.5))
-    budget = int(max(t - 0.3, 0) * 28)
+    pen.rectangle((160, top + 2, 164, top + 16), fill=_mix(RED, t / 0.4))
+    pen.text((174, top), _spaced(label)[:80], font=_font(_MONO, 14), fill=_mix(AMBER, t / 0.5))
+    budget = int(max(t - 0.3, 0) * 30)
     highlight = str(beat.get("highlight") or "")
     y = top + 44
     cursor_at = (160.0, y)
@@ -176,63 +360,69 @@ def _draw_quote(scene: _Scene, frame: Image.Image, beat: dict[str, Any], t: floa
             break
         visible = line[:budget]
         budget -= len(line) + 1
-        draw.text((160, y), visible, font=font, fill=WHITE)
         span = _highlight_span(line, highlight)
         if span and span[0] < len(visible):
             part = visible[span[0] : span[1]]
-            x0 = 160 + draw.textlength(line[: span[0]], font=font)
-            draw.text((x0, y), part, font=font, fill=AMBER)
-            draw.line(
-                (x0, y + 56, x0 + draw.textlength(part, font=font), y + 56), fill=AMBER, width=3
+            x0 = 160 + pen.textlength(line[: span[0]], font)
+            pen.rectangle(
+                (x0 - 4, y + 4, x0 + pen.textlength(part, font) + 4, y + 54),
+                fill=_mix(AMBER, 0.9),
             )
-        cursor_at = (160 + draw.textlength(visible, font=font), y)
-        y += 62
+            pen.text((160, y), visible, font=font, fill=WHITE)
+            pen.text((x0, y), part, font=font, fill=INK)
+        else:
+            pen.text((160, y), visible, font=font, fill=WHITE)
+        cursor_at = (160 + pen.textlength(visible, font), y)
+        y += 60
     if typing:
-        _cursor(draw, cursor_at[0], cursor_at[1], 44, t)
-    # A quiet waveform strip under the quote, like a recording being played back.
-    base_y = top + 44 + len(lines) * 62 + 44
+        _cursor(pen, cursor_at[0], cursor_at[1], 42, t)
+    # A waveform strip under the quote, like a recording being played back.
+    base_y = top + 44 + len(lines) * 60 + 44
     for i in range(110):
         level = abs(math.sin(i * 0.55 + t * 3.1) * math.sin(i * 0.17 + 1.3)) * 22 + 2
-        draw.line(
-            (160 + i * 7, base_y - level, 160 + i * 7, base_y + level), fill=_mix(AMBER, 0.55)
-        )
+        pen.line((160 + i * 7, base_y - level, 160 + i * 7, base_y + level), fill=_mix(AMBER, 0.5))
 
 
 def _draw_photo(scene: _Scene, frame: Image.Image, beat: dict[str, Any], t: float) -> None:
-    draw = ImageDraw.Draw(frame)
+    """Two or three framed prints dealt onto the table one after another."""
+    pen = _Pen(frame)
     images = [str(item) for item in beat.get("images") or []][:3]
     labels = [str(item) for item in beat.get("labels") or []]
     count = max(len(images), 1)
     box = {1: (620, 400), 2: (430, 380), 3: (320, 360)}[count]
     gap = 34
     total = count * box[0] + (count - 1) * gap
-    x = (WIDTH - total) // 2
-    y = (HEIGHT - box[1]) // 2 - 30
+    x = (LOGICAL_W - total) // 2
+    y = (LOGICAL_H - box[1]) // 2 - 30
     for index in range(count):
-        appear = _ease((t - 0.2 - index * 1.4) / 0.7)
+        appear = _ease((t - 0.15 - index * 0.9) / 0.6)
         if appear <= 0:
             x += box[0] + gap
             continue
-        offset = int((1 - appear) * 40)
+        offset = (1 - appear) * 60
         photo = scene.photo(images[index], box) if index < len(images) else None
-        left, top = x + offset, y
-        draw.rectangle(
+        left, top = x + offset, y + (1 - appear) * 14
+        pen.rectangle(
             (left - 5, top - 5, left + box[0] + 5, top + box[1] + 5), fill=_mix(WHITE, appear)
         )
         if photo is not None:
-            frame.paste(Image.blend(Image.new("RGB", box, BG), photo, appear), (left, top))
+            shown = (
+                photo
+                if appear >= 1
+                else Image.blend(Image.new("RGB", photo.size, BG), photo, appear)
+            )
+            frame.paste(shown, (_px(left), _px(top)))
         else:
-            draw.rectangle((left, top, left + box[0], top + box[1]), fill=(16, 16, 17))
-            mark = _font(_MONO_BOLD, 120)
-            draw.text(
+            pen.rectangle((left, top, left + box[0], top + box[1]), fill=(18, 20, 24))
+            pen.text(
                 (left + box[0] / 2, top + box[1] / 2),
                 "?",
-                font=mark,
+                font=_font(_MONO_BOLD, 120),
                 fill=_mix(AMBER, appear),
                 anchor="mm",
             )
         if index < len(labels) and labels[index]:
-            draw.text(
+            pen.text(
                 (left, top + box[1] + 18),
                 _spaced(labels[index])[:60],
                 font=_font(_MONO, 14),
@@ -241,15 +431,62 @@ def _draw_photo(scene: _Scene, frame: Image.Image, beat: dict[str, Any], t: floa
         x += box[0] + gap
 
 
+def _draw_parallax(scene: _Scene, frame: Image.Image, beat: dict[str, Any], t: float) -> None:
+    """One photograph in depth: a blurred back plate, dust, then the print, each moving
+    at its own speed so the flat picture reads as a space the camera travels through."""
+    images = [str(item) for item in beat.get("images") or []]
+    seconds = float(beat.get("seconds") or 4.0)
+    p = _ease_io(t / max(seconds, 0.1))
+    direction = -1 if int(beat.get("_index") or 0) % 2 else 1
+    box = (800, 480)
+    key = ("plate", images[0] if images else "", direction)
+    if key not in scene.cache:
+        plate = None
+        if images:
+            plate = prepare_photo(images[0], (int(WIDTH * 1.16), int(HEIGHT * 1.16)))
+        if plate is not None:
+            plate = plate.filter(ImageFilter.GaussianBlur(_px(14)))
+            plate = ImageEnhance.Brightness(plate).enhance(0.36)
+        scene.cache[key] = plate
+    plate = scene.cache[key]
+    if plate is not None:
+        slack_x, slack_y = plate.width - WIDTH, plate.height - HEIGHT
+        ox = int(slack_x * (0.5 + direction * (p - 0.5) * 0.9))
+        frame.paste(plate.crop((ox, slack_y // 2, ox + WIDTH, slack_y // 2 + HEIGHT)), (0, 0))
+    pen = _Pen(frame)
+    _dust(pen, 11, t * 2.2)
+    photo = scene.photo(images[0], box) if images else None
+    appear = _ease(t / 0.55)
+    grow = 1.0 + 0.06 * p
+    w, h = box[0] * grow, box[1] * grow
+    left = (LOGICAL_W - w) / 2 - direction * (p - 0.5) * 46
+    top = (LOGICAL_H - h) / 2 - 26 + (1 - appear) * 26
+    pen.rectangle((left + 14, top + 18, left + w + 14, top + h + 18), fill=(4, 5, 7))
+    pen.rectangle((left - 5, top - 5, left + w + 5, top + h + 5), fill=_mix(WHITE, appear))
+    if photo is not None:
+        shown = photo.resize((_px(w), _px(h)), Image.BILINEAR)
+        if appear < 1:
+            shown = Image.blend(Image.new("RGB", shown.size, BG), shown, appear)
+        frame.paste(shown, (_px(left), _px(top)))
+    else:
+        pen.rectangle((left, top, left + w, top + h), fill=(18, 20, 24))
+    label = str((beat.get("labels") or [""])[0] or "")
+    if label:
+        text, _ = _typed(_spaced(label)[:60], t - 0.5, cps=40)
+        pen.rectangle((left - 5, top + h + 16, left - 1, top + h + 32), fill=RED)
+        pen.text((left + 8, top + h + 16), text, font=_font(_MONO, 14), fill=WHITE)
+
+
 def _draw_number(scene: _Scene, frame: Image.Image, beat: dict[str, Any], t: float) -> None:
-    draw = ImageDraw.Draw(frame)
+    pen = _Pen(frame)
     value = str(beat.get("value") or "")
     match = re.search(r"\d[\d,]*(?:\.\d+)?", value)
     shown = value
+    landed = t >= 1.4
     if match:
         raw = match.group(0)
         target = float(raw.replace(",", ""))
-        current = target * _ease(t / 1.6)
+        current = target * _ease(t / 1.4)
         decimals = len(raw.split(".")[1]) if "." in raw else 0
         text = (
             f"{current:,.{decimals}f}"
@@ -257,76 +494,99 @@ def _draw_number(scene: _Scene, frame: Image.Image, beat: dict[str, Any], t: flo
             else f"{current:.{decimals}f}"
         )
         shown = value[: match.start()] + text + value[match.end() :]
-    draw.text(
-        (WIDTH / 2, HEIGHT / 2 - 40), shown, font=_font(_SANS_BOLD, 120), fill=WHITE, anchor="mm"
-    )
+    font = _font(_SANS_BOLD, 132 if len(shown) <= 12 else 96)
+    # The figure punches slightly past full size as it lands, then settles.
+    punch = 1.0 + 0.05 * math.exp(-max(t - 1.4, 0) * 7) if landed else 1.0
+    cy = LOGICAL_H / 2 - 40
+    pen.text((LOGICAL_W / 2, cy), shown, font=font, fill=AMBER if landed else WHITE, anchor="mm")
+    width = pen.textlength(shown, font) * punch
+    reach = _ease((t - 1.4) / 0.5)
+    if reach > 0:
+        pen.line(
+            (
+                LOGICAL_W / 2 - width / 2,
+                cy + 82,
+                LOGICAL_W / 2 - width / 2 + width * reach,
+                cy + 82,
+            ),
+            fill=RED,
+            width=4,
+        )
     label = str(beat.get("label") or "")
     if label:
-        draw.text(
-            (WIDTH / 2, HEIGHT / 2 + 60),
+        pen.text(
+            (LOGICAL_W / 2, cy + 116),
             _spaced(label)[:70],
             font=_font(_MONO, 15),
-            fill=_mix(AMBER, (t - 0.8) / 0.6),
+            fill=_mix(WHITE, (t - 0.8) / 0.6),
             anchor="mm",
         )
 
 
 def _draw_year(scene: _Scene, frame: Image.Image, beat: dict[str, Any], t: float) -> None:
-    draw = ImageDraw.Draw(frame)
+    pen = _Pen(frame)
     year = str(beat.get("value") or "")[:4]
     start = str(beat.get("from") or "")[:4]
+    if not start.isdigit() and year.isdigit():
+        start = str(int(year) - 12)
     if start.isdigit() and year.isdigit():
-        year = str(int(int(start) + (int(year) - int(start)) * _ease(t / 1.8)))
-    tile_w, tile_h, gap = 110, 150, 12
-    x = (WIDTH - (len(year) * tile_w + (len(year) - 1) * gap)) // 2
-    y = HEIGHT // 2 - tile_h // 2 - 30
+        year = str(int(int(start) + (int(year) - int(start)) * _ease(t / 1.2)))
+    tile_w, tile_h, gap = 150, 200, 16
+    x = (LOGICAL_W - (len(year) * tile_w + (len(year) - 1) * gap)) // 2
+    y = LOGICAL_H // 2 - tile_h // 2 - 30
     for digit in year:
-        draw.rounded_rectangle((x, y, x + tile_w, y + tile_h), radius=6, fill=(22, 22, 24))
-        draw.line((x, y + tile_h // 2, x + tile_w, y + tile_h // 2), fill=BG, width=2)
-        draw.text(
+        pen.rounded((x, y, x + tile_w, y + tile_h), 6, fill=PANEL)
+        pen.text(
             (x + tile_w / 2, y + tile_h / 2),
             digit,
-            font=_font(_MONO_BOLD, 118),
+            font=_font(_MONO_BOLD, 160),
             fill=AMBER,
             anchor="mm",
         )
+        pen.line((x, y + tile_h // 2, x + tile_w, y + tile_h // 2), fill=BG, width=2)
         x += tile_w + gap
     label = str(beat.get("label") or "")
     if label:
-        draw.text(
-            (WIDTH / 2, y + tile_h + 34),
-            _spaced(label)[:70],
-            font=_font(_MONO, 13),
-            fill=_mix(DIM, (t - 0.6) / 0.6),
-            anchor="mm",
-        )
+        font = _font(_SANS, 34)
+        lines = _wrap(pen, label, font, 900)[:2]
+        for row, line in enumerate(lines):
+            pen.text(
+                (LOGICAL_W / 2, y + tile_h + 48 + row * 44),
+                line,
+                font=font,
+                fill=_mix(WHITE, (t - 0.7 - row * 0.2) / 0.5),
+                anchor="mm",
+            )
 
 
 def _draw_timeline(scene: _Scene, frame: Image.Image, beat: dict[str, Any], t: float) -> None:
-    draw = ImageDraw.Draw(frame)
+    pen = _Pen(frame)
     events = [e for e in beat.get("events") or [] if isinstance(e, dict)][:5]
-    y = HEIGHT // 2
-    reach = _ease(t / max(len(events) * 1.1, 1.5))
-    draw.line((140, y, 140 + (WIDTH - 280) * reach, y), fill=_mix(DIM, 0.6), width=2)
+    y = LOGICAL_H // 2
+    step = _timeline_step(beat)
+    reach = _ease_io(t / max(len(events) * step, 1.2))
+    pen.line((140, y, 140 + (LOGICAL_W - 280) * reach, y), fill=_mix(DIM, 0.7), width=2)
     for index, event in enumerate(events):
-        x = 140 + (WIDTH - 280) * (index + 0.5) / max(len(events), 1)
-        appear = _ease((t - 0.3 - index * 1.1) / 0.6)
+        x = 140 + (LOGICAL_W - 280) * (index + 0.5) / max(len(events), 1)
+        appear = _ease((t - 0.25 - index * step) / 0.5)
         if appear <= 0:
             continue
-        draw.ellipse((x - 6, y - 6, x + 6, y + 6), fill=_mix(AMBER, appear))
+        ring = 6 + 14 * (1 - appear)
+        pen.ellipse((x - ring, y - ring, x + ring, y + ring), outline=_mix(AMBER, appear), width=2)
+        pen.ellipse((x - 6, y - 6, x + 6, y + 6), fill=_mix(AMBER, appear))
         up = index % 2 == 0
-        date_y = y - 104 if up else y + 26
-        draw.text(
+        date_y = y - 108 if up else y + 28
+        pen.text(
             (x, date_y),
             _spaced(str(event.get("date") or ""))[:30],
             font=_font(_MONO_BOLD, 15),
             fill=_mix(AMBER, appear),
             anchor="ma",
         )
-        lines = _wrap(draw, str(event.get("label") or ""), _font(_SANS, 22), 250)[:2]
+        lines = _wrap(pen, str(event.get("label") or ""), _font(_SANS, 22), 240)[:2]
         for offset, line in enumerate(lines):
-            draw.text(
-                (x, date_y + 26 + offset * 27),
+            pen.text(
+                (x, date_y + 28 + offset * 27 + (1 - appear) * 8),
                 line,
                 font=_font(_SANS, 22),
                 fill=_mix(WHITE, appear),
@@ -334,100 +594,542 @@ def _draw_timeline(scene: _Scene, frame: Image.Image, beat: dict[str, Any], t: f
             )
 
 
+def _timeline_step(beat: dict[str, Any]) -> float:
+    count = max(len(beat.get("events") or []), 1)
+    return min(0.9, max(float(beat.get("seconds") or 4.0) - 1.2, 1.0) / count)
+
+
 def _draw_name(scene: _Scene, frame: Image.Image, beat: dict[str, Any], t: float) -> None:
-    draw = ImageDraw.Draw(frame)
+    pen = _Pen(frame)
     font = _font(_MONO_BOLD, 58)
     full = str(beat.get("text") or "").upper()[:30]
-    text, typing = _typed(full, t - 0.2, cps=14)
-    x, y = int((WIDTH - draw.textlength(full, font=font)) / 2), HEIGHT // 2 - 60
+    text, typing = _typed(full, t - 0.2, cps=18)
+    x, y = (LOGICAL_W - pen.textlength(full, font)) / 2, LOGICAL_H // 2 - 60
     for i in range(46):
         if (i * 37) % 11 < 3:
             dx, dy = x + i * 14, y - 60 + ((i * 53) % 34)
-            draw.rectangle(
+            pen.rectangle(
                 (dx, dy, dx + 3, dy + 3), fill=_mix(AMBER, 0.5 + 0.5 * math.sin(t * 2 + i))
             )
-    draw.text((x, y), text, font=font, fill=AMBER)
-    _cursor(draw, x + draw.textlength(text, font=font), y, 58, t if not typing else 0)
+    pen.text((x, y), text, font=font, fill=AMBER)
+    _cursor(pen, x + pen.textlength(text, font), y, 58, t if not typing else 0)
     label = str(beat.get("label") or "")
     if label and not typing:
-        draw.text((x, y + 86), _spaced(label)[:70], font=_font(_MONO, 13), fill=DIM)
+        pen.text((x, y + 86), _spaced(label)[:70], font=_font(_MONO, 13), fill=DIM)
 
 
 def _draw_chapter(scene: _Scene, frame: Image.Image, beat: dict[str, Any], t: float) -> None:
-    draw = ImageDraw.Draw(frame)
+    pen = _Pen(frame)
     number = f"{int(beat.get('number') or 1):02d}"
-    draw.text(
-        (WIDTH / 2, HEIGHT / 2 - 50), number, font=_font(_SANS_BOLD, 300), fill=FAINT, anchor="mm"
+    slam = _ease(t / 0.35)
+    size = 300 + (1 - slam) * 160
+    pen.text(
+        (LOGICAL_W / 2, LOGICAL_H / 2 - 20),
+        number,
+        font=_font(_SANS_BOLD, size),
+        fill=_mix((44, 50, 62), slam),
+        anchor="mm",
     )
-    font = _font(_MONO_BOLD, 50)
+    pen.text(
+        (LOGICAL_W / 2, LOGICAL_H / 2 - 206),
+        _spaced("Chapter " + number),
+        font=_font(_MONO, 14),
+        fill=_mix(RED, (t - 0.2) / 0.4),
+        anchor="mm",
+    )
+    font = _font(_SANS_BOLD, 54)
     full = str(beat.get("text") or "").upper()[:34]
-    text, typing = _typed(full, t - 0.4, cps=12)
-    x = (WIDTH - draw.textlength(full, font=font)) / 2
-    y = HEIGHT / 2 + 70
-    draw.text((x, y), text, font=font, fill=WHITE)
-    _cursor(draw, x + draw.textlength(text, font=font), y, 50, t if not typing else 0)
-    reach = 110 * _ease(t / 1.2)
-    draw.line((WIDTH / 2 - reach, y + 84, WIDTH / 2 + reach, y + 84), fill=AMBER, width=2)
+    lines = _wrap(pen, full, font, LOGICAL_W - 240)[:2]
+    y = LOGICAL_H / 2 + 74
+    for row, line in enumerate(lines):
+        appear = _ease((t - 0.35 - row * 0.15) / 0.45)
+        pen.text(
+            (LOGICAL_W / 2, y + row * 66 + (1 - appear) * 24),
+            line,
+            font=font,
+            fill=_mix(WHITE, appear),
+            anchor="ma",
+        )
+    reach = 150 * _ease((t - 0.5) / 0.7)
+    base = y + len(lines) * 66 + 18
+    pen.line((LOGICAL_W / 2 - reach, base, LOGICAL_W / 2 + reach, base), fill=AMBER, width=3)
 
 
 def _draw_statement(scene: _Scene, frame: Image.Image, beat: dict[str, Any], t: float) -> None:
-    draw = ImageDraw.Draw(frame)
-    font = _font(_SANS, 44)
-    lines = _wrap(draw, str(beat.get("text") or ""), font, WIDTH - 360)[:4]
+    pen = _Pen(frame)
+    text = str(beat.get("text") or "")
+    font = _font(_SANS_BOLD, 50 if len(text) < 70 else 40)
+    pitch = 68 if len(text) < 70 else 56
+    lines = _wrap(pen, text, font, LOGICAL_W - 360)[:4]
     highlight = str(beat.get("highlight") or "").lower()
-    y = HEIGHT / 2 - len(lines) * 30 - 20
-    for index, line in enumerate(lines):
-        appear = _ease((t - 0.2 - index * 0.45) / 0.6)
-        x = (WIDTH - draw.textlength(line, font=font)) / 2
-        draw.text((x, y + (1 - appear) * 12), line, font=font, fill=_mix(WHITE, appear))
-        if highlight and highlight in line.lower():
-            start = line.lower().index(highlight)
-            x0 = x + draw.textlength(line[:start], font=font)
-            part = line[start : start + len(highlight)]
-            draw.text((x0, y + (1 - appear) * 12), part, font=font, fill=_mix(AMBER, appear))
-        y += 60
+    y = LOGICAL_H / 2 - len(lines) * pitch / 2 - 10
+    shown = 0
+    for line in lines:
+        x = (LOGICAL_W - pen.textlength(line, font)) / 2
+        for word in line.split(" "):
+            appear = _ease((t - 0.1 - shown * 0.07) / 0.3)
+            shown += 1
+            key = word.strip(".,;:!?\u201c\u201d\"'").lower()
+            marked = bool(highlight) and key == highlight
+            if appear > 0:
+                pen.text(
+                    (x, y + (1 - appear) * 14),
+                    word,
+                    font=font,
+                    fill=_mix(AMBER if marked else WHITE, appear),
+                )
+            x += pen.textlength(word + " ", font)
+        y += pitch
+
+
+# -- documents ----------------------------------------------------------------------
+
+
+def _build_page(scene: _Scene, beat: dict[str, Any]) -> dict[str, Any]:
+    """Typeset the page once: the sharp page, a blurred copy and where the key lines sit."""
+    page_w, page_h = 780, 620
+    page = Image.new("RGB", (_px(page_w), _px(page_h)), PAPER)
+    # Local scale trick: draw on the page with the same logical pen.
+    pen = _Pen(page)
+    source = str(beat.get("source") or "On the record").strip()
+    date = str(beat.get("date") or "").strip()
+    pen.rectangle((0, 0, page_w, 8), fill=INK)
+    pen.text((48, 34), _spaced(source)[:54], font=_font(_MONO_BOLD, 13), fill=(120, 30, 26))
+    if date:
+        width = pen.textlength(date.upper(), _font(_MONO, 13))
+        pen.text((page_w - 48 - width, 34), date.upper(), font=_font(_MONO, 13), fill=(90, 90, 94))
+    y = 66.0
+    title = str(beat.get("title") or "").strip()
+    if title:
+        for line in _wrap(pen, title, _font(_SERIF_BOLD, 28), page_w - 96)[:3]:
+            pen.text((48, y), line, font=_font(_SERIF_BOLD, 28), fill=INK)
+            y += 38
+        y += 6
+    pen.line((48, y, page_w - 48, y), fill=(150, 146, 136), width=1)
+    y += 22
+    body = _font(_SERIF, 23)
+    key_text = str(beat.get("text") or "").strip()
+    paragraphs = [
+        (str(beat.get("before") or "").strip(), False),
+        (key_text, True),
+        (str(beat.get("after") or "").strip(), False),
+    ]
+    boxes: list[tuple[float, float, float, float]] = []
+    for text, is_key in paragraphs:
+        if not text:
+            continue
+        for line in _wrap(pen, text, body, page_w - 96):
+            if y > page_h - 46:
+                break
+            pen.text((48, y), line, font=body, fill=INK if is_key else (96, 94, 90))
+            if is_key:
+                boxes.append((44, y + 2, 48 + pen.textlength(line, body) + 4, y + 31))
+            y += 34
+        y += 16
+    # Faded filler rules hint that the page continues without inventing any wording.
+    while y < page_h - 30:
+        pen.rectangle((48, y + 8, page_w - 48 - (int(y) * 37) % 180, y + 12), fill=(206, 202, 190))
+        y += 34
+    if not boxes:
+        boxes = [(44, 120, page_w - 44, 150)]
+    blurred = page.filter(ImageFilter.GaussianBlur(_px(3.2)))
+    blurred = ImageEnhance.Brightness(blurred).enhance(0.82)
+    top, bottom = boxes[0][1], boxes[-1][3]
+    mask = Image.new("L", page.size, 255)
+    ImageDraw.Draw(mask).rectangle((0, _px(top - 12), page.width, _px(bottom + 12)), fill=0)
+    mask = mask.filter(ImageFilter.GaussianBlur(_px(10)))
+    focused = Image.composite(blurred, page, mask)
+    return {
+        "page": page,
+        "focused": focused,
+        "boxes": boxes,
+        "size": (page_w, page_h),
+        "focus_y": (top + bottom) / 2,
+    }
+
+
+def _draw_document(scene: _Scene, frame: Image.Image, beat: dict[str, Any], t: float) -> None:
+    key = ("page", id(beat))
+    if key not in scene.cache:
+        scene.cache[key] = _build_page(scene, beat)
+    built = scene.cache[key]
+    page_w, page_h = built["size"]
+    seconds = float(beat.get("seconds") or 4.0)
+    focus = _ease_io((t - 0.5) / 0.9)
+    page = built["page"] if focus <= 0 else Image.blend(built["page"], built["focused"], focus)
+    if focus <= 0:
+        page = page.copy()
+    # The highlighter sweeps line by line; the red box variant draws round the passage.
+    boxes = built["boxes"]
+    sweep = (t - 1.1) / max(min(0.45 * len(boxes), 1.4), 0.3)
+    style = str(beat.get("mark") or "sweep")
+    if sweep > 0 and style == "sweep":
+        per_line = 1 / len(boxes)
+        for row, (x0, y0, x1, y1) in enumerate(boxes):
+            part = _clamp((sweep - row * per_line) / per_line)
+            if part <= 0:
+                break
+            region = (_px(x0), _px(y0), _px(x0 + (x1 - x0) * _ease_io(part)), _px(y1))
+            if region[2] > region[0]:
+                crop = page.crop(region)
+                page.paste(
+                    ImageChops.multiply(crop, Image.new("RGB", crop.size, (255, 222, 60))), region
+                )
+    elif sweep > 0:
+        x0 = min(b[0] for b in boxes) - 8
+        x1 = max(b[2] for b in boxes) + 8
+        y0, y1 = boxes[0][1] - 8, boxes[-1][3] + 8
+        reach = _ease_io(sweep)
+        draw = ImageDraw.Draw(page)
+        perimeter = 2 * ((x1 - x0) + (y1 - y0))
+        remaining = perimeter * reach
+        corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
+        for a, b in zip(corners, corners[1:], strict=False):
+            length = abs(b[0] - a[0]) + abs(b[1] - a[1])
+            part = _clamp(remaining / length)
+            if part <= 0:
+                break
+            end = (a[0] + (b[0] - a[0]) * part, a[1] + (b[1] - a[1]) * part)
+            draw.line((_px(a[0]), _px(a[1]), _px(end[0]), _px(end[1])), fill=RED, width=_px(4))
+            remaining -= length
+    # The page rises into frame, then the camera pushes in on the marked passage.
+    rise = _ease(t / 0.5)
+    push = _ease_io((t - 0.4) / max(seconds - 0.8, 1.0))
+    zoom = 1.0 + 0.32 * push
+    w, h = page_w * zoom, page_h * zoom
+    focus_y = built["focus_y"] * zoom
+    centred_top = (LOGICAL_H - h) / 2
+    follow_top = LOGICAL_H / 2 - focus_y
+    top = centred_top + (follow_top - centred_top) * push + (1 - rise) * LOGICAL_H * 0.7
+    left = (LOGICAL_W - w) / 2
+    pen = _Pen(frame)
+    pen.rectangle((left + 16, top + 20, left + w + 16, top + h + 20), fill=(3, 4, 6))
+    shown = page.resize((_px(w), _px(h)), Image.BILINEAR)
+    frame.paste(shown, (_px(left), _px(top)))
+
+
+def _draw_evidence(scene: _Scene, frame: Image.Image, beat: dict[str, Any], t: float) -> None:
+    """A source card: who published it, when, and the headline, with a red underline."""
+    pen = _Pen(frame)
+    card_w, card_h = 900, 380
+    arrive = _ease(t / 0.45)
+    left = (LOGICAL_W - card_w) / 2 + (1 - arrive) * 220
+    top = (LOGICAL_H - card_h) / 2 - 10
+    pen.rounded((left + 26, top + 26, left + card_w + 26, top + card_h + 26), 4, fill=(15, 18, 23))
+    pen.rounded((left + 12, top + 12, left + card_w + 12, top + card_h + 12), 4, fill=(18, 21, 27))
+    pen.rounded((left, top, left + card_w, top + card_h), 4, fill=_mix(PANEL, arrive))
+    pen.rectangle((left, top, left + 8, top + card_h), fill=_mix(RED, arrive))
+    kicker = _spaced(str(beat.get("kicker") or "On the record"))[:56]
+    pen.text((left + 44, top + 36), kicker, font=_font(_MONO_BOLD, 14), fill=_mix(RED, arrive))
+    date = str(beat.get("date") or "").upper()
+    if date:
+        width = pen.textlength(date, _font(_MONO, 14))
+        pen.text(
+            (left + card_w - 44 - width, top + 36),
+            date,
+            font=_font(_MONO, 14),
+            fill=_mix(DIM, arrive),
+        )
+    headline = str(beat.get("headline") or beat.get("text") or "")
+    font = _font(_SERIF_BOLD, 44 if len(headline) < 80 else 34)
+    pitch = 58 if len(headline) < 80 else 46
+    lines = _wrap(pen, headline, font, card_w - 88)[:5]
+    y = top + 84
+    highlight = str(beat.get("highlight") or "")
+    for row, line in enumerate(lines):
+        appear = _ease((t - 0.3 - row * 0.14) / 0.4)
+        if appear > 0:
+            pen.text(
+                (left + 44, y + (1 - appear) * 12),
+                line,
+                font=font,
+                fill=_mix(WHITE, appear, PANEL),
+            )
+            span = _highlight_span(line, highlight)
+            reach = _ease_io((t - 1.2) / 0.5)
+            if span and reach > 0:
+                x0 = left + 44 + pen.textlength(line[: span[0]], font)
+                x1 = x0 + pen.textlength(line[span[0] : span[1]], font) * reach
+                pen.line((x0, y + pitch - 8, x1, y + pitch - 8), fill=AMBER, width=5)
+        y += pitch
+    footer = str(beat.get("footer") or "")
+    if footer:
+        pen.text(
+            (left + 44, top + card_h - 44),
+            _spaced(footer)[:70],
+            font=_font(_MONO, 13),
+            fill=_mix(DIM, (t - 0.9) / 0.5, PANEL),
+        )
+
+
+# -- maps -----------------------------------------------------------------------------
+
+
+@lru_cache(maxsize=1)
+def _world() -> dict[str, Any]:
+    path = Path(__file__).with_name("data") / "world.json"
+    try:
+        return dict(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return {"land": [], "places": {}}
+
+
+def find_places(text: str, limit: int = 4) -> list[dict[str, Any]]:
+    """Places named in the text that the built-in atlas can put on a map, in order."""
+    atlas = _world()["places"]
+    found: list[tuple[int, str]] = []
+    taken: list[tuple[int, int]] = []
+    for match in re.finditer(r"\b[A-Z][\w.'-]*(?:\s+(?:of\s+)?[A-Z][\w.'-]*){0,2}", text):
+        words = match.group(0).split()
+        for size in range(len(words), 0, -1):
+            name = " ".join(words[:size]).strip(".,'")
+            if name.lower() in atlas and len(name) > 3:
+                start = match.start()
+                if not any(a <= start < b for a, b in taken):
+                    taken.append((start, start + len(name)))
+                    found.append((start, name))
+                break
+    places: list[dict[str, Any]] = []
+    for _, name in sorted(found):
+        lon, lat = atlas[name.lower()]
+        if all(abs(p["lon"] - lon) + abs(p["lat"] - lat) > 1.5 for p in places):
+            places.append({"name": name, "lon": lon, "lat": lat})
+    return places[:limit]
+
+
+def _build_map(beat: dict[str, Any]) -> dict[str, Any]:
+    places = [p for p in beat.get("places") or [] if isinstance(p, dict)]
+    lons = [float(p["lon"]) for p in places] or [0.0]
+    lats = [float(p["lat"]) for p in places] or [20.0]
+    span_lon = max(max(lons) - min(lons), 0.0) * 1.7 + 30
+    span_lat = max(max(lats) - min(lats), 0.0) * 1.9 + 18
+    span_lon = min(max(span_lon, span_lat * 16 / 9, 70.0), 360.0)
+    span_lat = span_lon * 9 / 16
+    centre_lon = (max(lons) + min(lons)) / 2
+    centre_lat = min(max((max(lats) + min(lats)) / 2, -90 + span_lat / 2), 90 - span_lat / 2)
+    left, top = centre_lon - span_lon / 2, centre_lat + span_lat / 2
+
+    def project(lon: float, lat: float) -> tuple[float, float]:
+        return ((lon - left) / span_lon * WIDTH, (top - lat) / span_lat * HEIGHT)
+
+    image = Image.new("RGB", (WIDTH, HEIGHT), (9, 12, 17))
+    draw = ImageDraw.Draw(image)
+    step = 10 if span_lon < 140 else 20
+    for lon in range(-180, 181, step):
+        x = project(lon, 0)[0]
+        draw.line((x, 0, x, HEIGHT), fill=(16, 21, 29), width=1)
+    for lat in range(-80, 81, step):
+        y = project(0, lat)[1]
+        draw.line((0, y, WIDTH, y), fill=(16, 21, 29), width=1)
+    for shift in (-360, 0, 360):
+        for polygon in _world()["land"]:
+            points = [project(x + shift, y) for x, y in polygon]
+            if max(p[0] for p in points) < 0 or min(p[0] for p in points) > WIDTH:
+                continue
+            draw.polygon(points, fill=(24, 32, 44), outline=(58, 78, 104))
+    return {
+        "image": image,
+        "points": [project(float(p["lon"]), float(p["lat"])) for p in places],
+        "names": [str(p.get("name") or "") for p in places],
+    }
+
+
+def _arc(
+    a: tuple[float, float], b: tuple[float, float], steps: int = 48
+) -> list[tuple[float, float]]:
+    dist = math.hypot(b[0] - a[0], b[1] - a[1])
+    lift = min(dist * 0.22, HEIGHT * 0.22)
+    mid = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2 - lift)
+    points = []
+    for i in range(steps + 1):
+        u = i / steps
+        points.append(
+            (
+                (1 - u) ** 2 * a[0] + 2 * (1 - u) * u * mid[0] + u * u * b[0],
+                (1 - u) ** 2 * a[1] + 2 * (1 - u) * u * mid[1] + u * u * b[1],
+            )
+        )
+    return points
+
+
+def _map_leg_seconds(beat: dict[str, Any]) -> float:
+    legs = max(len(beat.get("places") or []) - 1, 1)
+    return min(1.3, max(float(beat.get("seconds") or 4.0) - 1.4, 1.0) / legs)
+
+
+def _draw_map(scene: _Scene, frame: Image.Image, beat: dict[str, Any], t: float) -> None:
+    key = ("map", id(beat))
+    if key not in scene.cache:
+        scene.cache[key] = _build_map(beat)
+    built = scene.cache[key]
+    frame.paste(built["image"], (0, 0))
+    draw = ImageDraw.Draw(frame)
+    points: list[tuple[float, float]] = built["points"]
+    leg = _map_leg_seconds(beat)
+    # Routes draw themselves leg by leg, each a glowing line with a bright head.
+    for index in range(len(points) - 1):
+        progress = _ease_io((t - 0.5 - index * leg) / leg)
+        if progress <= 0:
+            break
+        path = _arc(points[index], points[index + 1])
+        shown = path[: max(int(len(path) * progress), 2)]
+        for width, colour in ((14, (70, 46, 12)), (7, (160, 110, 20)), (3, AMBER)):
+            draw.line(shown, fill=colour, width=_px(width), joint="curve")
+        hx, hy = shown[-1]
+        if progress < 1:
+            radius = _px(7)
+            draw.ellipse((hx - radius, hy - radius, hx + radius, hy + radius), fill=(255, 244, 200))
+    label_font = _font(_MONO_BOLD, 15)
+    for index, (x, y) in enumerate(points):
+        at = 0.3 + (index - 1) * leg + leg if index else 0.25
+        appear = _ease((t - at) / 0.4)
+        if appear <= 0:
+            continue
+        pulse = (t - at) % 1.6 / 1.6
+        ring = _px(8 + 30 * pulse)
+        draw.ellipse(
+            (x - ring, y - ring, x + ring, y + ring),
+            outline=_mix(RED, (1 - pulse) * appear, (24, 32, 44)),
+            width=_px(2),
+        )
+        dot = _px(6)
+        draw.ellipse((x - dot, y - dot, x + dot, y + dot), fill=_mix(RED, appear, (24, 32, 44)))
+        name, _ = _typed(built["names"][index].upper()[:28], t - at, cps=26)
+        if name:
+            width = draw.textlength(name, font=label_font)
+            tx = x + _px(14) if x + _px(30) + width < WIDTH else x - _px(14) - width - _px(16)
+            ty = y - _px(30)
+            draw.rectangle((tx, ty, tx + width + _px(16), ty + _px(26)), fill=(8, 10, 14))
+            draw.text((tx + _px(8), ty + _px(4)), name, font=label_font, fill=WHITE)
+    label = str(beat.get("label") or "")
+    if label:
+        pen = _Pen(frame)
+        pen.rectangle((60, LOGICAL_H - 92, 64, LOGICAL_H - 74), fill=RED)
+        pen.text((74, LOGICAL_H - 92), _spaced(label)[:70], font=_font(_MONO, 14), fill=WHITE)
 
 
 _DRAW = {
     "quote": _draw_quote,
     "photo": _draw_photo,
+    "parallax": _draw_parallax,
     "number": _draw_number,
     "year": _draw_year,
     "timeline": _draw_timeline,
     "name": _draw_name,
     "chapter": _draw_chapter,
     "statement": _draw_statement,
+    "document": _draw_document,
+    "evidence": _draw_evidence,
+    "map": _draw_map,
 }
+# Beats that move their own camera; the generic push would fight them.
+_OWN_CAMERA = {"document": "none", "parallax": "none", "map": "push", "chapter": "pull"}
 
 
-def render_frame(scene: _Scene, beat: dict[str, Any], t: float, seconds: float) -> Image.Image:
+def beat_events(beat: dict[str, Any]) -> list[dict[str, Any]]:
+    """Sound cues for one beat, in seconds from the start of the beat.
+
+    Each visual action names the effect that belongs to it, so picture and sound are
+    planned together instead of effects being scattered over the mix afterwards.
+    """
+    kind = str(beat.get("kind") or "statement")
+    seconds = float(beat.get("seconds") or TARGET_BEAT_SECONDS)
+    events: list[dict[str, Any]] = []
+    transition = str(beat.get("transition") or "cut")
+    if transition.startswith("whip") or transition == "zoom":
+        events.append({"t": 0.0, "sfx": "whoosh"})
+    elif transition == "leak":
+        events.append({"t": 0.0, "sfx": "swell"})
+    if kind == "chapter":
+        events.append({"t": 0.0, "sfx": "sub_drop"})
+    elif kind == "document":
+        events += [{"t": 0.05, "sfx": "paper"}, {"t": 1.1, "sfx": "marker"}]
+    elif kind == "evidence":
+        events += [{"t": 0.05, "sfx": "paper"}, {"t": 1.2, "sfx": "marker"}]
+    elif kind in {"quote", "name"}:
+        events.append({"t": 0.3, "sfx": "keys"})
+    elif kind in {"number", "year"}:
+        events += [
+            {"t": 0.0, "sfx": "ticker"},
+            {"t": 1.4 if kind == "number" else 1.2, "sfx": "hit"},
+        ]
+    elif kind == "timeline":
+        step = _timeline_step(beat)
+        count = len(beat.get("events") or [])
+        events += [{"t": round(0.25 + i * step, 2), "sfx": "tick"} for i in range(min(count, 5))]
+    elif kind == "map":
+        leg = _map_leg_seconds(beat)
+        count = len(beat.get("places") or [])
+        events.append({"t": 0.25, "sfx": "ping"})
+        events += [{"t": round(0.5 + i * leg, 2), "sfx": "ping"} for i in range(1, min(count, 4))]
+    elif kind in {"photo", "parallax"}:
+        events.append({"t": 0.15, "sfx": "shutter"})
+    return [e for e in events if e["t"] < seconds]
+
+
+def render_frame(
+    scene: _Scene,
+    beat: dict[str, Any],
+    t: float,
+    seconds: float,
+    *,
+    previous: Image.Image | None = None,
+    index: int = 0,
+) -> Image.Image:
+    """One finished frame: content, camera move, transition from the last beat, grade."""
+    kind = str(beat.get("kind"))
     frame = scene.base.copy()
-    _DRAW.get(str(beat.get("kind")), _draw_statement)(scene, frame, beat, t)
-    draw = ImageDraw.Draw(frame)
+    if kind not in {"map", "parallax"}:
+        _dust(_Pen(frame), 3, t + index * 0.01)
+    _DRAW.get(kind, _draw_statement)(scene, frame, beat, t)
     if scene.tag:
-        draw.text((40, 30), _spaced(scene.tag)[:60], font=_font(_MONO, 13), fill=DIM)
-    # Slow push-in across the beat, then a short fade at each end.
-    zoom = 1 + 0.035 * (t / max(seconds, 0.1))
-    if zoom > 1.001:
-        w, h = int(WIDTH / zoom), int(HEIGHT / zoom)
-        left, top = (WIDTH - w) // 2, (HEIGHT - h) // 2
-        frame = frame.crop((left, top, left + w, top + h)).resize((WIDTH, HEIGHT), Image.BILINEAR)
-    fade = min(t / 0.35, (seconds - t) / 0.35, 1.0)
-    if fade < 1:
-        frame = Image.blend(Image.new("RGB", (WIDTH, HEIGHT), BG), frame, max(fade, 0.0))
+        pen = _Pen(frame)
+        pen.rectangle((40, 32, 43, 44), fill=RED)
+        pen.text((50, 30), _spaced(scene.tag)[:60], font=_font(_MONO, 13), fill=DIM)
+    move = _OWN_CAMERA.get(kind) or _MOVES[int(beat.get("_index") or 0) % len(_MOVES)]
+    frame = _camera_move(frame, move, t / max(seconds, 0.1))
+    transition = str(beat.get("transition") or "cut")
+    if t < TRANSITION_SECONDS and transition != "cut":
+        frame = _transition(frame, previous or scene.base, transition, t / TRANSITION_SECONDS)
+    return _finish(frame, index)
+
+
+def _transition(
+    frame: Image.Image, previous: Image.Image, kind: str, progress: float
+) -> Image.Image:
+    p = _ease_io(progress)
+    energy = math.sin(math.pi * _clamp(progress))
+    if kind in {"whip_left", "whip_right"}:
+        direction = -1 if kind == "whip_left" else 1
+        canvas = Image.new("RGB", (WIDTH, HEIGHT), BG)
+        canvas.paste(previous, (int(direction * p * WIDTH), 0))
+        canvas.paste(frame, (int(direction * (p - 1) * WIDTH), 0))
+        radius = int(energy * WIDTH * 0.06)
+        return canvas.filter(ImageFilter.BoxBlur((radius, 0))) if radius > 1 else canvas
+    if kind == "zoom":
+        out = _camera(previous, 1.0 + 1.4 * p)
+        into = _camera(frame, 1.0 + 0.5 * (1 - p))
+        mixed = Image.blend(out, into, p)
+        radius = int(energy * _px(9))
+        return mixed.filter(ImageFilter.BoxBlur(radius)) if radius > 1 else mixed
+    if kind == "leak":
+        leak = _light_leak()
+        shift = int((p - 0.5) * WIDTH * 0.8)
+        moved = ImageChops.offset(leak, shift, 0)
+        return ImageChops.add(frame, ImageEnhance.Brightness(moved).enhance(energy * 0.9))
     return frame
 
 
 def _ffmpeg() -> str:
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
     try:
         import imageio_ffmpeg
 
         return str(imageio_ffmpeg.get_ffmpeg_exe())
-    except Exception:  # noqa: BLE001 - any import/lookup problem falls back to PATH
-        found = shutil.which("ffmpeg")
-        if not found:
-            raise RuntimeError("ffmpeg is not installed, so scenes cannot be rendered.") from None
-        return found
+    except Exception:  # noqa: BLE001 - any import/lookup problem is the same missing binary
+        raise RuntimeError("ffmpeg is not installed, so scenes cannot be rendered.") from None
 
 
 class OriginsRenderer:
@@ -440,33 +1142,48 @@ class OriginsRenderer:
         output_path: str | Path,
         cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
-        beats = [b for b in spec.get("beats") or [] if isinstance(b, dict)]
+        beats = [dict(b) for b in spec.get("beats") or [] if isinstance(b, dict)]
         if not beats:
             raise ValueError("An Origins scene needs at least one beat.")
         total = sum(max(float(b.get("seconds") or MIN_BEAT_SECONDS), 1.0) for b in beats)
-        if total > MAX_SCENE_SECONDS:
+        if total > MAX_SCENE_SECONDS + 0.5:
             raise ValueError("An Origins scene is limited to 90 seconds.")
         scene = _Scene(str(spec.get("tag") or ""))
         command = [
             _ffmpeg(), "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
             "-s", f"{WIDTH}x{HEIGHT}", "-r", str(FPS), "-i", "-", "-an", "-c:v", "libx264",
-            "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+            "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
             str(output_path),
         ]  # fmt: skip
         process = subprocess.Popen(command, stdin=subprocess.PIPE, stderr=subprocess.PIPE)  # noqa: S603
         frames = 0
+        events: list[dict[str, Any]] = []
+        previous: Image.Image | None = None
         try:
             assert process.stdin is not None
-            for beat in beats:
+            for number, beat in enumerate(beats):
+                beat.setdefault("_index", number)
                 seconds = max(float(beat.get("seconds") or MIN_BEAT_SECONDS), 1.0)
+                beat["seconds"] = seconds
+                start = frames / FPS
+                events += [
+                    {"t": round(start + e["t"], 3), "sfx": e["sfx"], "beat": str(beat.get("kind"))}
+                    for e in beat_events(beat)
+                ]
+                frame: Image.Image | None = None
                 for index in range(int(round(seconds * FPS))):
                     if cancel_event is not None and cancel_event.is_set():
                         raise RuntimeError("Render cancelled.")
-                    process.stdin.write(render_frame(scene, beat, index / FPS, seconds).tobytes())
+                    frame = render_frame(
+                        scene, beat, index / FPS, seconds, previous=previous, index=frames
+                    )
+                    process.stdin.write(frame.tobytes())
                     frames += 1
+                previous = frame
+                scene.cache = {k: v for k, v in scene.cache.items() if k[0] == "photo"}
             process.stdin.close()
             stderr = process.stderr.read() if process.stderr else b""
-            if process.wait(timeout=120) != 0:
+            if process.wait(timeout=300) != 0:
                 raise RuntimeError(f"ffmpeg failed: {stderr.decode(errors='replace')[:300]}")
         finally:
             if process.poll() is None:
@@ -480,12 +1197,14 @@ class OriginsRenderer:
             "frame_count": frames,
             "duration_seconds": round(frames / FPS, 3),
             "beats": [str(b.get("kind")) for b in beats],
+            "events": events,
+            "music_mood": str(spec.get("music_mood") or ""),
         }
 
 
 # --------------------------------------------------------------------------- planning
 
-_QUOTE = re.compile(r"[\u201c\"]([^\u201d\"]{24,220})[\u201d\"]")
+_QUOTE = re.compile(r"[\u201c\"]([^\u201d\"]{24,260})[\u201d\"]")
 _YEAR = re.compile(r"\b(1[5-9]\d{2}|20\d{2})\b")
 _DATE = re.compile(
     r"\b(?:(?:January|February|March|April|May|June|July|August|September|October|November|"
@@ -497,7 +1216,16 @@ _FIGURE = re.compile(
     re.IGNORECASE,
 )
 _NAME = re.compile(r"\b([A-Z][a-z]+(?:\s[A-Z][a-z]+){1,2})\b")
-_STOP_NAMES = {"The", "In", "On", "At", "But", "And", "It", "He", "She", "They", "This", "That"}
+_STOP_NAMES = {
+    "The", "In", "On", "At", "But", "And", "It", "He", "She", "They", "This", "That", "By",
+    "January", "February", "March", "April", "May", "June", "July", "August", "September",
+    "October", "November", "December", "Then", "When", "After", "Before", "So", "Yet",
+}  # fmt: skip
+_TENSION = re.compile(
+    r"\b(but|until|except|vanish\w*|disappear\w*|collapse\w*|fraud|missing|dead|died|arrest\w*|"
+    r"secret\w*|never|nobody|no one|gone|lost|stolen|crash\w*|bankrupt\w*)\b",
+    re.IGNORECASE,
+)
 
 
 def _sentences(text: str) -> list[str]:
@@ -506,6 +1234,32 @@ def _sentences(text: str) -> list[str]:
         for s in re.split(r"(?<=[.!?][\"\u201d])\s+|(?<=[.!?])\s+", text.strip())
         if s.strip()
     ]
+
+
+def music_mood(narration: str, *, opens_chapter: bool = False) -> str:
+    """The bed a scene asks for: tension under a turn, a pulse under facts, air otherwise."""
+    hits = len(_TENSION.findall(narration))
+    if hits >= 2:
+        return "tension"
+    if _FIGURE.search(narration) or len(_DATE.findall(narration)) >= 2:
+        return "pulse"
+    return "reveal" if opens_chapter else "ambient"
+
+
+def _keyword(sentence: str) -> str:
+    figure = _FIGURE.search(sentence)
+    if figure:
+        return figure.group(0).split()[0].strip(".,")
+    words = [w.strip(".,;:!?\u201c\u201d\"'") for w in sentence.split()]
+    tense = next((w for w in words if _TENSION.fullmatch(w)), "")
+    return tense or (max(words, key=len) if words else "")
+
+
+def _date_label(sentence: str, match: re.Match[str]) -> str:
+    rest = sentence.replace(match.group(0), "").strip(" ,.")
+    rest = re.sub(r"^(?:On|In|By|During|Since)\s+", "", rest).strip(" ,")
+    rest = rest[:1].upper() + rest[1:]
+    return " ".join(rest.split()[:9])
 
 
 def plan_beats(
@@ -518,76 +1272,226 @@ def plan_beats(
     images: list[str] | None = None,
     image_labels: list[str] | None = None,
     seconds: float = 12.0,
+    sources: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Choose the beats a scene needs from what its narration actually says."""
+    """Cut a scene into three-to-five second beats that follow the narration in order.
+
+    Each sentence gets the visual that proves it: a quote becomes a marked document, a
+    dated fact a source card, a sum of money a counter, named places a map with a route,
+    and a picture is used wherever one exists. ``sources`` are the real records behind
+    the scene (title, publisher, date, verified quote) and are shown as they are; no
+    headline or wording is ever invented for the screen.
+    """
     images = list(images or [])
     labels = list(image_labels or [])
+    records = [s for s in (sources or []) if isinstance(s, dict) and s.get("title")]
     sentences = _sentences(narration)
+    budget = min(max(float(seconds), MIN_BEAT_SECONDS), MAX_SCENE_SECONDS)
     beats: list[dict[str, Any]] = []
     if opens_chapter and chapter_title:
-        beats.append({"kind": "chapter", "number": chapter_number or 1, "text": chapter_title})
-    quote = _QUOTE.search(narration)
-    if quote:
-        words = quote.group(1).split()
         beats.append(
-            {
-                "kind": "quote",
-                "text": quote.group(1),
-                "highlight": " ".join(words[-3:]).rstrip(".,!?"),
-                "label": "On the record",
-            }
+            {"kind": "chapter", "number": chapter_number or 1, "text": chapter_title, "_w": 9}
         )
-    dated = []
-    for sentence in sentences:
-        match = _DATE.search(sentence)
-        if match:
-            rest = sentence.replace(match.group(0), "").strip(" ,.")
-            rest = re.sub(r"^(?:On|In|By|During|Since)\s+", "", rest).strip(" ,")
-            rest = rest[:1].upper() + rest[1:]
-            dated.append({"date": match.group(0), "label": " ".join(rest.split()[:9])})
-    if len(dated) >= 2:
-        beats.append({"kind": "timeline", "events": dated[:5]})
-    elif dated:
-        year = _YEAR.search(dated[0]["date"])
-        if year:
-            beats.append({"kind": "year", "value": year.group(1), "label": dated[0]["label"]})
-    figure = _FIGURE.search(narration)
-    if figure:
-        sentence = next((s for s in sentences if figure.group(0) in s), "")
-        after = sentence.split(figure.group(0), 1)[-1].strip(" ,.")
-        label = after if len(after.split()) >= 2 else sentence.replace(figure.group(0), "")
-        label = label.strip(" ,.")
-        beats.append(
-            {
+    dated: list[dict[str, str]] = []
+    names_seen: list[str] = []
+    used_images = 0
+    mapped: set[str] = set()
+    documents = 0
+    for position, sentence in enumerate(sentences):
+        words = max(len(sentence.split()), 1)
+        quote = _QUOTE.search(sentence)
+        date = _DATE.search(sentence)
+        figure = _FIGURE.search(sentence)
+        places = [p for p in find_places(sentence) if p["name"] not in mapped]
+        names = [n for n in _NAME.findall(sentence) if n.split()[0] not in _STOP_NAMES]
+        names_seen += [n for n in names if n not in names_seen]
+        if date:
+            dated.append({"date": date.group(0), "label": _date_label(sentence, date)})
+        beat: dict[str, Any]
+        if quote:
+            text = quote.group(1)
+            tail = " ".join(text.split()[-3:]).rstrip(".,!?")
+            record = next(
+                (r for r in records if text[:40].lower() in str(r.get("quote") or "").lower()),
+                None,
+            )
+            if documents % 2 == 0:
+                beat = {
+                    "kind": "document",
+                    "text": text,
+                    "before": sentences[position - 1] if position else "",
+                    "after": sentences[position + 1] if position + 1 < len(sentences) else "",
+                    "source": (record or {}).get("publisher") or "On the record",
+                    "title": (record or {}).get("title") or "",
+                    "date": (record or {}).get("date") or (date.group(0) if date else ""),
+                    "mark": "sweep" if documents % 4 == 0 else "box",
+                    "highlight": tail,
+                }
+            else:
+                beat = {"kind": "quote", "text": text, "highlight": tail, "label": "On the record"}
+            documents += 1
+        elif len(places) >= 2 or (places and len(mapped) >= 1 and not figure):
+            route = places[:4]
+            mapped.update(p["name"] for p in route)
+            beat = {
+                "kind": "map",
+                "places": route,
+                "label": " \u2192 ".join(p["name"] for p in route),
+            }
+        elif figure and date and len(sentence) <= 130:
+            beat = {
+                "kind": "evidence",
+                "kicker": "Dated record",
+                "date": date.group(0),
+                "headline": sentence,
+                "highlight": figure.group(0).strip(),
+            }
+        elif figure:
+            after = sentence.split(figure.group(0), 1)[-1].strip(" ,.")
+            label = after if len(after.split()) >= 2 else sentence.replace(figure.group(0), "")
+            beat = {
                 "kind": "number",
                 "value": figure.group(0).strip(),
-                "label": " ".join(label.split()[:8]),
+                "label": " ".join(label.strip(" ,.").split()[:8]),
             }
-        )
-    names = [n for n in _NAME.findall(narration) if n.split()[0] not in _STOP_NAMES]
-    if images:
-        beats.append(
+        elif places:
+            mapped.update(p["name"] for p in places[:1])
+            beat = {"kind": "map", "places": places[:1], "label": places[0]["name"]}
+        elif date and len(dated) >= 3 and not any(b["kind"] == "timeline" for b in beats):
+            beat = {"kind": "timeline", "events": dated[-5:]}
+        elif date:
+            year = _YEAR.search(date.group(0))
+            beat = {
+                "kind": "year",
+                "value": year.group(1) if year else date.group(0)[-4:],
+                "label": dated[-1]["label"],
+            }
+        elif images and used_images < len(images) * 2:
+            at = used_images % len(images)
+            fallback = (names + names_seen + [title])[0]
+            beat = {
+                "kind": "parallax",
+                "images": [images[at]],
+                "labels": [labels[at] if at < len(labels) and labels[at] else fallback],
+            }
+            used_images += 1
+        elif names and not any(b.get("text") == names[0] for b in beats):
+            beat = {"kind": "name", "text": names[0], "label": title[:60]}
+        elif len(sentence) <= 170:
+            beat = {"kind": "statement", "text": sentence, "highlight": _keyword(sentence)}
+        else:
+            head = re.split(r"(?<=[,;:])\s+", sentence, maxsplit=1)[0]
+            beat = {"kind": "statement", "text": head[:150], "highlight": _keyword(head)}
+        beat["_w"] = words
+        beat["_s"] = sentence
+        beats.append(beat)
+    # A real source headline behind the scene is shown once, as its own card.
+    if records and not any(b["kind"] == "evidence" for b in beats):
+        record = records[0]
+        beats.insert(
+            min(len(beats), 2),
             {
-                "kind": "photo",
-                "images": images[:3],
-                "labels": (labels + names + [title])[: len(images[:3])],
-            }
+                "kind": "evidence",
+                "kicker": str(record.get("publisher") or "Source"),
+                "date": str(record.get("date") or ""),
+                "headline": str(record["title"])[:180],
+                "footer": "Source on file",
+                "_w": 10,
+            },
         )
-    elif names and not quote:
-        beats.append({"kind": "name", "text": names[0], "label": title[:60]})
-    used = " ".join(str(b.get("text") or b.get("value") or "") for b in beats)
-    for sentence in sentences:
-        if len(beats) >= max(2, int(seconds // 5)):
-            break
-        if 20 <= len(sentence) <= 150 and sentence[:30] not in used:
-            words = [w.strip(".,;:!?") for w in sentence.split()]
-            keyword = max(words, key=len) if words else ""
-            beats.append({"kind": "statement", "text": sentence, "highlight": keyword})
+    # Pictures that no sentence claimed still get shown: two or three as dealt prints.
+    if images and used_images == 0:
+        fallback = names_seen + [title]
+        if len(images) == 1:
+            beats.append(
+                {
+                    "kind": "parallax",
+                    "images": images[:1],
+                    "labels": [(labels + fallback)[0]],
+                    "_w": 10,
+                }
+            )
+        else:
+            beats.append(
+                {
+                    "kind": "photo",
+                    "images": images[:3],
+                    "labels": (labels + fallback)[: len(images[:3])],
+                    "_w": 12,
+                }
+            )
     if not beats:
-        beats.append({"kind": "statement", "text": title or chapter_title or "…"})
-    budget = min(max(seconds, MIN_BEAT_SECONDS * len(beats)), MAX_SCENE_SECONDS)
-    weights = [1.6 if b["kind"] in {"quote", "timeline", "photo"} else 1.0 for b in beats]
-    scale = budget / sum(weights)
-    for beat, weight in zip(beats, weights, strict=True):
-        beat["seconds"] = round(max(weight * scale, 1.0), 2)
+        beats.append({"kind": "statement", "text": title or chapter_title or "\u2026", "_w": 10})
+    # Too many beats for the time: fold the lightest ones into their neighbours.
+    limit = max(1, int(budget // MIN_BEAT_SECONDS))
+    while len(beats) > limit:
+        candidates = [i for i, b in enumerate(beats) if b["kind"] in {"statement", "name", "year"}]
+        drop = min(candidates or range(1, len(beats)), key=lambda i: beats[i]["_w"])
+        weight = beats.pop(drop)["_w"]
+        beats[min(drop, len(beats) - 1)]["_w"] += weight
+    # Too few for the time: a beat that would sit for longer than five seconds is split,
+    # so something new arrives on screen every three to five seconds.
+    total_weight = sum(b["_w"] for b in beats)
+    used_names = {str(b.get("text")) for b in beats if b["kind"] == "name"}
+    index = 0
+    while index < len(beats) and len(beats) < 40:
+        beat = beats[index]
+        share = budget * beat["_w"] / total_weight
+        if share > MAX_BEAT_SECONDS and beat["kind"] not in {"chapter"}:
+            half = beat["_w"] / 2
+            beat["_w"] = half
+            if images:
+                at = (used_images + index) % len(images)
+                extra: dict[str, Any] = {
+                    "kind": "parallax",
+                    "images": [images[at]],
+                    "labels": [labels[at] if at < len(labels) and labels[at] else title],
+                }
+            else:
+                # No picture to cut to: say the next thing a new way. A document is
+                # followed by its quote typed out, a figure or date by the sentence it
+                # came from, and a plain line by the person it is about.
+                spoken = str(beat.get("_s") or "")
+                person = next((n for n in names_seen if n not in used_names), "")
+                if beat["kind"] == "document":
+                    extra = {
+                        "kind": "quote",
+                        "text": beat["text"],
+                        "highlight": beat.get("highlight") or "",
+                        "label": beat.get("source") or "On the record",
+                    }
+                elif beat["kind"] != "statement" and spoken and len(spoken) <= 170:
+                    extra = {"kind": "statement", "text": spoken, "highlight": _keyword(spoken)}
+                elif person:
+                    used_names.add(person)
+                    extra = {"kind": "name", "text": person, "label": title[:60]}
+                else:
+                    beat["_w"] = half * 2
+                    index += 1
+                    continue
+            extra["_w"] = half
+            beats.insert(index + 1, extra)
+            continue
+        index += 1
+    total_weight = sum(b["_w"] for b in beats)
+    floor = min(MIN_BEAT_SECONDS, budget / len(beats))
+    spare = budget - floor * len(beats)
+    cycle = ("whip_left", "cut", "zoom", "cut", "whip_right", "leak")
+    for number, beat in enumerate(beats):
+        beat["seconds"] = round(floor + spare * beat.pop("_w") / total_weight, 2)
+        beat.pop("_s", None)
+        kind = beat["kind"]
+        if kind == "chapter":
+            beat["transition"] = "zoom"
+        elif kind in {"document", "evidence"}:
+            beat["transition"] = "whip_left" if number % 2 else "whip_right"
+        elif kind == "map":
+            beat["transition"] = "zoom"
+        elif kind in {"photo", "parallax"}:
+            beat["transition"] = "leak" if number % 2 else "whip_left"
+        elif kind == "number":
+            beat["transition"] = "cut"
+        else:
+            beat["transition"] = cycle[number % len(cycle)]
+    beats[-1]["seconds"] = round(budget - sum(b["seconds"] for b in beats[:-1]), 2)
     return beats

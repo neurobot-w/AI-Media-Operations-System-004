@@ -76,7 +76,7 @@ async def list_publishable_content(session: AsyncSession) -> list[dict[str, Any]
                 select(VideoApproval)
                 .where(
                     VideoApproval.video_project_id == project.id,
-                    VideoApproval.action == "approve",
+                    VideoApproval.action.in_(["approve", "approved"]),
                 )
                 .order_by(VideoApproval.created_at.desc())
             )

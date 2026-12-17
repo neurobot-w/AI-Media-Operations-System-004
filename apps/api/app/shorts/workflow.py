@@ -44,7 +44,7 @@ from app.models.shorts import (
     ShortRightsAssessment,
 )
 from app.models.video import VideoProject, VideoSubtitleTrack, VideoTimelineVersion
-from app.shorts.captions import CaptionUnit, build_caption_units
+from app.shorts.captions import CAPTION_STYLES, CaptionUnit, build_caption_units
 from app.shorts.discovery import DiscoveryConfig, ScoringWeights, discover_opportunities
 from app.shorts.errors import ShortsWorkflowError
 from app.shorts.platforms import (
@@ -152,6 +152,7 @@ class ShortsService:
         duration_band: tuple[float, float] = (15.0, 60.0),
         scoring_weights: dict[str, float] | None = None,
         candidate_count: int | None = None,
+        caption_style: str = "auto",
     ) -> ShortFormProject:
         source = await session.scalar(
             select(VideoProject).where(VideoProject.id == video_project_id)
@@ -170,6 +171,7 @@ class ShortsService:
                 "duration_band_seconds": list(duration_band),
                 "scoring_weights": scoring_weights or self.settings.shorts_opportunity_weights,
                 "candidate_count": int(candidate_count or self.settings.shorts_max_candidates),
+                "caption_style": caption_style if caption_style in CAPTION_STYLES else "auto",
             },
             created_by=actor,
         )
@@ -695,7 +697,11 @@ class ShortsService:
             for p in (await session.execute(select(ShortPlatformProfile))).scalars()
         }
         primary_profile = profiles.get(primary)
-        spec = (primary_profile.spec if primary_profile else {}) or {}
+        spec = dict((primary_profile.spec if primary_profile else {}) or {})
+        owner = await session.get(ShortFormProject, job.short_project_id)
+        spec["caption_style_key"] = str(
+            ((owner.config if owner else {}) or {}).get("caption_style") or "auto"
+        )
 
         window = _window_for_state(state, label)
         work_dir = (

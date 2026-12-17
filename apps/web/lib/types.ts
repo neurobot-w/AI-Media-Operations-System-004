@@ -2009,6 +2009,8 @@ export interface ShortsProject {
     duration_band_seconds?: number[];
     scoring_weights?: Record<string, number>;
     candidate_count?: number;
+    caption_style?: string;
+    created_from?: string;
   };
   created_by: string;
   created_at: string;

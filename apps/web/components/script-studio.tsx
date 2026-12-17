@@ -333,7 +333,6 @@ export default function ScriptStudio() {
   const [selectedDossierId, setSelectedDossierId] = useState("");
   const [projectTitle, setProjectTitle] = useState("");
   const [runtimeMinutes, setRuntimeMinutes] = useState(12);
-  const [chapterCount, setChapterCount] = useState(6);
   const [tone, setTone] = useState<"measured" | "cinematic" | "investigative" | "educational" | "reflective">("measured");
   const [allowModelProcessing, setAllowModelProcessing] = useState(false);
 
@@ -483,7 +482,7 @@ export default function ScriptStudio() {
         title: projectTitle.trim() || selectedProposal.working_title,
         config: {
           target_runtime_minutes: runtimeMinutes,
-          preferred_chapter_count: chapterCount,
+          preferred_chapter_count: 0,
           tone,
           allow_model_processing: true,
         },
@@ -632,7 +631,7 @@ export default function ScriptStudio() {
                 </div>
                 <div className="script-project-metrics">
                   <div><span>Runtime target</span><strong>{project.config.target_runtime_minutes} min</strong></div>
-                  <div><span>Chapters</span><strong>{project.config.preferred_chapter_count}</strong></div>
+                  <div><span>Chapters</span><strong>{project.config.preferred_chapter_count > 0 ? project.config.preferred_chapter_count : (activeStoryChapters.length || "Automatic")}</strong></div>
                   <div><span>Model consent</span><strong>{project.config.allow_model_processing ? "Enabled by user" : "Off"}</strong></div>
                   <div><span>Research cut-off</span><strong>{displayDate(project.research_cutoff_at)}</strong></div>
                 </div>
@@ -829,7 +828,7 @@ export default function ScriptStudio() {
               <label className="script-field">Project title <span>optional</span><input maxLength={500} onChange={(event) => setProjectTitle(event.target.value)} placeholder={selectedProposal?.working_title ?? "Documentary title"} value={projectTitle} /></label>
               <div className="script-form-two-column">
                 <label className="script-field">Target runtime <span>minutes</span><input max={120} min={1} onChange={(event) => setRuntimeMinutes(Number(event.target.value))} type="number" value={runtimeMinutes} /></label>
-                <label className="script-field">Preferred chapters<input max={30} min={2} onChange={(event) => setChapterCount(Number(event.target.value))} type="number" value={chapterCount} /></label>
+                <div className="script-field">Chapters<p className="script-form-note">Chosen automatically from the runtime and the evidence.</p></div>
               </div>
               <label className="script-field">Narration tone<select onChange={(event) => setTone(event.target.value as typeof tone)} value={tone}><option value="measured">Measured</option><option value="cinematic">Cinematic (evidence-bound)</option><option value="investigative">Investigative</option><option value="educational">Educational</option><option value="reflective">Reflective</option></select></label>
               <label className="script-model-consent"><input checked={allowModelProcessing} onChange={(event) => setAllowModelProcessing(event.target.checked)} type="checkbox" /><span><strong>Allow model processing for this project</strong><small>Required before project creation. If started, the approved proposal and bounded dossier context may be sent to the configured model provider to draft and review narration. No external processing starts until you press Start.</small></span></label>

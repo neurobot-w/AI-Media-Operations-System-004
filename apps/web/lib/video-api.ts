@@ -311,3 +311,47 @@ export type VideoAutopilotResult = {
 export function runVideoAutopilot(projectId: string): Promise<VideoAutopilotResult> {
   return send(`/projects/${encodeURIComponent(projectId)}/autopilot?produce=true`);
 }
+
+// Thumbnails and upload captions offered after the final render.
+
+export interface VideoPresentationThumbnail {
+  name: string;
+  format: "long" | "short";
+  text: string;
+  width: number;
+  height: number;
+}
+
+export interface VideoPresentation {
+  render_job_id?: string;
+  created_at?: string;
+  thumbnails?: VideoPresentationThumbnail[];
+  captions?: {
+    long: { titles: string[]; description: string; hashtags: string[] };
+    shorts: { captions: string[] };
+  };
+  chosen?: Partial<Record<"long_thumbnail" | "short_thumbnail" | "title" | "short_caption", string>>;
+}
+
+export function getVideoPresentation(projectId: string): Promise<VideoPresentation> {
+  return videoRequest<VideoPresentation>(`/projects/${projectId}/presentation`);
+}
+
+export function buildVideoPresentation(projectId: string): Promise<VideoPresentation> {
+  return videoRequest<VideoPresentation>(`/projects/${projectId}/presentation`, { method: "POST" });
+}
+
+export function chooseVideoPresentation(
+  projectId: string,
+  choice: Partial<Record<"long_thumbnail" | "short_thumbnail" | "title" | "short_caption", string>>,
+): Promise<VideoPresentation> {
+  return videoRequest<VideoPresentation>(`/projects/${projectId}/presentation/choice`, {
+    method: "POST",
+    body: JSON.stringify(choice),
+  });
+}
+
+export function videoPresentationFileUrl(projectId: string, name: string, stamp = ""): string {
+  const query = stamp ? `?v=${encodeURIComponent(stamp)}` : "";
+  return `/api/backend/api/v1/video/projects/${projectId}/presentation/${encodeURIComponent(name)}${query}`;
+}

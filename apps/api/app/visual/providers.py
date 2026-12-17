@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
+import re
 from dataclasses import dataclass
 from typing import Any, Protocol, cast
 
@@ -236,3 +238,231 @@ class GeminiImageGenerationProvider:
 
     async def close(self) -> None:
         await self._client.aclose()
+
+
+def _dimensions(size: str, default: tuple[int, int] = (1280, 720)) -> tuple[int, int]:
+    try:
+        width, height = (int(part) for part in size.lower().split("x", 1))
+    except ValueError:
+        return default
+    return (width, height) if width > 0 and height > 0 else default
+
+
+def _looks_like_image(data: bytes) -> str | None:
+    if data.startswith(b"\x89PNG"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8"):
+        return "image/jpeg"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+class PollinationsImageProvider:
+    """Pollinations: free image generation over a plain URL, with no key or account."""
+
+    name = "pollinations"
+    model = "pollinations-default"
+
+    def __init__(
+        self,
+        *,
+        base_url: str = "https://image.pollinations.ai",
+        timeout_seconds: int = 90,
+        max_response_bytes: int = 12_000_000,
+        transport: httpx.AsyncBaseTransport | None = None,
+        max_wait_seconds: float = 100.0,
+    ) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.max_response_bytes = max_response_bytes
+        self.max_wait_seconds = max_wait_seconds
+        self._client = httpx.AsyncClient(
+            timeout=timeout_seconds, transport=transport, follow_redirects=True
+        )
+        # The free tier makes one picture every 45 seconds per network: take turns.
+        self._turn = asyncio.Lock()
+
+    @property
+    def configured(self) -> bool:
+        return True
+
+    async def generate(
+        self, *, prompt: str, size: str, quality: str, output_format: str = "png"
+    ) -> GeneratedImage:
+        from urllib.parse import quote
+
+        width, height = _dimensions(size)
+        url = f"{self.base_url}/prompt/{quote(prompt[:1500], safe='')}"
+        waited = 0.0
+        async with self._turn:
+            while True:
+                try:
+                    response = await self._client.get(
+                        url, params={"width": width, "height": height, "nologo": "true"}
+                    )
+                except httpx.HTTPError as exc:
+                    raise ImageProviderError(f"Pollinations could not be reached ({exc}).") from exc
+                # 402 FREE_LIMIT / 429: the free tier asks to come back in a few seconds.
+                if response.status_code not in {402, 429}:
+                    break
+                found = re.search(r"[Rr]etry after (\d+)\s*s", response.text[:600])
+                pause = float(found.group(1)) + 1.0 if found else 46.0
+                if waited + pause > self.max_wait_seconds:
+                    break
+                waited += pause
+                await asyncio.sleep(pause)
+        content_type = _looks_like_image(response.content)
+        if response.status_code != 200 or content_type is None:
+            raise ImageProviderError(
+                f"Pollinations did not return a picture (HTTP {response.status_code})."
+            )
+        if len(response.content) > self.max_response_bytes:
+            raise ImageProviderError("Pollinations returned a picture that is too large.")
+        return GeneratedImage(
+            content=response.content,
+            content_type=content_type,
+            provider=self.name,
+            model=self.model,
+            estimated_cost_usd=0.0,
+            cost_source="free_service",
+        )
+
+    async def close(self) -> None:
+        await self._client.aclose()
+
+
+class AIHordeImageProvider:
+    """AI Horde: volunteer-run Stable Diffusion, usable anonymously (slow, but free)."""
+
+    name = "ai_horde"
+    model = "ai-horde-community"
+
+    def __init__(
+        self,
+        *,
+        base_url: str = "https://aihorde.net/api/v2",
+        api_key: str = "0000000000",
+        timeout_seconds: int = 240,
+        poll_seconds: float = 5.0,
+        max_response_bytes: int = 12_000_000,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.timeout_seconds = timeout_seconds
+        self.poll_seconds = poll_seconds
+        self.max_response_bytes = max_response_bytes
+        self._client = httpx.AsyncClient(
+            timeout=30,
+            transport=transport,
+            follow_redirects=True,
+            headers={"apikey": api_key, "Client-Agent": "ai-media-operations:1:railway"},
+        )
+
+    @property
+    def configured(self) -> bool:
+        return True
+
+    async def generate(
+        self, *, prompt: str, size: str, quality: str, output_format: str = "png"
+    ) -> GeneratedImage:
+        import asyncio
+
+        width, height = _dimensions(size)
+        # Anonymous requests are limited to small pictures; keep the shape, cap the area.
+        scale = min(1.0, (576 * 576 / (width * height)) ** 0.5)
+        width = max(int(width * scale) // 64 * 64, 256)
+        height = max(int(height * scale) // 64 * 64, 256)
+        body = {
+            "prompt": prompt[:1000],
+            "params": {"width": width, "height": height, "steps": 20, "n": 1},
+            "r2": True,
+            "nsfw": False,
+        }
+        try:
+            queued = await self._client.post(f"{self.base_url}/generate/async", json=body)
+            job_id = queued.json().get("id") if queued.status_code < 300 else None
+            if not job_id:
+                raise ImageProviderError(
+                    f"AI Horde did not accept the request (HTTP {queued.status_code})."
+                )
+            waited = 0.0
+            while waited < self.timeout_seconds:
+                await asyncio.sleep(self.poll_seconds)
+                waited += max(self.poll_seconds, 0.01)
+                check = (await self._client.get(f"{self.base_url}/generate/check/{job_id}")).json()
+                if check.get("faulted") or check.get("is_possible") is False:
+                    raise ImageProviderError("AI Horde could not make this picture.")
+                if check.get("done"):
+                    break
+            else:
+                raise ImageProviderError("AI Horde took too long; its free queue is busy.")
+            status = (await self._client.get(f"{self.base_url}/generate/status/{job_id}")).json()
+            generations = status.get("generations") or []
+            image = str(generations[0].get("img") or "") if generations else ""
+            if image.startswith("http"):
+                content = (await self._client.get(image)).content
+            else:
+                content = base64.b64decode(image) if image else b""
+        except (httpx.HTTPError, ValueError, binascii.Error) as exc:
+            raise ImageProviderError(f"AI Horde failed ({type(exc).__name__}).") from exc
+        content_type = _looks_like_image(content)
+        if content_type is None or len(content) > self.max_response_bytes:
+            raise ImageProviderError("AI Horde did not return a usable picture.")
+        return GeneratedImage(
+            content=content,
+            content_type=content_type,
+            provider=self.name,
+            model=self.model,
+            estimated_cost_usd=0.0,
+            cost_source="free_service",
+        )
+
+    async def close(self) -> None:
+        await self._client.aclose()
+
+
+class FallbackImageProvider:
+    """Tries each image generator in turn, so one being down never stops production.
+
+    The paid or keyed generator (Gemini, OpenAI) goes first when it is set up; the free,
+    keyless ones follow. ``name`` and ``model`` report whichever one made the last
+    picture, so every stored picture is credited to the service that really produced it.
+    """
+
+    def __init__(self, providers: list[ImageGenerationProvider]) -> None:
+        self.providers = [provider for provider in providers if provider is not None]
+        usable = [provider for provider in self.providers if provider.configured]
+        first = (usable or self.providers)[0]
+        self.name = first.name
+        self.model = first.model
+        self.attempts: list[str] = []
+
+    @property
+    def configured(self) -> bool:
+        return any(provider.configured for provider in self.providers)
+
+    async def generate(
+        self, *, prompt: str, size: str, quality: str, output_format: str = "png"
+    ) -> GeneratedImage:
+        failures: list[str] = []
+        for provider in self.providers:
+            if not provider.configured:
+                continue
+            try:
+                image = await provider.generate(
+                    prompt=prompt, size=size, quality=quality, output_format=output_format
+                )
+            except ImageProviderError as exc:
+                failures.append(f"{provider.name}: {exc}")
+                continue
+            self.name, self.model = image.provider, image.model
+            self.attempts = failures
+            return image
+        self.attempts = failures
+        if not failures:
+            raise ImageProviderNotConfigured("No image generator is set up.")
+        raise ImageProviderError("Every image generator failed. " + " | ".join(failures)[:600])
+
+    async def close(self) -> None:
+        for provider in self.providers:
+            await provider.close()

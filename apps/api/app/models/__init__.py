@@ -79,6 +79,7 @@ from app.models.publishing import (
     PublishingPackage,
     PublishingPlatformProfile,
     PublishingSettings,
+    PublishQueueItem,
     UploadSession,
     WebhookEvent,
 )
@@ -253,6 +254,7 @@ __all__ = [
     "ShortClipCandidate",
     "ShortClipStory",
     "ShortDiscoveryRun",
+    "PublishQueueItem",
     "ShortFormProject",
     "ShortPlatformProfile",
     "ShortPlatformVariant",

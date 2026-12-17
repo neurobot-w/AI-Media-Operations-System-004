@@ -38,12 +38,14 @@ from app.models.shorts import (
 from app.schemas.shorts import (
     ApprovalRequest,
     CandidateUpdateRequest,
+    CaptionStyleRequest,
     PipelineRequest,
     PlatformValidateRequest,
     ProjectCreateRequest,
     RenderRequest,
     StoryUpdateRequest,
 )
+from app.shorts.captions import CAPTION_STYLES
 from app.shorts.errors import ShortsWorkflowError
 from app.shorts.platforms import validate_clip
 from app.shorts.workflow import ShortsService
@@ -145,11 +147,44 @@ async def create_project(request: Request, body: ProjectCreateRequest) -> Respon
                 duration_band=tuple(body.duration_band_seconds),  # type: ignore[arg-type]
                 scoring_weights=body.scoring_weights,
                 candidate_count=body.candidate_count,
+                caption_style=body.caption_style,
             )
             await session.commit()
             return _data(_project_dict(project), 201)
     except ShortsWorkflowError as exc:
         return _err(exc)
+
+
+@router.get("/caption-styles")
+async def list_caption_styles() -> Response:
+    """The caption looks a short can be burned with; ``auto`` lets the system choose."""
+    return _data(
+        [{"key": "auto", "label": "Automatic", "about": "Chosen per clip from its words."}]
+        + [
+            {"key": key, "label": look["label"], "about": look["about"]}
+            for key, look in CAPTION_STYLES.items()
+        ]
+    )
+
+
+@router.post("/projects/{project_id}/caption-style")
+async def set_caption_style(
+    request: Request, project_id: UUID, body: CaptionStyleRequest
+) -> Response:
+    service = _service(request)
+    async with service.session_factory() as session:
+        project = await session.get(ShortFormProject, project_id)
+        if project is None:
+            return _err(
+                ShortsWorkflowError("Project not found.", status_code=404, code="not_found")
+            )
+        if body.caption_style != "auto" and body.caption_style not in CAPTION_STYLES:
+            return _err(
+                ShortsWorkflowError("Unknown caption style.", status_code=422, code="invalid_style")
+            )
+        project.config = {**(project.config or {}), "caption_style": body.caption_style}
+        await session.commit()
+        return _data(_project_dict(project))
 
 
 @router.get("/projects/{project_id}")

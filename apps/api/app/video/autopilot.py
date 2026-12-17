@@ -12,6 +12,7 @@ from __future__ import annotations
 import uuid
 from typing import TYPE_CHECKING, Any
 
+from app.audio.sfx import stem_key
 from app.models import (
     AudioAsset,
     AudioNarration,
@@ -186,6 +187,10 @@ async def auto_assemble(service: VideoEditingService, project_id: uuid.UUID) -> 
                 visuals.setdefault(str(asset.script_scene_id), []).append(asset)
 
     video_clips: list[ClipSpec] = []
+    sound_events: list[dict[str, Any]] = []
+    sound_moods: list[dict[str, Any]] = []
+    chapter_drops: list[float] = []
+    last_chapter: Any = None
     cursor = 0.0
     missing: list[str] = []
     for index, scene in enumerate(scenes):
@@ -251,6 +256,22 @@ async def auto_assemble(service: VideoEditingService, project_id: uuid.UUID) -> 
             is_film = asset in films
             film_frames = frames(float(asset.duration_seconds or 0)) if is_film else 0
             rate = min(max(film_frames / length, 0.6), 1.5) if film_frames and length else 1.0
+            if is_film:
+                # Every visual action in the film names its sound; place each on the
+                # programme clock so the effect lands on the frame it belongs to.
+                meta = dict(asset.asset_metadata or {})
+                result = dict(meta.get("render_result") or {})
+                for event in result.get("events") or []:
+                    at = seg_start + float(event.get("t") or 0) / rate
+                    if at < seg_end - 0.05:
+                        sound_events.append({"t": round(at, 3), "sfx": str(event.get("sfx"))})
+                mood = str((meta.get("render_spec") or {}).get("music_mood") or "ambient")
+                sound_moods.append(
+                    {"start": round(seg_start, 3), "end": round(seg_end, 3), "mood": mood}
+                )
+            if last_chapter is not None and scene.chapter_id != last_chapter:
+                chapter_drops.append(round(seg_start, 3))
+            last_chapter = scene.chapter_id
             video_clips.append(
                 ClipSpec(
                     id=f"scene-{scene.id}-{asset.id}-{len(video_clips)}",
@@ -354,6 +375,39 @@ async def auto_assemble(service: VideoEditingService, project_id: uuid.UUID) -> 
         tracks.extend(by_kind.values())
         audio_source = "approved_takes" if by_kind else "none"
 
+    # Sound design: one stem with every effect on its frame. When the audio stage has no
+    # music of its own, the stem also carries the built-in bed, ducked under the narrator.
+    has_music = any(kind == "music" for kind, _ in audio_clips)
+    if sound_events or (sound_moods and not has_music):
+        recipe = {
+            "duration": round(total_frames * fps_den / fps_num, 3),
+            "events": sound_events,
+            "moods": sound_moods,
+            "narration": [[round(w[0], 3), round(w[1], 3)] for w in narration_windows.values()],
+            "drops": chapter_drops,
+            "with_bed": not has_music,
+        }
+        design = TrackSpec(
+            track_key="a-design", kind="sfx", label="Sound design", order_index=len(tracks) + 1
+        )
+        design.clips = [
+            ClipSpec(
+                id="sound-design",
+                track_key="a-design",
+                kind="sfx",
+                source_kind="generated_audio",
+                source_uri=f"builtin://sound-design/{stem_key(recipe)}",
+                source_asset_id=None,
+                label="Sound design (effects on picture, music bed)",
+                start_frame=0,
+                end_frame=total_frames,
+                source_in_frame=0,
+                source_out_frame=total_frames,
+                metadata={"recipe": recipe, "autopilot": True},
+            )
+        ]
+        tracks.append(design)
+
     document = TimelineDocument(
         fps_num=fps_num,
         fps_den=fps_den,
@@ -373,6 +427,8 @@ async def auto_assemble(service: VideoEditingService, project_id: uuid.UUID) -> 
     await service.db.commit()
     return {
         "chapter_dissolves": dissolves,
+        "sound_effects": len(sound_events),
+        "built_in_music_bed": bool(sound_moods) and not has_music,
         "project_id": str(project.id),
         "version_id": str(version.id),
         "scene_clips": len(video_clips),

@@ -2027,9 +2027,162 @@ class VideoEditingService:
         )
         self.db.add(approval)
         project.status = "approved" if decision == "approved" else "changes_requested"
+        shorts_project_id: str | None = None
+        if decision == "approved":
+            # An approved film goes straight to Shorts, ready to be cut into clips.
+            from app.models import ShortFormProject
+
+            existing = await self.db.scalar(
+                select(ShortFormProject).where(ShortFormProject.video_project_id == project.id)
+            )
+            if existing is None:
+                existing = ShortFormProject(
+                    id=uuid.uuid4(),
+                    video_project_id=project.id,
+                    title=f"Shorts — {project.title}"[:300],
+                    status="discovering",
+                    config={
+                        "target_platforms": ["youtube_shorts", "tiktok", "instagram_reels"],
+                        "duration_band_seconds": [15.0, 60.0],
+                        "scoring_weights": self.settings.shorts_opportunity_weights,
+                        "candidate_count": int(self.settings.shorts_max_candidates),
+                        "caption_style": "auto",
+                        "created_from": "final_approval",
+                    },
+                    created_by=actor,
+                )
+                self.db.add(existing)
+            shorts_project_id = str(existing.id)
         await self.db.commit()
         await self.db.refresh(approval)
-        return {"approval": _approval_dict(approval), "project_status": project.status}
+        return {
+            "approval": _approval_dict(approval),
+            "project_status": project.status,
+            "shorts_project_id": shorts_project_id,
+        }
+
+    # ------------------------------------------------- thumbnails and captions
+    async def build_presentation(self, project_id: uuid.UUID) -> dict[str, Any]:
+        """Draw thumbnail options and write upload captions for the finished film."""
+        from app.models import NarrationBlock
+        from app.video.presentation import build_kit
+
+        project = await self.get_project(project_id, for_update=True)
+        job = await self.db.scalar(
+            select(VideoRenderJob)
+            .where(
+                VideoRenderJob.video_project_id == project.id,
+                VideoRenderJob.job_type == "final",
+                VideoRenderJob.status == "completed",
+            )
+            .order_by(VideoRenderJob.created_at.desc())
+            .limit(1)
+        )
+        if job is None:
+            raise VideoWorkflowError(
+                "Render the final video first; thumbnails are cut from it.",
+                status_code=409,
+                code="no_final_render",
+            )
+        output = await self.db.scalar(
+            select(VideoRenderOutput)
+            .where(
+                VideoRenderOutput.render_job_id == job.id,
+                VideoRenderOutput.content_type.like("video/%"),
+            )
+            .limit(1)
+        )
+        rows = (
+            await self.db.execute(
+                select(NarrationBlock, ScriptChapter)
+                .join(ScriptChapter, ScriptChapter.id == NarrationBlock.chapter_id)
+                .where(ScriptChapter.version_id == project.script_version_id)
+                .order_by(ScriptChapter.order_index, NarrationBlock.order_index)
+            )
+        ).all()
+        script = " ".join(str(block.text) for block, _ in rows)
+        # Chapter marks: each chapter starts where its share of the words begins.
+        length = float((output.duration_seconds if output else 0) or 0)
+        total_words = max(len(script.split()), 1)
+        chapters: list[dict[str, Any]] = []
+        spoken = 0
+        for block, chapter in rows:
+            if not chapters or chapters[-1]["id"] != str(chapter.id):
+                chapters.append(
+                    {
+                        "id": str(chapter.id),
+                        "title": str(chapter.title),
+                        "start_seconds": round(length * spoken / total_words, 1),
+                    }
+                )
+            spoken += len(str(block.text).split())
+        work_dir = local_work_dir(self.settings, f"presentation-{project.id}")
+        video_path: Path | None = None
+        try:
+            if output is not None:
+                video_path = work_dir / "final.mp4"
+                data = await self.storage.read(output.storage_key)
+                await asyncio.to_thread(video_path.write_bytes, data)
+            kit = await asyncio.to_thread(
+                build_kit,
+                video_path=video_path,
+                duration=length,
+                title=str(project.title),
+                script=script,
+                chapters=chapters,
+            )
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)
+        thumbnails = []
+        for item in kit["thumbnails"]:
+            key = f"{project.id}/presentation/{item['name']}"
+            await self.storage.put(key, item["data"], "image/png")
+            thumbnails.append({k: v for k, v in item.items() if k != "data"} | {"storage_key": key})
+        metadata = dict(project.project_metadata or {})
+        earlier = dict(metadata.get("presentation") or {})
+        presentation = {
+            "render_job_id": str(job.id),
+            "created_at": utcnow().isoformat(),
+            "thumbnails": thumbnails,
+            "captions": kit["captions"],
+            "chosen": dict(earlier.get("chosen") or {}),
+        }
+        project.project_metadata = {
+            **dict(project.project_metadata or {}),
+            "presentation": presentation,
+        }
+        await self.db.commit()
+        return presentation
+
+    async def get_presentation(self, project_id: uuid.UUID) -> dict[str, Any]:
+        project = await self.get_project(project_id)
+        return dict((project.project_metadata or {}).get("presentation") or {})
+
+    async def choose_presentation(
+        self, project_id: uuid.UUID, choice: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Remember which thumbnail, title and caption the user picked."""
+        project = await self.get_project(project_id, for_update=True)
+        presentation = dict((project.project_metadata or {}).get("presentation") or {})
+        if not presentation:
+            raise VideoWorkflowError("No thumbnails have been made yet.", status_code=404)
+        allowed = {"long_thumbnail", "short_thumbnail", "title", "short_caption"}
+        chosen = dict(presentation.get("chosen") or {})
+        chosen.update({k: str(v)[:300] for k, v in choice.items() if k in allowed and v})
+        presentation["chosen"] = chosen
+        project.project_metadata = {
+            **dict(project.project_metadata or {}),
+            "presentation": presentation,
+        }
+        await self.db.commit()
+        return presentation
+
+    async def read_presentation_file(self, project_id: uuid.UUID, name: str) -> bytes:
+        presentation = await self.get_presentation(project_id)
+        for item in presentation.get("thumbnails") or []:
+            if item.get("name") == name:
+                return await self.storage.read(str(item["storage_key"]))
+        raise VideoWorkflowError("Thumbnail not found.", status_code=404)
 
     # ------------------------------------------------------------ agent context
     async def _load_agent_context(self, project_id: uuid.UUID) -> AgentContext:
@@ -2705,6 +2858,17 @@ class VideoEditingService:
         cache: dict[tuple[str, str], str] = {}
         for track in resolved.tracks:
             for clip in track.clips:
+                if clip.source_uri.startswith("builtin://sound-design/"):
+                    # Synthesised on demand from the recipe saved with the clip, so the
+                    # stem survives a redeploy that wiped local storage.
+                    from app.audio.sfx import ensure_stem
+
+                    recipe = dict(clip.metadata.get("recipe") or {})
+                    path = await asyncio.to_thread(
+                        ensure_stem, recipe, self.settings.audio_storage_root
+                    )
+                    clip.source_uri = str(path)
+                    continue
                 if not clip.source_uri.startswith("asset://"):
                     continue
                 is_audio = clip.kind in {"narration", "music", "sfx", "ambience"} or (
