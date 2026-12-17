@@ -45,6 +45,8 @@ if TYPE_CHECKING:
     from app.audio.workflow import AudioProductionService
 
 TTS_PROVIDERS = ("elevenlabs", "openai", "voicestudio", "kokoro", "pocket")
+# The house narrator: used for every voiceover unless the user picks another voice.
+DEFAULT_NARRATOR = "george"
 NARRATION_GAP_SECONDS = 0.35
 MUSIC_GAIN_DB = -20.0
 SFX_GAIN_DB = -12.0
@@ -610,7 +612,10 @@ async def _builtin_profile(
     if pocket is None:
         return None
     voices = await pocket.list_voices(language="en")
-    chosen = next((item for item in voices if item["voice_id"] == catalog_id), voices[0])
+    chosen = next(
+        (item for item in voices if item["voice_id"] == (catalog_id or DEFAULT_NARRATOR)),
+        voices[0],
+    )
     project = await service.get_project(project_id)
     profile = await service.db.scalar(
         select(AudioVoiceProfile).where(
@@ -652,6 +657,10 @@ async def _pick_provider_voice(
             and _configured(service, current.provider)
         ):
             return current
+    # No voice picked: the house narrator, before any keyed provider's voices.
+    house = await _builtin_profile(service, project_id, DEFAULT_NARRATOR)
+    if house is not None:
+        return house
     for name in TTS_PROVIDERS:
         if not _configured(service, name):
             continue
@@ -751,7 +760,12 @@ async def auto_configure(
         narrator = "your_voice_clone"
     else:
         profile = await _pick_provider_voice(service, project_id)
-        narrator = f"provider:{profile.provider}" if profile else "none"
+        if profile is None:
+            narrator = "none"
+        elif profile.provider == "pocket" and not profile.is_cloned:
+            narrator = "builtin"
+        else:
+            narrator = f"provider:{profile.provider}"
     voice_changed = profile is not None and previous_profile_id not in (None, profile.id)
 
     narrations = list(
