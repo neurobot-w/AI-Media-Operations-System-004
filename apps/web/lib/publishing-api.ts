@@ -421,3 +421,65 @@ export function stateTone(state: string): "ok" | "warn" | "bad" | "neutral" {
       return "warn";
   }
 }
+
+// ---------------------------------------------------------------------------
+// Postiz: posting and scheduling to every connected social channel
+// ---------------------------------------------------------------------------
+
+export interface PostizStatus {
+  configured: boolean;
+  connected: boolean;
+  api_url: string;
+  message: string | null;
+}
+
+export interface PostizChannel {
+  id: string;
+  name: string;
+  platform: string;
+  picture: string | null;
+  profile: string | null;
+  disabled: boolean;
+  reconnect: boolean;
+  needs_target: boolean;
+}
+
+export interface PostizPost {
+  id: string;
+  content: string;
+  publish_date: string | null;
+  state: string;
+  url: string | null;
+  error: string | null;
+  channel: { id: string | null; name: string | null; platform: string | null; picture: string | null };
+}
+
+export interface PostizPostInput {
+  source_type: "longform" | "short";
+  source_project_id: string;
+  source_clip_id: string | null;
+  channel_ids: string[];
+  caption: string;
+  title: string;
+  when: "now" | "schedule" | "draft";
+  publish_at: string | null;
+  made_with_ai: boolean;
+}
+
+export const postizApi = {
+  status: () => publishingRequest<PostizStatus>("/postiz/status"),
+  channels: () => publishingRequest<{ items: PostizChannel[] }>("/postiz/channels"),
+  connect: (platform: string, redirectUrl: string) =>
+    publishingRequest<{ url: string }>(
+      "/postiz/connect",
+      jsonInit("POST", { platform, redirect_url: redirectUrl }),
+    ),
+  posts: () => publishingRequest<{ items: PostizPost[] }>("/postiz/posts?days_back=7&days_ahead=60"),
+  createPost: (input: PostizPostInput) =>
+    publishingRequest<{ posts: { postId: string }[]; channels: string[]; when: string; publish_at: string }>(
+      "/postiz/posts",
+      jsonInit("POST", input),
+    ),
+  deletePost: (id: string) =>
+    publishingRequest<{ deleted: string }>(`/postiz/posts/${encodeURIComponent(id)}`, { method: "DELETE" }),
+};

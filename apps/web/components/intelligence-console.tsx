@@ -80,6 +80,7 @@ import {
 import AudioProductionStudio from "@/components/audio-production-studio";
 import ResearchStudio from "@/components/research-studio";
 import ScriptStudio from "@/components/script-studio";
+import { PostizPanel } from "@/components/postiz-panel";
 import PublishingStudio from "@/components/publishing-studio";
 import GrowthIntelligenceStudio from "@/components/growth-intelligence-studio";
 import ShortFormStudio from "@/components/short-form-studio";
@@ -173,7 +174,7 @@ const sectionMeta: Record<IntelligenceSection, { title: string; description: str
   publishing: {
     title: "Publishing & Distribution Studio",
     description:
-      "Connect official platform accounts, package content with verified limits, obtain human approval, schedule in UTC, and monitor real publication states — never a simulated upload.",
+      "Post and schedule the final video and shorts to every channel connected in Postiz, and see what is queued or published.",
   },
   runs: {
     title: "Discovery Runs",
@@ -1870,7 +1871,15 @@ export default function IntelligenceConsole({ section }: { section: string }) {
       {currentSection === "audio" ? <AudioProductionStudio /> : null}
       {currentSection === "video" ? <VideoEditingStudio /> : null}
       {currentSection === "shorts" ? <ShortFormStudio /> : null}
-      {currentSection === "publishing" ? <PublishingStudio /> : null}
+      {currentSection === "publishing" ? (
+        <>
+          <PostizPanel />
+          <details className="audio-advanced">
+            <summary>Direct platform connections and approval packages (older, needs each platform&apos;s own API)</summary>
+            <PublishingStudio />
+          </details>
+        </>
+      ) : null}
       {currentSection === "growth" ? <GrowthIntelligenceStudio /> : null}
       {currentSection === "runs" ? <DiscoveryRuns /> : null}
       {currentSection === "settings" ? <IntelligenceSettings /> : null}

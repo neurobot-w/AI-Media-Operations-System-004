@@ -5,12 +5,15 @@ import logging
 import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from app.connectors.base import ConnectorError
 from app.connectors.youtube.data_api import YouTubeDataAPI
+from app.connectors.youtube.public_feed import PROVIDER as PUBLIC_PROVIDER
+from app.connectors.youtube.public_feed import YouTubePublicResearch
 from app.database.engine import Database
 from app.intelligence.agents import CompetitorAnalysisAgent
 from app.intelligence.niche_presets import preset_for_active
@@ -55,9 +58,17 @@ def _aware_iso(value: datetime | None) -> str | None:
 
 
 class CompetitorService:
-    def __init__(self, database: Database, youtube: YouTubeDataAPI, *, retention_days: int) -> None:
+    def __init__(
+        self,
+        database: Database,
+        youtube: YouTubeDataAPI,
+        *,
+        retention_days: int,
+        public: YouTubePublicResearch | None = None,
+    ) -> None:
         self.database = database
         self.youtube = youtube
+        self.public = public or YouTubePublicResearch()
         self.retention_days = retention_days
         self.agent = CompetitorAnalysisAgent()
 
@@ -93,7 +104,7 @@ class CompetitorService:
                 category=payload.category,
                 category_slugs=payload.category_slugs,
                 priority=payload.priority,
-                connector_status="not_tested" if self.youtube.configured else "not_configured",
+                connector_status="not_tested",
             )
             session.add(row)
             try:
@@ -198,20 +209,19 @@ class CompetitorService:
         base = CompetitorSuggestionList(
             niche_slug=active, niche_label=preset.name, query=query, configured=False, items=[]
         )
-        if not self.youtube.configured:
-            base.message = (
-                "Add YOUTUBE_DATA_API_KEY to search YouTube for channels in this niche. "
-                "You can still add competitors manually."
-            )
-            return base
+        api_problem: str | None = None
+        if self.youtube.configured:
+            try:
+                videos = await self.youtube.search_videos(
+                    query, max_results=50, published_after=datetime.now(UTC) - timedelta(days=90)
+                )
+            except ConnectorError as exc:
+                api_problem = exc.safe_message
+        else:
+            api_problem = "YOUTUBE_DATA_API_KEY is not set."
+        if api_problem is not None:
+            return await self._basic_suggestions(base, query, watched, limit, api_problem)
         base.configured = True
-        try:
-            videos = await self.youtube.search_videos(
-                query, max_results=50, published_after=datetime.now(UTC) - timedelta(days=90)
-            )
-        except ConnectorError as exc:
-            base.message = exc.safe_message
-            return base
         grouped: dict[str, list[str]] = {}
         for video in videos:
             if video.channel_id and video.channel_id not in watched:
@@ -238,6 +248,50 @@ class CompetitorService:
             base.message = "No new channels found for this niche in the last 90 days."
         return base
 
+    async def _basic_suggestions(
+        self,
+        base: CompetitorSuggestionList,
+        query: str,
+        watched: set[str],
+        limit: int,
+        reason: str,
+    ) -> CompetitorSuggestionList:
+        """Channels from YouTube's public search page when the API can't be used."""
+        try:
+            found = await self.public.search_channels(query)
+        except ConnectorError as exc:
+            base.message = f"{reason} Basic research also failed: {exc.safe_message}"
+            return base
+        grouped: dict[str, dict[str, Any]] = {}
+        for item in found:
+            channel_id = item["channel_id"]
+            if channel_id in watched:
+                continue
+            entry = grouped.setdefault(
+                channel_id, {"name": item["name"], "handle": item.get("handle"), "titles": []}
+            )
+            entry["titles"].append(item["title"])
+        ranked = sorted(grouped.items(), key=lambda pair: len(pair[1]["titles"]), reverse=True)
+        for channel_id, entry in ranked[:limit]:
+            base.items.append(
+                CompetitorSuggestion(
+                    channel_id=channel_id,
+                    channel_url=f"https://www.youtube.com/channel/{channel_id}",
+                    name=entry["name"] or channel_id,
+                    handle=entry["handle"],
+                    thumbnail_url=None,
+                    subscriber_count=None,
+                    matched_videos=len(entry["titles"]),
+                    sample_titles=entry["titles"][:3],
+                )
+            )
+        base.message = (
+            f"Basic research (YouTube public search): {reason} Subscriber counts are unknown here."
+        )
+        if not base.items:
+            base.message = f"{reason} Basic research found no new channels for this niche."
+        return base
+
     async def delete(self, competitor_id: uuid.UUID) -> bool:
         async with self.database.session_factory() as session:
             row = await session.get(CompetitorChannel, competitor_id)
@@ -255,29 +309,49 @@ class CompetitorService:
             channel_url = channel.channel_url
             retention = await session.get(NicheConfiguration, "default")
             retention_days = retention.youtube_retention_days if retention else self.retention_days
-        try:
-            metadata = await self.youtube.resolve_channel(channel_url)
-            page = (
-                await self.youtube.list_upload_videos(
-                    metadata.uploads_playlist_id or "", max_pages=self.youtube.max_pages_per_refresh
-                )
-                if metadata.uploads_playlist_id
-                else None
-            )
-            videos = page.items if page else []
-        except ConnectorError as error:
-            async with self.database.session_factory() as session:
-                row = await session.get(CompetitorChannel, competitor_id)
-                if row:
-                    row.connector_status = (
-                        "unavailable"
-                        if error.category not in {"not_configured", "authentication"}
-                        else error.category
+        provider = "youtube_data_api_v3"
+        api_error: ConnectorError | None = None
+        metadata = None
+        videos: list = []
+        if self.youtube.configured:
+            try:
+                metadata = await self.youtube.resolve_channel(channel_url)
+                page = (
+                    await self.youtube.list_upload_videos(
+                        metadata.uploads_playlist_id or "",
+                        max_pages=self.youtube.max_pages_per_refresh,
                     )
-                    row.last_refresh_error = error.category[:120]
-                    row.updated_at = datetime.now(UTC)
-                    await session.commit()
-            raise
+                    if metadata.uploads_playlist_id
+                    else None
+                )
+                videos = page.items if page else []
+            except ConnectorError as error:
+                api_error = error
+                metadata = None
+        if metadata is None:
+            try:
+                metadata = await self.public.resolve_channel(channel_url)
+                feed_title, videos = await self.public.latest_videos(metadata.channel_id)
+                if feed_title and metadata.title == metadata.channel_id:
+                    metadata.title = feed_title
+                provider = PUBLIC_PROVIDER
+            except ConnectorError as fallback_error:
+                error = api_error or fallback_error
+                async with self.database.session_factory() as session:
+                    row = await session.get(CompetitorChannel, competitor_id)
+                    if row:
+                        row.connector_status = (
+                            "unavailable"
+                            if error.category not in {"not_configured", "authentication"}
+                            else error.category
+                        )
+                        row.last_refresh_error = (
+                            f"{error.category}; basic research: {fallback_error.category}"
+                        )[:120]
+                        row.updated_at = datetime.now(UTC)
+                        await session.commit()
+                raise error from fallback_error
+        basic = provider == PUBLIC_PROVIDER
 
         now = datetime.now(UTC)
         expires_at = now + timedelta(days=min(max(retention_days, 1), 30))
@@ -291,15 +365,22 @@ class CompetitorService:
             channel.name = metadata.title
             channel.description = metadata.description[:2000] if metadata.description else None
             channel.thumbnail_url = str(metadata.thumbnail_url) if metadata.thumbnail_url else None
-            channel.connector_status = "available"
-            channel.public_subscriber_count = (
-                None if metadata.hidden_subscriber_count else metadata.subscriber_count
-            )
-            channel.public_view_count = metadata.view_count
-            channel.public_video_count = metadata.video_count
+            channel.connector_status = "basic_research" if basic else "available"
+            if not basic:
+                # Basic research cannot see channel totals; keep the last measured ones.
+                channel.public_subscriber_count = (
+                    None if metadata.hidden_subscriber_count else metadata.subscriber_count
+                )
+                channel.public_view_count = metadata.view_count
+                channel.public_video_count = metadata.video_count
             channel.last_refreshed_at = now
-            channel.last_refresh_error = None
-            channel.api_metadata = {"subscriber_count_hidden": metadata.hidden_subscriber_count}
+            channel.last_refresh_error = (
+                f"api {api_error.category}; used basic research"[:120] if api_error else None
+            )
+            channel.api_metadata = {
+                "subscriber_count_hidden": metadata.hidden_subscriber_count,
+                "source": provider,
+            }
             published_dates = [video.published_at for video in videos if video.published_at]
             channel.last_published_at = max(published_dates) if published_dates else None
             channel.updated_at = now
@@ -325,7 +406,7 @@ class CompetitorService:
                     "public_metrics_available": list(video.metrics_available),
                     "retrieved_at": now,
                     "expires_at": expires_at,
-                    "external_metadata": {"provider": "youtube_data_api_v3"},
+                    "external_metadata": {"provider": provider},
                 }
                 if current is None:
                     session.add(

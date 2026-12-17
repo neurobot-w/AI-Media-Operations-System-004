@@ -9,8 +9,8 @@ platforms call them without admin headers — each carries its own credential
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
-from typing import Any
+from datetime import UTC, datetime, timedelta
+from typing import Any, cast
 
 import httpx
 from fastapi import APIRouter, Query, Request, Response
@@ -34,7 +34,7 @@ from app.models.publishing import (
 from app.services.publishing import orchestration
 from app.services.publishing.accounts import PLATFORMS, AccountService
 from app.services.publishing.errors import OAuthError, PublishingError
-from app.services.publishing.media import verify_signed_media_url
+from app.services.publishing.media import local_media_path, verify_signed_media_url
 from app.services.publishing.monitoring import (
     CANCELLED,
     EXECUTABLE_STATES,
@@ -50,6 +50,7 @@ from app.services.publishing.packaging import (
     disclosure_payload_for,
     validate_metadata,
 )
+from app.services.publishing.postiz import PostizClient, PostizError
 from app.services.publishing.scheduling import (
     DEFAULT_TZ,
     calendar_window,
@@ -1140,3 +1141,155 @@ def _local(publication: Publication, tz_name: str) -> str | None:
     from app.services.publishing.scheduling import utc_to_local
 
     return utc_to_local(publication.scheduled_at, tz_name).isoformat()
+
+
+# ------------------------------------------------------------------ Postiz
+# Postiz holds the social channels and does the posting and scheduling.
+
+
+def _postiz(request: Request) -> PostizClient:
+    override = getattr(request.app.state, "postiz_client", None)
+    if override is not None:
+        return cast(PostizClient, override)
+    settings = _settings(request)
+    return PostizClient(base_url=settings.postiz_api_url, api_key=settings.postiz_api_key)
+
+
+def _postiz_fail(request: Request, exc: PostizError) -> Response:
+    return fail(request, "postiz_error", exc.message, exc.status_code)
+
+
+@router.get("/postiz/status")
+async def postiz_status(request: Request) -> Response:
+    client = _postiz(request)
+    status: dict[str, Any] = {
+        "configured": client.configured,
+        "api_url": client.base_url,
+        "connected": False,
+        "message": None,
+    }
+    if not client.configured:
+        status["message"] = "Add POSTIZ_API_KEY (Postiz Settings, Public API) to publish."
+        return ok(status)
+    try:
+        status["connected"] = await client.is_connected()
+    except PostizError as exc:
+        status["message"] = exc.message
+    return ok(status)
+
+
+@router.get("/postiz/channels")
+async def postiz_channels(request: Request) -> Response:
+    try:
+        return ok({"items": await _postiz(request).channels()})
+    except PostizError as exc:
+        return _postiz_fail(request, exc)
+
+
+class PostizConnectBody(BaseModel):
+    platform: str = Field(min_length=1, max_length=40, pattern="^[a-z0-9-]+$")
+    redirect_url: str | None = Field(default=None, max_length=500)
+
+
+@router.post("/postiz/connect")
+async def postiz_connect(body: PostizConnectBody, request: Request) -> Response:
+    redirect = (
+        body.redirect_url if body.redirect_url and body.redirect_url.startswith("http") else None
+    )
+    try:
+        url = await _postiz(request).connect_link(body.platform, redirect)
+    except PostizError as exc:
+        return _postiz_fail(request, exc)
+    return ok({"url": url})
+
+
+@router.get("/postiz/posts")
+async def postiz_posts(
+    request: Request,
+    days_back: int = Query(default=7, ge=0, le=90),
+    days_ahead: int = Query(default=30, ge=1, le=180),
+) -> Response:
+    now = datetime.now(UTC)
+    try:
+        items = await _postiz(request).posts(
+            now - timedelta(days=days_back), now + timedelta(days=days_ahead)
+        )
+    except PostizError as exc:
+        return _postiz_fail(request, exc)
+    return ok({"items": items})
+
+
+class PostizPostBody(BaseModel):
+    source_type: str = Field(pattern="^(longform|short)$")
+    source_project_id: str
+    source_clip_id: str | None = None
+    channel_ids: list[str] = Field(min_length=1, max_length=30)
+    caption: str = Field(default="", max_length=5000)
+    title: str = Field(default="", max_length=200)
+    when: str = Field(default="now", pattern="^(now|schedule|draft)$")
+    publish_at: datetime | None = None
+    made_with_ai: bool = True
+
+
+@router.post("/postiz/posts")
+async def postiz_create_post(body: PostizPostBody, request: Request) -> Response:
+    client = _postiz(request)
+    async with _db(request).session_factory() as session:
+        items = await orchestration.list_publishable_content(session)
+    item = next(
+        (
+            entry
+            for entry in items
+            if entry["source_type"] == body.source_type
+            and entry["source_project_id"] == body.source_project_id
+            and (body.source_type == "longform" or entry["source_clip_id"] == body.source_clip_id)
+        ),
+        None,
+    )
+    if item is None or not item.get("media_key"):
+        return fail(request, "content_not_found", "That video has no finished render yet.", 404)
+    try:
+        path = local_media_path(_settings(request), item["media_key"])
+    except FileNotFoundError:
+        return fail(request, "media_missing", "The rendered file is missing on the server.", 409)
+    publish_at = body.publish_at or datetime.now(UTC)
+    if publish_at.tzinfo is None:
+        publish_at = publish_at.replace(tzinfo=UTC)
+    if body.when == "schedule" and publish_at <= datetime.now(UTC):
+        return fail(request, "schedule_in_past", "Pick a time in the future to schedule.", 400)
+    try:
+        channels = {channel["id"]: channel for channel in await client.channels()}
+        chosen = [channels[cid] for cid in body.channel_ids if cid in channels]
+        if not chosen:
+            return fail(request, "no_channels", "None of those Postiz channels exist.", 400)
+        media = await client.upload(path)
+        title = (body.title or item["title"] or "New video").strip()
+        created = await client.create_post(
+            channels=chosen,
+            caption=body.caption.strip() or title,
+            title=title,
+            media=media,
+            when=body.when,
+            date=publish_at,
+            made_with_ai=body.made_with_ai,
+        )
+    except PostizError as exc:
+        return _postiz_fail(request, exc)
+    return ok(
+        {
+            "posts": created,
+            "channels": [channel["name"] for channel in chosen],
+            "when": body.when,
+            "publish_at": publish_at.isoformat(),
+        },
+        201,
+    )
+
+
+@router.delete("/postiz/posts/{post_id}")
+async def postiz_delete_post(post_id: str, request: Request) -> Response:
+    try:
+        await _postiz(request).delete_post(post_id)
+    except PostizError as exc:
+        return _postiz_fail(request, exc)
+    return ok({"deleted": post_id})
