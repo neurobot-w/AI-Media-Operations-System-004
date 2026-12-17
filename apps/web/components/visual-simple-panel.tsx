@@ -64,10 +64,10 @@ export function VisualSimplePanel({
   let line = "Nothing built yet.";
   let tone: "idle" | "working" | "ready" | "done" = "idle";
   if (approved) {
-    line = "Approved. The visuals are ready for the video edit.";
+    line = "Approved. Video editing starts by itself once the audio is approved too.";
     tone = "done";
   } else if (working) {
-    line = `Rendering ${working} scene${working === 1 ? "" : "s"}. This page updates by itself.`;
+    line = `Rendering ${working} scene${working === 1 ? "" : "s"}. They are approved automatically when the last one finishes.`;
     tone = "working";
   } else if (built && waiting.length) {
     line = `${films.length} of ${sceneCount} scenes are ready to watch.`;

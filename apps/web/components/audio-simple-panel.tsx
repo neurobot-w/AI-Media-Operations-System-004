@@ -95,12 +95,12 @@ export function AudioSimplePanel({
   );
 
   let stage = "Nothing built yet. Pick a voice and press Build the audio.";
-  if (approved) stage = "Approved. This audio is ready for video editing.";
+  if (approved) stage = "Approved. Video editing starts by itself once the visuals are approved too.";
   else if (pendingMaster) {
     stage = "Approved. Mixing the final audio now; it moves to video editing when done.";
   } else if (activeJobs) {
-    stage = `Working: ${voiced.length} of ${narrations.length} voiceover parts and ${readyCues.length} of ${cues.length} music and effects ready.`;
-  } else if (allVoiced) stage = "Ready to listen. Approve it, or ask for changes.";
+    stage = `Working: ${voiced.length} of ${narrations.length} voiceover parts and ${readyCues.length} of ${cues.length} music and effects ready. It is approved and mixed automatically when everything is done.`;
+  } else if (allVoiced) stage = "Ready to listen. It is approved automatically; ask for changes if something sounds wrong.";
   else if (built) stage = "Partly built. Press Build the audio to finish the remaining parts.";
 
   async function run(action: () => Promise<string[]>) {

@@ -77,7 +77,7 @@ export function VideoSimplePanel({
     line = `Rendering the video: ${Math.round((running.progress ?? 0) * 100)}%.`;
     tone = "working";
   } else if (latest) {
-    line = "The video is ready to watch.";
+    line = "The video is ready to watch. This is the one step that needs your approval.";
     tone = "ready";
   } else if (failed) {
     line = "The last render failed. Produce it again, or open Advanced tools for the report.";
