@@ -51,6 +51,7 @@ from app.schemas.video import (
     VideoVersionOut,
 )
 from app.video.autopilot import auto_assemble as video_auto_assemble
+from app.video.autopilot import auto_produce as video_auto_produce
 from app.video.processing import VideoProcessingError
 from app.video.timeline import TimelineError
 from app.video.workflow import VideoEditingService, VideoWorkflowError
@@ -231,10 +232,14 @@ async def run_video_analysis(
 
 @router.post("/projects/{project_id}/autopilot")
 async def run_video_autopilot(
-    project_id: uuid.UUID, service: VideoEditingService = VideoService
+    project_id: uuid.UUID,
+    produce: bool = Query(default=False),
+    service: VideoEditingService = VideoService,
 ) -> dict[str, Any]:
-    """Assemble the first cut from the script's visuals and audio."""
+    """Assemble the cut; with ``produce`` also caption it and start the final render."""
     try:
+        if produce:
+            return await video_auto_produce(service, project_id)
         return await video_auto_assemble(service, project_id)
     except Exception as exc:
         _raise_video_error(exc)

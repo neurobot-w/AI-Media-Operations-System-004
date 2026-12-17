@@ -403,12 +403,59 @@ export type HouseVoiceState = {
   cloning_available: boolean;
 };
 
-export function runAudioAutopilot(projectId: string): Promise<AudioAutopilotResult> {
-  return send(`/projects/${encodeURIComponent(projectId)}/autopilot`);
+export type AudioVoiceLibrary = {
+  saved: Array<{
+    id: string;
+    name: string;
+    is_default: boolean;
+    sample_duration_seconds: number | null;
+    has_sample: boolean;
+    created_at: string | null;
+  }>;
+  builtin: Array<{ id: string; name: string }>;
+  clone_engine: string | null;
+  cloning_available: boolean;
+  builtin_available: boolean;
+};
+
+export function runAudioAutopilot(
+  projectId: string,
+  options: { voice?: string; newMusic?: boolean; note?: string } = {},
+): Promise<AudioAutopilotResult> {
+  const query = new URLSearchParams();
+  if (options.voice) query.set("voice", options.voice);
+  if (options.newMusic) query.set("new_music", "true");
+  if (options.note) query.set("note", options.note.slice(0, 500));
+  const suffix = query.toString() ? `?${query.toString()}` : "";
+  return send(`/projects/${encodeURIComponent(projectId)}/autopilot${suffix}`);
 }
 
-export function approveAllAudio(projectId: string, note = ""): Promise<AudioApproveAllResult> {
-  return send(`/projects/${encodeURIComponent(projectId)}/approve-all`, { note, mix: true });
+export function approveAllAudio(
+  projectId: string,
+  note = "",
+  finalize = false,
+): Promise<AudioApproveAllResult> {
+  return send(`/projects/${encodeURIComponent(projectId)}/approve-all`, {
+    note,
+    mix: true,
+    finalize,
+  });
+}
+
+export function getVoiceLibrary(): Promise<AudioVoiceLibrary> {
+  return audioRequest("/voices");
+}
+
+export function voicePreviewUrl(voice: string): string {
+  return `/api/backend/api/v1/audio/voices/preview?voice=${encodeURIComponent(voice)}`;
+}
+
+export function setDefaultHouseVoice(voiceId: string): Promise<AudioVoiceLibrary> {
+  return send(`/house-voice/${encodeURIComponent(voiceId)}/default`);
+}
+
+export function deleteHouseVoice(voiceId: string): Promise<AudioVoiceLibrary> {
+  return audioRequest(`/house-voice/${encodeURIComponent(voiceId)}`, { method: "DELETE" });
 }
 
 export function getHouseVoice(): Promise<HouseVoiceState> {

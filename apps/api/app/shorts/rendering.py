@@ -76,6 +76,22 @@ def _encode_args(mode: str, fps_num: int, fps_den: int) -> list[str]:
     ]
 
 
+def _feed_source(trim_prefix: str, chain: str) -> str:
+    """Join the trimmed source to a chain, splitting it when the chain reads it twice.
+
+    A filter pad can be consumed once; the blurred-background layout reads the source
+    for both the background and the foreground.
+    """
+    uses = chain.count("[sw]")
+    if uses <= 1:
+        return trim_prefix + chain
+    labels = [f"sw{n}" for n in range(uses)]
+    for label in labels:
+        chain = chain.replace("[sw]", f"[{label}]", 1)
+    split = f"[sw]split={uses}" + "".join(f"[{label}]" for label in labels) + ";"
+    return trim_prefix + split + chain
+
+
 def render_vertical(
     processor: FFmpegVideoProcessor,
     settings: Settings,
@@ -137,7 +153,7 @@ def render_vertical(
             raise ShortsWorkflowError("Render cancelled.", status_code=409, code="cancelled")
         segment = work_dir / f"segment-{index:02d}.mp4"
         # chain entries are complete graphs (they may contain internal ';')
-        graph = trim_prefix + chain[0]
+        graph = _feed_source(trim_prefix, chain[0])
         command = [
             executable,
             "-hide_banner",

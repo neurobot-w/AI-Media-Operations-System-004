@@ -149,6 +149,27 @@ export interface IntelligenceSource {
   availability_status: string;
   is_manual: boolean;
   retention_expires_at: string | null;
+  engagement?: number | null;
+  metrics?: Record<string, unknown>;
+}
+
+export interface SocialTrendPost {
+  platform: string;
+  title: string;
+  url: string;
+  author: string;
+  published_at: string | null;
+  engagement: number;
+  metrics: Record<string, unknown>;
+}
+
+export interface SocialTrendList {
+  niche_slug: string;
+  niche_label: string;
+  query: string;
+  platforms: { platform: string; label: string; configured: boolean; posts: number }[];
+  items: SocialTrendPost[];
+  fetched_at: string;
 }
 
 export interface DimensionScore {

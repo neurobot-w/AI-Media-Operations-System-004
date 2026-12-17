@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import array
 import asyncio
 import base64
 import binascii
@@ -1486,6 +1487,172 @@ def _reject_imitation_prompt(prompt: str) -> None:
         )
 
 
+POCKET_VOICES: tuple[tuple[str, str], ...] = tuple(
+    (voice_id, voice_id.replace("_", " ").title())
+    for voice_id in (
+        "george", "michael", "bill_boerst", "peter_yearsley", "stuart_bell", "javert",
+        "marius", "mary", "jane", "eve", "alba", "caro_davy",
+    )
+)  # fmt: skip
+
+
+class PocketTTSProvider:
+    """Kyutai Pocket TTS running on CPU inside the API. Needs no API key.
+
+    Built-in narrator voices work out of the box. A saved voice sample is cloned
+    when the gated cloning weights can be downloaded, which needs ``HF_TOKEN``.
+    """
+
+    name = "pocket"
+    is_live_provider = True
+    capabilities = {
+        "tts": True,
+        "long_form_speech": True,
+        "voice_selection": True,
+        "voice_cloning": True,
+        "pronunciation_dictionary": False,
+        "streaming": False,
+        "timestamps": False,
+        "music": False,
+        "sound_effects": False,
+        "wav_output": True,
+        "mp3_output": False,
+        "voice_consistency_controls": True,
+    }
+
+    def __init__(self, settings: Settings) -> None:
+        self.model_id = "kyutai-pocket-tts"
+        self.root = Path(settings.audio_storage_root).expanduser()
+        self.voice_dir = self.root / "pocket-voices"
+        token = settings.hf_token.get_secret_value().strip()
+        if token:
+            os.environ.setdefault("HF_TOKEN", token)
+        self.cloning_configured = bool(os.environ.get("HF_TOKEN", "").strip())
+        enabled = settings.audio_pocket_tts_enabled
+        if enabled is None:
+            enabled = settings.environment != "test"
+        self.configured = bool(enabled and importlib.util.find_spec("pocket_tts") is not None)
+        self._model: Any | None = None
+        self._states: dict[str, Any] = {}
+        self._lock = threading.Lock()
+
+    def sample_path(self, house_voice_id: str) -> Path:
+        return self.voice_dir / f"{house_voice_id}.wav"
+
+    async def list_voices(self, *, language: str = "en") -> list[dict[str, Any]]:
+        return [
+            {
+                "provider": self.name,
+                "voice_id": voice_id,
+                "name": label,
+                "language": language,
+                "accent": "",
+                "metadata_source": "Kyutai Pocket TTS voice catalogue",
+                "preview_available": self.configured,
+            }
+            for voice_id, label in POCKET_VOICES
+        ]
+
+    async def synthesize(
+        self,
+        *,
+        text: str,
+        voice_id: str,
+        model_id: str,
+        language: str,
+        parameters: dict[str, Any],
+        instructions: str = "",
+        include_timestamps: bool = False,
+    ) -> GeneratedAudio:
+        del instructions, include_timestamps, language, parameters
+        if not self.configured:
+            raise AudioProviderNotConfigured("The built-in narrator engine is not installed.")
+        if not text.strip():
+            raise ValueError("Narration text is empty.")
+        content, sample_rate = await asyncio.to_thread(self._render_wav, text, voice_id)
+        return GeneratedAudio(
+            content=content,
+            content_type="audio/wav",
+            provider=self.name,
+            model_id=model_id.strip() or self.model_id,
+            usage={"characters": len(text), "reported_usage": "local_inference"},
+            actual_cost_usd=0.0,
+            cost_source="local_inference",
+            metadata={"voice_id": voice_id, "sample_rate": sample_rate},
+        )
+
+    def _voice_state(self, voice_id: str) -> Any:
+        if voice_id in self._states:
+            return self._states[voice_id]
+        assert self._model is not None
+        if voice_id.startswith("house:"):
+            sample = self.sample_path(voice_id.split(":", 1)[1])
+            if not sample.is_file():
+                raise AudioProviderError(
+                    "The saved voice sample is missing; save the voice again.",
+                    category="invalid_request",
+                )
+            try:
+                state = self._model.get_state_for_audio_prompt(str(sample), truncate=True)
+            except Exception as exc:  # gated weights, bad sample
+                raise AudioProviderError(
+                    "Your saved voice could not be cloned on this server. Cloning needs a "
+                    f"Hugging Face token (HF_TOKEN) with access to the Kyutai voice-cloning "
+                    f"weights ({type(exc).__name__}).",
+                    category="provider_not_configured",
+                ) from None
+        else:
+            known = {item[0] for item in POCKET_VOICES}
+            state = self._model.get_state_for_audio_prompt(
+                voice_id if voice_id in known else POCKET_VOICES[0][0]
+            )
+        self._states[voice_id] = state
+        return state
+
+    def _render_wav(self, text: str, voice_id: str) -> tuple[bytes, int]:
+        with self._lock:
+            if self._model is None:
+                os.environ.setdefault("HF_HOME", str(self.root / "hf-cache"))
+                try:
+                    from pocket_tts import TTSModel
+                except ImportError:
+                    raise AudioProviderNotConfigured(
+                        "The built-in narrator engine is not installed."
+                    ) from None
+                self._model = TTSModel.load_model()
+            state = self._voice_state(voice_id)
+            # Sentence-sized pieces keep quality steady on long narration blocks.
+            pieces = [part.strip() for part in re.split(r"(?<=[.!?])\s+", text) if part.strip()]
+            chunks: list[str] = []
+            for piece in pieces:
+                if chunks and len(chunks[-1]) + len(piece) < 220:
+                    chunks[-1] = f"{chunks[-1]} {piece}"
+                else:
+                    chunks.append(piece)
+            sample_rate = int(self._model.sample_rate)
+            frames = array.array("h")
+            gap = array.array("h", [0] * int(sample_rate * 0.18))
+            for index, chunk in enumerate(chunks):
+                audio = self._model.generate_audio(state, chunk)
+                if index:
+                    frames.extend(gap)
+                frames.extend(
+                    array.array(
+                        "h", (audio.clamp(-1.0, 1.0) * 32767.0).round().short().flatten().tolist()
+                    )
+                )
+        target = io.BytesIO()
+        with wave.open(target, "wb") as output:
+            output.setnchannels(1)
+            output.setsampwidth(2)
+            output.setframerate(sample_rate)
+            output.writeframes(frames.tobytes())
+        return target.getvalue(), sample_rate
+
+    async def close(self) -> None:
+        return None
+
+
 def build_audio_providers(settings: Settings) -> dict[str, Any]:
     """Build selected providers with separate credential gates per capability."""
     selected = {settings.audio_primary_tts_provider, settings.audio_secondary_tts_provider}
@@ -1498,6 +1665,9 @@ def build_audio_providers(settings: Settings) -> dict[str, Any]:
         providers["elevenlabs"] = ElevenLabsTTSProvider(settings)
     if "kokoro" in selected and settings.audio_local_tts_provider == "kokoro":
         providers["kokoro"] = KokoroLocalTTSProvider(settings)
+    pocket = PocketTTSProvider(settings)
+    if pocket.configured:
+        providers["pocket"] = pocket
     if "voicestudio" in selected and settings.audio_voicestudio_enabled:
         providers["voicestudio"] = VoiceStudioTTSProvider(settings)
     if settings.audio_music_provider == "elevenlabs":

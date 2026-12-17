@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from app.video.workflow import VideoEditingService
 
 CARD_SECONDS = 4.0
+SHOT_SECONDS = 6.0
 MIN_SCENE_SECONDS = 3.0
 MOTIONS = ("zoom_in", "pan_right", "zoom_out", "pan_left")
 _USABLE = {"approved", "draft", "ready"}
@@ -215,12 +216,32 @@ async def auto_assemble(service: VideoEditingService, project_id: uuid.UUID) -> 
             segments = [(primary or card, start, end)]  # type: ignore[list-item]
         else:
             missing.append(scene.title)
+        # A still held for a long stretch reads as a slideshow. Cut it into shots of
+        # about SHOT_SECONDS, rotating through the scene's stills and camera moves.
+        shots: list[tuple[VisualAsset, float, float]] = []
+        for asset, seg_start, seg_end in segments:
+            length_s = seg_end - seg_start
+            if asset in stills and length_s > SHOT_SECONDS * 1.6:
+                count = max(2, round(length_s / SHOT_SECONDS))
+                step = length_s / count
+                at = stills.index(asset)
+                for n in range(count):
+                    shots.append(
+                        (
+                            stills[(at + n) % len(stills)],
+                            seg_start + n * step,
+                            seg_end if n == count - 1 else seg_start + (n + 1) * step,
+                        )
+                    )
+            else:
+                shots.append((asset, seg_start, seg_end))
+        segments = shots
         for asset, seg_start, seg_end in segments:
             is_still = (asset.content_type or "").startswith("image/") and asset not in cards
             length = frames(seg_end - seg_start)
             video_clips.append(
                 ClipSpec(
-                    id=f"scene-{scene.id}-{asset.id}",
+                    id=f"scene-{scene.id}-{asset.id}-{len(video_clips)}",
                     track_key="v-main",
                     kind="video",
                     source_kind="image" if is_still else "visual_asset",
@@ -231,7 +252,9 @@ async def auto_assemble(service: VideoEditingService, project_id: uuid.UUID) -> 
                     end_frame=frames(seg_start) + length,
                     source_in_frame=0,
                     source_out_frame=length,
-                    transform={"motion": MOTIONS[index % len(MOTIONS)]} if is_still else {},
+                    transform={"motion": MOTIONS[len(video_clips) % len(MOTIONS)]}
+                    if is_still
+                    else {},
                     scene_id=str(scene.id),
                     chapter_id=str(scene.chapter_id),
                     metadata={"loop": asset in cards, "autopilot": True},
@@ -247,6 +270,24 @@ async def auto_assemble(service: VideoEditingService, project_id: uuid.UUID) -> 
         if current.start_frame != previous.end_frame:
             previous.end_frame = current.start_frame
             previous.source_out_frame = previous.end_frame - previous.start_frame
+
+    # Editorial transitions: open from black, dissolve between chapters, close to black.
+    # Scene changes inside a chapter stay as straight cuts so the pace holds.
+    fade = max(frames(0.5), 1)
+    video_clips[0].transition_in = {"kind": "fade_from_black", "duration_frames": fade}
+    video_clips[-1].transition_out = {"kind": "fade_to_black", "duration_frames": fade}
+    dissolves = 0
+    for previous, current in zip(video_clips, video_clips[1:], strict=False):
+        holds = previous.source_kind == "image" or bool(previous.metadata.get("loop"))
+        long_enough = (
+            min(previous.end_frame - previous.start_frame, current.end_frame - current.start_frame)
+            > fade * 4
+        )
+        if previous.chapter_id != current.chapter_id and holds and long_enough:
+            previous.end_frame += fade
+            previous.source_out_frame += fade
+            previous.transition_out = {"kind": "dissolve", "duration_frames": fade}
+            dissolves += 1
 
     tracks = [TrackSpec(track_key="v-main", kind="video", label="Scenes", order_index=0)]
     tracks[0].clips = video_clips
@@ -313,6 +354,7 @@ async def auto_assemble(service: VideoEditingService, project_id: uuid.UUID) -> 
     project.active_timeline_version_id = version.id
     await service.db.commit()
     return {
+        "chapter_dissolves": dissolves,
         "project_id": str(project.id),
         "version_id": str(version.id),
         "scene_clips": len(video_clips),
@@ -321,3 +363,27 @@ async def auto_assemble(service: VideoEditingService, project_id: uuid.UUID) -> 
         "scenes_without_visuals": missing[:20],
         "renderable": bool((version.compile_report or {}).get("renderable")),
     }
+
+
+async def auto_produce(service: VideoEditingService, project_id: uuid.UUID) -> dict[str, Any]:
+    """Assemble the cut, caption it from the narration, and start the final render."""
+    result = await auto_assemble(service, project_id)
+    notes: list[str] = []
+    try:
+        subtitles = await service.generate_subtitles(project_id, actor="autopilot")
+        result["subtitle_segments"] = len(subtitles.get("segments") or [])
+    except Exception as exc:
+        result["subtitle_segments"] = 0
+        notes.append(f"Subtitles were skipped: {exc}")
+    render_scope = None
+    for scope in ("final", "preview"):
+        try:
+            queued = await service.enqueue_render(project_id, {"scope": scope}, actor="autopilot")
+            render_scope = scope
+            result["render_job_id"] = str((queued.get("job") or {}).get("id") or "")
+            break
+        except Exception as exc:
+            notes.append(f"The {scope} render could not start: {exc}")
+    result["render_scope"] = render_scope
+    result["notes"] = notes[:8]
+    return result

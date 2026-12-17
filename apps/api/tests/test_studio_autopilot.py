@@ -256,7 +256,11 @@ async def test_video_autopilot_assembles_a_renderable_first_cut(
     main = next(track for track in tracks if track["track_key"] == "v-main")
     clips = sorted(main["clips"], key=lambda clip: clip["start_frame"])
     for previous, current in zip(clips, clips[1:], strict=False):
-        assert current["start_frame"] == previous["end_frame"]
+        # Clips butt together, or overlap by exactly the declared dissolve.
+        overlap = int((previous.get("transition_out") or {}).get("duration_frames") or 0)
+        assert current["start_frame"] in {previous["end_frame"], previous["end_frame"] - overlap}
+    assert clips[0]["transition_in"]["kind"] == "fade_from_black"
+    assert clips[-1]["transition_out"]["kind"] == "fade_to_black"
 
 
 @pytest.mark.asyncio

@@ -265,6 +265,10 @@ export function getOpportunity(candidateId: string): Promise<OpportunityDetail> 
   return request(`/api/v1/intelligence/opportunities/${encodeURIComponent(candidateId)}`);
 }
 
+export function listSocialTrends(query?: string): Promise<import("@/lib/types").SocialTrendList> {
+  return request(`/api/v1/intelligence/trends/social${queryString({ query: query || undefined })}`);
+}
+
 export function listTrends(options: {
   limit?: number;
   offset?: number;

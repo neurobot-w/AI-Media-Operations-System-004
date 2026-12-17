@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import re
@@ -28,6 +29,13 @@ from app.intelligence.deduplication import (
 from app.intelligence.niche_presets import preset_for_active
 from app.intelligence.scoring import DimensionAssessment
 from app.intelligence.service import _aware, _aware_iso
+from app.intelligence.social_signals import (
+    TopicMeasurement,
+    competition_value,
+    demand_value,
+    keyword_query,
+    timeliness_value,
+)
 from app.intelligence.types import (
     AgentEvidence,
     CompetitorAnalysisInput,
@@ -403,8 +411,19 @@ class DiscoveryWorkflow:
         manual_urls = {
             str(item.get("source_url")) for item in manual_topics if item.get("source_url")
         }
+        enabled_slugs = {row.slug for row in categories}
         for lead in saved_leads:
             if lead.original_url and lead.original_url in manual_urls:
+                continue
+            # A lead belongs to the niche it was saved under. Leads saved before
+            # niches were tracked are kept only when their category is in this niche,
+            # so one niche's topics never resurface in another niche's proposals.
+            lead_meta = lead.external_metadata or {}
+            lead_niche = lead_meta.get("niche_slug")
+            if lead_niche:
+                if lead_niche != run_niche:
+                    continue
+            elif lead_meta.get("category_slug") not in enabled_slugs:
                 continue
             manual_topics.append(
                 {
@@ -633,6 +652,9 @@ class DiscoveryWorkflow:
                         "category_slug": item.get("category_slug"),
                         "subcategory": item.get("subcategory"),
                         "angle": item.get("angle"),
+                        "niche_slug": state.get("config_snapshot", {})
+                        .get("niche", {})
+                        .get("active_niche"),
                     },
                     is_manual=True,
                 )
@@ -725,6 +747,78 @@ class DiscoveryWorkflow:
                     }
                 )
                 logger.warning("search_query_failed", extra={"exception_type": type(exc).__name__})
+
+        # Social platforms: what people in this niche are talking about right now.
+        social = self.service.social
+        if social.enabled and request_data.get("include_social_signals", True):
+            niche_cfg = state.get("niche_config", {})
+            social_queries: list[str] = []
+            label_query = keyword_query(str(niche_cfg.get("niche_label") or ""), limit=3)
+            if label_query:
+                social_queries.append(label_query)
+            for category in state.get("categories", []):
+                name = str(category.get("name") or "")
+                if ":" in name or category.get("parent_slug") is None:
+                    continue
+                candidate_query = keyword_query(name, limit=3)
+                if candidate_query and candidate_query not in social_queries:
+                    social_queries.append(candidate_query)
+            rotation = int(state.get("rotation", 0))
+            extra = social_queries[1:]
+            if extra:
+                shift = rotation % len(extra)
+                extra = extra[shift:] + extra[:shift]
+            for social_query in [*social_queries[:1], *extra[:2]]:
+                query_id = await self._ensure_query(
+                    run_id, social_query, "social_platforms", status="running"
+                )
+                try:
+                    posts = await social.trending(social_query)
+                except Exception as exc:  # the collector is best effort by design
+                    await self._update_query(query_id, "failed", 0, "unexpected_error")
+                    logger.warning(
+                        "social_signals_failed", extra={"exception_type": type(exc).__name__}
+                    )
+                    continue
+                for post in posts:
+                    source = await self.service._store_source(
+                        title=post.title,
+                        url=post.url,
+                        publisher=post.author or post.platform,
+                        author=post.author,
+                        publication_date=post.published_at,
+                        event_date=None,
+                        source_type="reputable_news"
+                        if post.platform == "google_news"
+                        else "social_post",
+                        platform=post.platform,
+                        provider="social_signals",
+                        excerpt=post.title,
+                        external_metadata={
+                            "engagement": post.engagement,
+                            "metrics": post.metrics,
+                            "query": social_query,
+                        },
+                    )
+                    await save_signal(
+                        source_id=source.id,
+                        query_id=query_id,
+                        topic=post.title,
+                        signal_kind="social_post",
+                        publication_date=post.published_at,
+                        event_date=None,
+                        signal_data={
+                            "platform": post.platform,
+                            "engagement": post.engagement,
+                            **post.metrics,
+                        },
+                    )
+                await self._update_query(query_id, "succeeded", len(posts))
+            if not social.x_configured:
+                warnings.append(
+                    "X (Twitter) was skipped: it has no keyless search. Set X_BEARER_TOKEN "
+                    "to include it."
+                )
 
         if (
             request_data.get("include_youtube_signals", True)
@@ -1091,6 +1185,7 @@ class DiscoveryWorkflow:
         return (parent.slug if parent else None, best[1].slug)
 
     async def _analyze_trends(self, state: DiscoveryState) -> DiscoveryState:
+        trend_model_calls = 0
         candidate_ids = [uuid.UUID(value) for value in state.get("candidate_ids", [])]
         now = datetime.now(UTC)
         windows = list(state.get("niche_config", {}).get("discovery_windows_days", [7, 14, 30, 90]))
@@ -1176,7 +1271,13 @@ class DiscoveryWorkflow:
                 )
                 # Leave the DB session before model requests.
                 # Never hold a connection during inference.
-            result = await self.trend_agent.analyze(payload)
+            # Model calls are rationed per run so discovery cannot use up the quota
+            # that script writing depends on; momentum itself is always computed.
+            trend_model_calls += 1
+            result = await self.trend_agent.analyze(
+                payload,
+                use_model=trend_model_calls <= self.service.settings.discovery_trend_llm_calls,
+            )
             metrics = {
                 **counts,
                 "recent_7d": recent_7,
@@ -1270,6 +1371,32 @@ class DiscoveryWorkflow:
         weights = dict(config.get("weights", {}))
         version = str(config.get("version", 1))
         min_completeness = float(config.get("min_data_completeness", 0.4))
+        # Public figures are fetched before any database session is opened, so a slow
+        # provider never holds a connection.
+        measurements: dict[uuid.UUID, TopicMeasurement] = {}
+        if self.service.social.enabled and candidate_ids:
+            async with self.database.session_factory() as session:
+                titles = {
+                    row.id: row.working_title
+                    for row in (
+                        await session.scalars(
+                            select(TopicCandidate).where(TopicCandidate.id.in_(candidate_ids))
+                        )
+                    ).all()
+                }
+            gate = asyncio.Semaphore(4)
+
+            async def measure_one(key: uuid.UUID, title: str) -> None:
+                async with gate:
+                    try:
+                        measurements[key] = await self.service.social.measure(title)
+                    except Exception as exc:  # best effort: unknown stays unknown
+                        logger.warning(
+                            "topic_measurement_failed",
+                            extra={"exception_type": type(exc).__name__},
+                        )
+
+            await asyncio.gather(*(measure_one(key, title) for key, title in titles.items()))
         for candidate_id in candidate_ids:
             async with self.database.session_factory() as session:
                 candidate = await session.get(TopicCandidate, candidate_id)
@@ -1284,6 +1411,12 @@ class DiscoveryWorkflow:
                 if existing is not None:
                     score_ids.append(str(existing.id))
                     continue
+                measured = measurements.get(candidate_id)
+                if measured is not None:
+                    candidate.trend_metrics = {
+                        **dict(candidate.trend_metrics or {}),
+                        "market_figures": measured.as_dict(),
+                    }
                 sources = list(
                     (
                         await session.scalars(
@@ -1300,6 +1433,16 @@ class DiscoveryWorkflow:
                 all_rates = competitor_data.get("all_views_per_day", [])
                 dimensions: dict[str, DimensionAssessment] = {}
                 evidence_ids = [str(source.id) for source in sources]
+                social_sources = [
+                    source
+                    for source in sources
+                    if source.provider == "social_signals" and source.platform != "google_news"
+                ]
+                social_engagement = sum(
+                    int((source.external_metadata or {}).get("engagement") or 0)
+                    for source in social_sources
+                )
+                working_title = candidate.working_title
                 # Audience proxy only uses age-normalized public video rates for a comparison.
                 # Search coverage alone is not audience demand.
                 if matched_rates and all_rates:
@@ -1318,6 +1461,16 @@ class DiscoveryWorkflow:
                         ),
                         evidence_ids=evidence_ids,
                         data_points=len(matched_rates),
+                    )
+                elif measured is not None and (
+                    demand := demand_value(measured, social_engagement, len(social_sources))
+                ):
+                    dimensions["audience_demand"] = DimensionAssessment(
+                        value=demand[0],
+                        basis="observed",
+                        reason=demand[1],
+                        evidence_ids=evidence_ids,
+                        data_points=demand[2],
                     )
                 else:
                     dimensions["audience_demand"] = DimensionAssessment(
@@ -1363,6 +1516,14 @@ class DiscoveryWorkflow:
                         evidence_ids=evidence_ids,
                         data_points=tracked_sample,
                     )
+                elif measured is not None and (room := competition_value(measured)):
+                    dimensions["competitive_opportunity"] = DimensionAssessment(
+                        value=room[0],
+                        basis="observed",
+                        reason=room[1],
+                        evidence_ids=evidence_ids,
+                        data_points=room[2],
+                    )
                 else:
                     dimensions["competitive_opportunity"] = DimensionAssessment(
                         value=None,
@@ -1379,11 +1540,11 @@ class DiscoveryWorkflow:
                 event_date = _aware(candidate.event_date)
                 if event_date:
                     days_until = (event_date - datetime.now(UTC)).days
-                    timeliness_value = (
+                    event_timeliness = (
                         90 if 0 <= days_until <= 30 else 70 if -30 <= days_until < 0 else 55
                     )
                     dimensions["timeliness"] = DimensionAssessment(
-                        value=timeliness_value,
+                        value=event_timeliness,
                         basis="observed",
                         reason=(
                             f"Explicit event date is {max(days_until, 0)} day(s) away or has "
@@ -1391,6 +1552,14 @@ class DiscoveryWorkflow:
                         ),
                         evidence_ids=evidence_ids,
                         data_points=1,
+                    )
+                elif measured is not None and (pulse := timeliness_value(measured)):
+                    dimensions["timeliness"] = DimensionAssessment(
+                        value=pulse[0],
+                        basis="observed",
+                        reason=pulse[1],
+                        evidence_ids=evidence_ids,
+                        data_points=pulse[2],
                     )
                 elif dates:
                     age_days = min(
@@ -1459,6 +1628,24 @@ class DiscoveryWorkflow:
                         ),
                         evidence_ids=evidence_ids,
                         data_points=tracked_sample,
+                    )
+                elif measured is not None and measured.youtube_titles:
+                    angle = candidate.story_angle or working_title
+                    closest = max(
+                        measured.youtube_titles,
+                        key=lambda title: lexical_similarity(angle, title),
+                    )
+                    similarity = lexical_similarity(angle, closest)
+                    dimensions["originality"] = DimensionAssessment(
+                        value=round(max(0.0, min(100.0, 100 * (1 - similarity))), 2),
+                        basis="observed",
+                        reason=(
+                            f"Compared with {len(measured.youtube_titles)} YouTube videos already "
+                            f'published on this topic; the closest title is "{closest[:120]}" '
+                            f"at {similarity:.0%} word overlap."
+                        ),
+                        evidence_ids=evidence_ids,
+                        data_points=len(measured.youtube_titles),
                     )
                 else:
                     dimensions["originality"] = DimensionAssessment(

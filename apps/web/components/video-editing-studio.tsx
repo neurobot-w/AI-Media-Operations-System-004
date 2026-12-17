@@ -630,11 +630,12 @@ export default function VideoEditingStudio() {
           <section className="audio-panel studio-autopilot">
             <div>
               <span className="eyebrow">AUTOPILOT</span>
-              <h2>Assemble the first cut</h2>
+              <h2>Produce the video</h2>
               <p>
-                Places every scene&apos;s visuals for exactly as long as its narration runs, adds slow
-                motion to stills, and lays the audio mix (or the approved takes, music and effects)
-                underneath. Adjust anything on the timeline, then render a preview.
+                Cuts every scene to its narration, adds camera moves to stills, dissolves between
+                chapters, fades in and out, captions the narration, lays the approved audio mix
+                underneath and renders the full video. Watch it under Renders, then approve it or
+                adjust the timeline and produce again.
               </p>
             </div>
             <div className="studio-autopilot-actions">
@@ -651,16 +652,20 @@ export default function VideoEditingStudio() {
                           ? "the approved takes, music and effects"
                           : "no audio yet";
                     setAutopilotNotes([
-                      `${result.scene_clips} clips, ${result.duration_seconds}s, with ${audio}. ${result.renderable ? "Ready to render." : "Check the timeline warnings before rendering."}`,
+                      `${result.scene_clips} shots, ${result.duration_seconds}s, with ${audio}, ${result.subtitle_segments ?? 0} caption lines and ${result.chapter_dissolves ?? 0} chapter dissolves.`,
+                      result.render_scope
+                        ? `The ${result.render_scope} render is running. It appears under Renders when done.`
+                        : "The render could not start; see the notes below.",
+                      ...(result.notes ?? []),
                       ...result.scenes_without_visuals.map((title) => `No visual yet: ${title}`),
                     ]);
                     await loadProjectData(projectId);
-                    setTab("timeline");
-                  }, "First cut assembled.")
+                    setTab("rendering");
+                  }, "Video assembled and rendering.")
                 }
                 type="button"
               >
-                <Sparkles size={14} /> Assemble first cut
+                <Sparkles size={14} /> Produce the video
               </button>
             </div>
             {autopilotNotes.length ? (

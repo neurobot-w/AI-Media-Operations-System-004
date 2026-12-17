@@ -90,6 +90,8 @@ class SourceOut(BaseModel):
     availability_status: str
     is_manual: bool
     retention_expires_at: datetime | None
+    engagement: int | None = None
+    metrics: dict[str, Any] = Field(default_factory=dict)
 
 
 class ManualLeadCreate(ManualTopicInput):
@@ -469,6 +471,32 @@ class TrendList(BaseModel):
     count: int
     limit: int
     offset: int
+
+
+class SocialTrendPost(BaseModel):
+    platform: str
+    title: str
+    url: str
+    author: str
+    published_at: datetime | None
+    engagement: int
+    metrics: dict[str, Any] = Field(default_factory=dict)
+
+
+class SocialPlatformStatus(BaseModel):
+    platform: str
+    label: str
+    configured: bool
+    posts: int = 0
+
+
+class SocialTrendList(BaseModel):
+    niche_slug: str
+    niche_label: str
+    query: str
+    platforms: list[SocialPlatformStatus]
+    items: list[SocialTrendPost]
+    fetched_at: datetime
 
 
 class CompetitorSuggestion(BaseModel):

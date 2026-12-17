@@ -50,6 +50,7 @@ import {
   createCompetitor,
   deleteCompetitor,
   suggestCompetitors,
+  createManualLead,
   createTaxonomyCategory,
   enqueueDiscovery,
   generateProposals,
@@ -67,6 +68,7 @@ import {
   listDiscoveryRuns,
   listOpportunities,
   listProposals,
+  listSocialTrends,
   listTrends,
   refreshCompetitor,
   updateNicheConfiguration,
@@ -1111,6 +1113,7 @@ function TrendExplorer() {
   return (
     <div className="intel-page-single">
       {trends.error ? <Notice message={trends.error} tone="error" onDismiss={trends.refresh} /> : null}
+      <SocialTrending />
       <Panel>
         <PanelHeading
           eyebrow="PERSISTED OBSERVATIONS"
@@ -1137,6 +1140,102 @@ function TrendExplorer() {
   );
 }
 
+const PLATFORM_LABELS: Record<string, string> = {
+  google_news: "Google News",
+  bluesky: "Bluesky",
+  mastodon: "Mastodon",
+  hackernews: "Hacker News",
+  lemmy: "Lemmy",
+  x: "X",
+};
+
+function SocialTrending() {
+  const [draft, setDraft] = useState("");
+  const [query, setQuery] = useState("");
+  const [platform, setPlatform] = useState("");
+  const [savedUrl, setSavedUrl] = useState<Record<string, "saving" | "saved" | "error">>({});
+  const loadSocial = useCallback(() => listSocialTrends(query), [query]);
+  const social = useRemote(loadSocial);
+  const data = social.data;
+  const items = (data?.items ?? []).filter((item) => !platform || item.platform === platform);
+  const xMissing = data?.platforms.some((item) => item.platform === "x" && !item.configured);
+
+  async function saveTopic(url: string, title: string, author: string) {
+    setSavedUrl((current) => ({ ...current, [url]: "saving" }));
+    try {
+      await createManualLead({ title: title.slice(0, 300), source_url: url, publisher: author, excerpt: title });
+      setSavedUrl((current) => ({ ...current, [url]: "saved" }));
+    } catch {
+      setSavedUrl((current) => ({ ...current, [url]: "error" }));
+    }
+  }
+
+  return (
+    <Panel>
+      <PanelHeading
+        eyebrow="LIVE FROM SOCIAL PLATFORMS"
+        title={`Trending now in ${data?.niche_label ?? "your niche"}`}
+        description="The most-engaged posts and headlines from the last 7 days, with each platform's own interaction counts."
+        action={(
+          <form
+            className="social-trend-search"
+            onSubmit={(event) => { event.preventDefault(); setQuery(draft.trim()); }}
+          >
+            <input aria-label="Search social platforms" onChange={(event) => setDraft(event.target.value)} placeholder={data?.query ?? "Search a topic"} value={draft} />
+            <button className="intel-button intel-button-secondary" type="submit">Search</button>
+          </form>
+        )}
+      />
+      <div className="intel-tag-row social-trend-platforms">
+        <button className={`intel-tag ${platform === "" ? "intel-tag-green" : ""}`} onClick={() => setPlatform("")} type="button">All</button>
+        {(data?.platforms ?? []).filter((item) => item.configured).map((item) => (
+          <button className={`intel-tag ${platform === item.platform ? "intel-tag-green" : ""}`} key={item.platform} onClick={() => setPlatform(item.platform)} type="button">
+            {item.label} · {item.posts}
+          </button>
+        ))}
+      </div>
+      {xMissing ? <div className="intel-info-banner"><CircleHelp size={15} /><span>X (Twitter) is not connected. X has no free search, so it needs an API bearer token saved as X_BEARER_TOKEN.</span></div> : null}
+      {social.error ? <Notice message={social.error} tone="error" onDismiss={social.refresh} /> : null}
+      {social.loading && !data ? <LoadingRows /> : null}
+      {!social.loading && data && !items.length ? <EmptyState icon={BarChart3} title="Nothing found on these platforms" description="Try a shorter search, such as one or two words." /> : null}
+      <ol className="social-trend-list">
+        {items.map((item) => (
+          <li key={item.url}>
+            <span className={`social-trend-platform social-trend-${item.platform}`}>{PLATFORM_LABELS[item.platform] ?? item.platform}</span>
+            <div className="social-trend-body">
+              <a href={item.url} rel="noreferrer" target="_blank">{item.title}</a>
+              <small>
+                {item.author}
+                {item.platform === "google_news"
+                  ? ` · #${String(item.metrics.rank ?? "")} of ${String(item.metrics.articles_7d ?? "")} articles this week`
+                  : ` · ${formatCount(item.engagement)} interactions (${Object.entries(item.metrics).filter(([, value]) => typeof value === "number").map(([key, value]) => `${formatCount(value as number)} ${key}`).join(", ")})`}
+              </small>
+            </div>
+            <button className="intel-button intel-button-secondary" disabled={savedUrl[item.url] === "saving" || savedUrl[item.url] === "saved"} onClick={() => void saveTopic(item.url, item.title, item.author)} type="button">
+              {savedUrl[item.url] === "saved" ? "Added" : savedUrl[item.url] === "error" ? "Retry" : "Use as topic"}
+            </button>
+          </li>
+        ))}
+      </ol>
+    </Panel>
+  );
+}
+
+function marketFigures(metrics: Record<string, unknown>): { label: string; value: string }[] {
+  const figures = (metrics.market_figures ?? null) as Record<string, unknown> | null;
+  if (!figures) return [];
+  const rows: { label: string; value: string }[] = [];
+  const news = numberValue(figures.news_articles_7d);
+  if (news !== null) rows.push({ label: "News articles, 7 days", value: formatCount(news) });
+  const views = numberValue(figures.youtube_median_views);
+  if (views !== null) rows.push({ label: "Median YouTube views", value: formatCount(views) });
+  const recent = numberValue(figures.youtube_recent_uploads_30d);
+  if (recent !== null && numberValue(figures.youtube_results) !== null) rows.push({ label: "New YouTube uploads, 30 days", value: formatCount(recent) });
+  const wiki = numberValue(figures.wikipedia_daily_views_30d);
+  if (wiki !== null) rows.push({ label: "Wikipedia views a day", value: formatCount(Math.round(wiki)) });
+  return rows;
+}
+
 function TrendCard({ item }: { item: TrendItem }) {
   const topic = item.topic;
   const metrics = topic.trend_metrics;
@@ -1153,10 +1252,10 @@ function TrendCard({ item }: { item: TrendItem }) {
         <Metric label="Recent window" value={recent === null ? "Not available" : formatCount(recent)} />
         <Metric label="Previous window" value={previous === null ? "Not available" : formatCount(previous)} />
         <Metric label="Linked sources" value={formatCount(item.sources.length)} />
+        {marketFigures(metrics).map((row) => <Metric key={row.label} label={row.label} value={row.value} />)}
       </div>
       <div className="intel-tag-row">
         {topic.trend_types.length ? topic.trend_types.map((type) => <span className="intel-tag intel-tag-green" key={type}>{statusLabel(type)}</span>) : <span className="intel-tag">No classified trend type</span>}
-        <span className="intel-tag">Interest growth: unknown</span>
       </div>
       <details className="trend-evidence">
         <summary>View evidence and limitations</summary>

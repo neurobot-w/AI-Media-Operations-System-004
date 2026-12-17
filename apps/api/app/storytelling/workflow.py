@@ -413,6 +413,13 @@ class ScriptDevelopmentWorkflow:
                 retention=retention,
                 router=self.router,
                 max_output_tokens=max_output,
+                position=(
+                    architecture.chapters.index(chapter),
+                    len(architecture.chapters),
+                ),
+                previous_ending=(
+                    " ".join(block.text for block in chapters[-1].blocks[-2:]) if chapters else ""
+                ),
             )
             normalized_blocks: list[dict[str, Any]] = []
             for index, block in enumerate(result.output.narration):
