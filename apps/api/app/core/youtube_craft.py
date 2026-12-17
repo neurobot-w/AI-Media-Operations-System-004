@@ -126,6 +126,24 @@ SCRIPT_RULES = (
     "Hook formulas to choose from: " + "; ".join(HOOK_FORMULAS) + "."
 )
 
+# The house style: a calm "case file" documentary, the way investigative explainer
+# channels structure a story. This is a structure and a voice, never anyone's wording.
+SIGNATURE_LINE = "Let's open the case."
+HOUSE_STYLE = (
+    "House style, used for every video: a case-file documentary told calmly at about 145 "
+    "words a minute. Narrate dated events in the PRESENT tense ('On August 18th, 2008, "
+    "someone registers a domain.'). Short declarative sentences. Repeat a key word across "
+    "two or three sentences for rhythm. Give every stake as a concrete number with its "
+    "unit. Read primary-source quotes word for word, inside quotation marks, and say who "
+    "said it and when; never paraphrase inside quotation marks and never invent a quote. "
+    "Explain each mechanism in one plain sentence before using its name. For each "
+    "explanation or suspect give the evidence for it, then the evidence against it. Write "
+    "so the screen can show it: a date, a number, a name, a quote or a document in every "
+    "beat, because the edit is made of typed quotes, counters, timelines and framed "
+    "black-and-white pictures, not stock footage."
+)
+SCRIPT_RULES = SCRIPT_RULES + " " + HOUSE_STYLE
+
 # What each part of the script has to do, by its position in the running order.
 CHAPTER_ROLES = {
     "opening": (
@@ -134,7 +152,12 @@ CHAPTER_ROLES = {
         "stakes: who it affects and what is lost or gained. Line three opens the question "
         "the whole video answers. Then one sentence of promise: what the viewer will "
         "understand by the end. Only after that give the minimum context needed, and end "
-        "the chapter on a turn ('but', 'until', 'except') that pulls into the next one."
+        "the chapter on a turn ('but', 'until', 'except') that pulls into the next one. "
+        "House order for the opening: (1) cold open on a real, sourced quote from the "
+        "subject, then who said it and when; if no sourced quote exists, open on the single "
+        "most striking dated fact instead; (2) the stakes in two or three concrete numbers; "
+        "(3) why this matters this year; (4) the central question in one plain sentence; "
+        f'(5) the line "{SIGNATURE_LINE}" on its own; then the first dated scene.'
     ),
     "middle": (
         "BODY CHAPTER. Open by answering or sharpening the question the previous chapter "
@@ -143,15 +166,18 @@ CHAPTER_ROLES = {
         "expectation; cut any beat that only adds detail. Use one concrete example, name, "
         "date or figure per beat. Put a pattern interrupt mid-chapter: a short direct "
         "question to the viewer, a contrast, or a one-line reversal. End on a new open "
-        "question, not a summary."
+        "question, not a summary. House order for a body chapter: dated scenes in "
+        "chronological order, each opening with its date, told in the present tense."
     ),
     "closing": (
         "CLOSING CHAPTER. Pay off the opening hook explicitly: return to its fact or moment "
         "and say what the evidence now shows. State the answer to the central question in "
         "plain words, including what remains uncertain. Give the one idea the viewer should "
         "carry away, tied to their own life or the present day. Finish with a single short "
-        "ask that follows from the story (what to watch or consider next). No recap list, "
-        "no 'in conclusion', no moral, no thanks-for-watching."
+        "ask that follows from the story (what to watch or consider next). No 'in "
+        "conclusion', no moral, no thanks-for-watching. House order for the close: the "
+        'line "Here is what we know." followed by three to five plain established facts, '
+        "one sentence each; then the two ways this story can still end, left open."
     ),
 }
 

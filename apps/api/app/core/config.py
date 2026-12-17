@@ -10,9 +10,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ProviderName = Literal["openai", "ollama", "gemini"]
 FallbackProviderName = Literal["openai", "ollama", "gemini", "none"]
-AudioTTSProviderName = Literal[
-    "openai", "elevenlabs", "kokoro", "voicestudio", "pocket", "none"
-]
+AudioTTSProviderName = Literal["openai", "elevenlabs", "kokoro", "voicestudio", "pocket", "none"]
 AudioMediaProviderName = Literal["elevenlabs", "openverse", "earshot", "none"]
 EnvironmentName = Literal["development", "test", "staging", "production"]
 
@@ -127,6 +125,8 @@ class Settings(BaseSettings):
     visual_image_request_timeout_seconds: float = Field(default=120, gt=0, le=600)
     visual_image_max_generation_bytes: int = Field(default=20000000, ge=1024, le=100000000)
     visual_openai_enabled: bool = False
+    # Gemini makes the pictures whenever GEMINI_API_KEY is set; it is the house model.
+    visual_gemini_image_model: str = "gemini-3.1-flash-image"
     visual_worker_enabled: bool = True
     # Run the visual render worker inside the API process. None = on in production,
     # so queued visuals render even when no separate worker process is started.
@@ -219,7 +219,7 @@ class Settings(BaseSettings):
     audio_default_sample_rate: int = Field(default=48000, ge=8000, le=192000)
     audio_default_bit_depth: Literal[16, 24] = 24
     audio_default_mp3_bitrate: Literal["96k", "128k", "192k", "256k", "320k"] = "192k"
-    audio_default_loudness_lufs: float = Field(default=-14.0, ge=-36, le=-5)
+    audio_default_loudness_lufs: float = Field(default=-15.0, ge=-36, le=-5)
     audio_default_true_peak_dbtp: float = Field(default=-1.5, ge=-9, le=0)
     audio_default_loudness_range_lu: float = Field(default=11.0, ge=1, le=20)
     audio_max_attempts_per_block: int = Field(default=3, ge=1, le=10)

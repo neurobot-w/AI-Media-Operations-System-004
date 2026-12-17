@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.youtube_craft import (
     SCRIPT_RULES,
+    SIGNATURE_LINE,
     SPOKEN_STYLE,
     chapter_role,
     script_craft_warnings,
@@ -1231,8 +1232,11 @@ def _fallback_chapter(
                 [],
             )
         )
+        paragraphs.append((SIGNATURE_LINE, []))
     elif is_closing:
         paragraphs.append((f"So, back to where this started. {central}", []))
+        if facts:
+            paragraphs.append(("Here is what we know.", []))
     else:
         paragraphs.append((f"So: {question[0].lower()}{question[1:]}" if question else "", []))
     for count, fact in enumerate(facts):

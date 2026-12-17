@@ -64,7 +64,13 @@ from app.visual.connectors import (
     SmithsonianOpenAccessVisualConnector,
     WikimediaCommonsVisualConnector,
 )
-from app.visual.providers import ImageGenerationProvider, OpenAIImageGenerationProvider
+from app.visual.free_sources import FreeArchiveSearch
+from app.visual.origins import MAX_SCENE_SECONDS, OriginsRenderer
+from app.visual.providers import (
+    GeminiImageGenerationProvider,
+    ImageGenerationProvider,
+    OpenAIImageGenerationProvider,
+)
 from app.visual.renderers import (
     BlenderCliRenderer,
     ManimCliRenderer,
@@ -180,13 +186,24 @@ class VisualProductionService:
         self.database = database
         self.settings = settings
         self.storage = storage or build_asset_storage(settings)
-        self.image_provider = image_provider or OpenAIImageGenerationProvider(
-            api_key=settings.visual_openai_api_key,
-            model=settings.visual_openai_image_model,
-            enabled=settings.visual_openai_enabled,
-            timeout_seconds=settings.visual_image_request_timeout_seconds,
-            max_response_bytes=settings.visual_image_max_generation_bytes,
-        )
+        if image_provider is not None:
+            self.image_provider = image_provider
+        elif settings.gemini_api_key.get_secret_value().strip():
+            self.image_provider = GeminiImageGenerationProvider(
+                api_key=settings.gemini_api_key,
+                model=settings.visual_gemini_image_model,
+                base_url=settings.gemini_base_url,
+                timeout_seconds=settings.visual_image_request_timeout_seconds,
+                max_response_bytes=settings.visual_image_max_generation_bytes,
+            )
+        else:
+            self.image_provider = OpenAIImageGenerationProvider(
+                api_key=settings.visual_openai_api_key,
+                model=settings.visual_openai_image_model,
+                enabled=settings.visual_openai_enabled,
+                timeout_seconds=settings.visual_image_request_timeout_seconds,
+                max_response_bytes=settings.visual_image_max_generation_bytes,
+            )
         self.wikimedia = wikimedia or WikimediaCommonsVisualConnector(
             timeout_seconds=settings.research_connector_timeout_seconds
         )
@@ -195,6 +212,12 @@ class VisualProductionService:
             enabled=settings.visual_smithsonian_enabled,
             timeout_seconds=settings.research_connector_timeout_seconds,
         )
+        self.free_archive = FreeArchiveSearch(
+            wikimedia=self.wikimedia,
+            smithsonian_api_key=settings.smithsonian_api_key,
+            timeout_seconds=settings.research_connector_timeout_seconds,
+        )
+        self.origins_renderer = OriginsRenderer()
         self.style_agent = VisualDirectorAgent()
         self.planner_agent = SceneToAssetPlanningAgent()
         self.archival_agent = ArchivalAssetResearchAgent()
@@ -210,6 +233,7 @@ class VisualProductionService:
     async def close(self) -> None:
         await asyncio.gather(
             self.image_provider.close(),
+            self.free_archive.close(),
             self.wikimedia.close(),
             self.smithsonian.close(),
             self.storage.close(),
@@ -991,6 +1015,61 @@ class VisualProductionService:
             await session.refresh(job)
             return _job_out(job)
 
+    async def enqueue_origins_scene(
+        self,
+        *,
+        project_id: uuid.UUID,
+        scene_id: uuid.UUID,
+        beats: list[dict[str, Any]],
+        tag: str = "",
+        source_asset_ids: list[str] | None = None,
+        idempotency_key: str | None = None,
+    ) -> VisualRenderJobOut:
+        """Queue one scene in the house style: beats on a dark frame, rendered to MP4.
+
+        Pictures inside a beat are storage keys of stills already saved for this project.
+        """
+        clean = [dict(beat) for beat in beats if isinstance(beat, dict) and beat.get("kind")]
+        if not clean:
+            raise ValueError("A scene needs at least one beat.")
+        total = sum(float(beat.get("seconds") or 0) for beat in clean)
+        if total <= 0 or total > MAX_SCENE_SECONDS:
+            raise ValueError("A scene render must be between 1 and 90 seconds long.")
+        async with self.database.session_factory() as session:
+            project = await self._project(session, project_id)
+            style = await self._approved_style(session, project)
+            scene, _ = await self._scene(session, project, scene_id)
+            spec = {
+                "template": "origins",
+                "tag": tag[:60],
+                "beats": clean,
+                "width": 1280,
+                "height": 720,
+                "frame_rate": 24,
+                "duration_seconds": round(total, 2),
+                "source_asset_ids": list(source_asset_ids or []),
+            }
+            asset, job = await self._queue_render(
+                session,
+                project=project,
+                scene=scene,
+                style=style,
+                asset_type="video",
+                production_method="2d_motion_graphics",
+                source_type="original",
+                title=f"{scene.title} — scene film",
+                job_type="render_2d",
+                renderer="origins-mp4",
+                payload={"render_spec": spec},
+                asset_key_suffix=f"2d:origins:{uuid.uuid4().hex[:10]}",
+                idempotency_key=idempotency_key,
+            )
+            project.status = "in_production"
+            project.updated_at = utc_now()
+            await session.commit()
+            await session.refresh(job)
+            return _job_out(job)
+
     async def _queue_render(
         self,
         session: Any,
@@ -1259,27 +1338,67 @@ class VisualProductionService:
                 spec = payload.get("render_spec")
                 if not isinstance(spec, dict):
                     raise VisualConflict("The queued 2D render payload is invalid.")
-                output_path = Path(temp_dir) / "preview.gif"
-                metadata = await asyncio.to_thread(
-                    self.motion_renderer.render_gif,
-                    spec,
-                    style_bible=style_bible,
-                    output_path=output_path,
-                    max_frame_count=self.settings.visual_max_frame_count,
-                    cancel_event=cancellation_event,
-                )
-                data = await asyncio.to_thread(output_path.read_bytes)
-                content_type = "image/gif"
-                extension = "gif"
-                qa = await asyncio.to_thread(
-                    self.qa_agent.inspect_image,
-                    str(output_path),
-                    expected_width=int(spec["width"]),
-                    expected_height=int(spec["height"]),
-                )
-                width, height = int(spec["width"]), int(spec["height"])
-                frame_rate = float(metadata["frame_rate"])
-                duration = float(metadata["duration_seconds"])
+                if spec.get("template") == "origins":
+                    output_path = Path(temp_dir) / "scene.mp4"
+                    local_spec = dict(spec)
+                    local_beats = []
+                    for number, beat in enumerate(spec.get("beats") or []):
+                        beat = dict(beat)
+                        paths: list[str] = []
+                        for position, key in enumerate(beat.get("images") or []):
+                            try:
+                                picture = await self.storage.read(str(key))
+                            except Exception:  # noqa: BLE001 - a lost still shows as a "?" card
+                                continue
+                            target = Path(temp_dir) / f"still-{number}-{position}"
+                            await asyncio.to_thread(target.write_bytes, picture)
+                            paths.append(str(target))
+                        if beat.get("images"):
+                            beat["images"] = paths
+                        local_beats.append(beat)
+                    local_spec["beats"] = local_beats
+                    metadata = await asyncio.to_thread(
+                        self.origins_renderer.render_mp4,
+                        local_spec,
+                        output_path=output_path,
+                        cancel_event=cancellation_event,
+                    )
+                    data = await asyncio.to_thread(output_path.read_bytes)
+                    if b"ftyp" not in data[:64]:
+                        raise RenderFailed("The scene film is not a recognizable MP4 file.")
+                    content_type, extension = "video/mp4", "mp4"
+                    qa = {
+                        "status": "requires_human_review",
+                        "score": None,
+                        "checks": {"container_header": True, "beats": metadata["beats"]},
+                        "findings": [{"severity": "info", "code": "video_requires_human_review"}],
+                        "reviewer_type": "automated_container_check",
+                    }
+                    width, height = int(metadata["width"]), int(metadata["height"])
+                    frame_rate = float(metadata["frame_rate"])
+                    duration = float(metadata["duration_seconds"])
+                else:
+                    output_path = Path(temp_dir) / "preview.gif"
+                    metadata = await asyncio.to_thread(
+                        self.motion_renderer.render_gif,
+                        spec,
+                        style_bible=style_bible,
+                        output_path=output_path,
+                        max_frame_count=self.settings.visual_max_frame_count,
+                        cancel_event=cancellation_event,
+                    )
+                    data = await asyncio.to_thread(output_path.read_bytes)
+                    content_type = "image/gif"
+                    extension = "gif"
+                    qa = await asyncio.to_thread(
+                        self.qa_agent.inspect_image,
+                        str(output_path),
+                        expected_width=int(spec["width"]),
+                        expected_height=int(spec["height"]),
+                    )
+                    width, height = int(spec["width"]), int(spec["height"])
+                    frame_rate = float(metadata["frame_rate"])
+                    duration = float(metadata["duration_seconds"])
             elif job.job_type == "generate_image":
                 prompt = payload.get("prompt")
                 if not isinstance(prompt, str):

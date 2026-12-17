@@ -2,8 +2,9 @@
 
 The autopilot never approves anything on the reviewer's behalf except the style bible
 when none exists yet (recorded as an autopilot decision the reviewer can revise). For
-each scene it queues an animated title card rendered locally from the scene title and
-its narration, and optionally pulls one openly licensed still from Wikimedia Commons.
+each scene it finds a free picture (Wikimedia Commons, Smithsonian Open Access, NASA,
+Openverse public domain), asks Gemini for one when none fits, and queues a scene film in
+the house style: typed quotes, numbers, timelines and framed black-and-white pictures.
 Everything lands as a draft for the reviewer to approve in bulk or one by one.
 """
 
@@ -27,6 +28,8 @@ from app.models import (
     VisualStyleVersion,
 )
 from app.schemas.visual import AssetReviewIn
+from app.visual.origins import MAX_SCENE_SECONDS, plan_beats
+from app.visual.providers import ImageProviderError
 
 if TYPE_CHECKING:
     from app.visual.service import VisualProductionService
@@ -101,7 +104,11 @@ async def _scene_rows(
             ).all()
         )
         output: list[dict[str, Any]] = []
+        chapters_seen: list[uuid.UUID] = []
         for scene, chapter in rows:
+            opens_chapter = chapter.id not in chapters_seen
+            if opens_chapter:
+                chapters_seen.append(chapter.id)
             block_ids: list[uuid.UUID] = []
             for value in scene.narration_block_ids or []:
                 try:
@@ -150,6 +157,23 @@ async def _scene_rows(
                     "visual_intention": scene.visual_intention,
                     "duration": int(scene.estimated_duration_seconds or 0),
                     "narration": narration,
+                    "chapter_number": len(chapters_seen),
+                    "opens_chapter": opens_chapter,
+                    "has_film": any(
+                        ((a.asset_metadata or {}).get("render_spec") or {}).get("template")
+                        == "origins"
+                        and a.status in _ACTIVE_STATUSES
+                        for a in assets
+                    ),
+                    "stills": [
+                        {"id": str(a.id), "key": a.storage_key, "title": a.title}
+                        for a in assets
+                        if a.asset_type == "image"
+                        and a.storage_key
+                        and (a.content_type or "").startswith("image/")
+                        and a.content_type != "image/gif"
+                        and a.status in _ACTIVE_STATUSES
+                    ],
                     "has_card": any(
                         a.production_method == "2d_motion_graphics" and a.status in _ACTIVE_STATUSES
                         for a in assets
@@ -170,15 +194,15 @@ async def _download_still(
     project_id: uuid.UUID,
     scene: dict[str, Any],
     query: str,
-) -> uuid.UUID | None:
-    candidates = await service.wikimedia.search(query, limit=6)
+    unavailable_sources: set[str] | None = None,
+) -> dict[str, Any] | None:
+    usable, unavailable = await service.free_archive.search(query, limit=6)
+    if unavailable_sources is not None:
+        unavailable_sources.update(unavailable)
+    # A picture has to share a word with the search, or it is decoration, not evidence.
+    words = {w.casefold() for w in query.split() if len(w) > 3}
     usable = [
-        c
-        for c in candidates
-        if c.rights_status in ARCHIVAL_RIGHTS
-        and c.file_url
-        and (c.media_type or "image/").startswith("image/")
-        and "svg" not in (c.media_type or "")
+        c for c in usable if not words or words & set(re.findall(r"[a-z]+", c.title.casefold()))
     ]
     usable.sort(key=lambda c: service._candidate_score(c, query), reverse=True)
     for candidate in usable[:3]:
@@ -233,7 +257,7 @@ async def _download_still(
                         "license_name": candidate.license_name,
                         "license_url": candidate.license_url,
                         "attribution_text": candidate.attribution_text,
-                        "note": "License read from the Wikimedia Commons file page.",
+                        "note": f"Licence read from the {candidate.provider} record.",
                     },
                     "suggested_motion": "zoom_in",
                 },
@@ -257,8 +281,81 @@ async def _download_still(
                 )
             )
             await session.commit()
-            return asset.id
+            label = re.sub(r"^File:|\.\w{3,4}$|\(\d+\)", "", candidate.title).strip(" ,-")
+            return {"id": str(asset.id), "key": storage_key, "title": label[:44]}
     return None
+
+
+def _image_prompt(project_title: str, scene: dict[str, Any]) -> str:
+    """A prompt for the house look: one plain object or place, never a real person's face."""
+    subject = _keywords(scene["title"], scene["visual_intention"], limit=6) or project_title
+    return (
+        f"A single photorealistic 3D render for a documentary about {project_title}: "
+        f"{subject}. One clear object or place on a dark matte table or in a dark room, "
+        "black background, soft single light from the side, shallow depth of field, "
+        "monochrome with a faint warm highlight. No text, no letters, no logos, no "
+        "watermarks, no recognisable real people."
+    )
+
+
+async def _generate_still(
+    service: VisualProductionService,
+    project_id: uuid.UUID,
+    scene: dict[str, Any],
+    project_title: str,
+) -> dict[str, Any]:
+    """Make a picture with Gemini when no free archive photo fits the scene."""
+    prompt = _image_prompt(project_title, scene)
+    generated = await service.image_provider.generate(
+        prompt=prompt, size="1280x720", quality="low", output_format="png"
+    )
+    width, height = service._validate_image_bytes(generated.content)
+    extension = generated.content_type.split("/", 1)[-1]
+    async with service.database.session_factory() as session:
+        project = await service._project(session, project_id)
+        asset_id = uuid.uuid4()
+        storage_key = f"visual/{project.id}/{asset_id}/v1.{extension}"
+        await service.storage.put(storage_key, generated.content, generated.content_type)
+        digest = hashlib.sha256(generated.content).hexdigest()
+        session.add(
+            VisualAsset(
+                id=asset_id,
+                visual_project_id=project.id,
+                script_scene_id=scene["id"],
+                style_version_id=project.active_style_version_id,
+                asset_key=f"{scene['scene_key']}:auto-render:{digest[:12]}"[:180],
+                title=f"{scene['title']} — generated render"[:500],
+                asset_type="image",
+                production_method="ai_image_generation",
+                source_type="ai_generated",
+                status="draft",
+                rights_status="provider_terms_reviewed",
+                qa_status="requires_human_review",
+                approval_status="pending",
+                provider=generated.provider,
+                model=generated.model,
+                width=width,
+                height=height,
+                storage_key=storage_key,
+                content_type=generated.content_type,
+                file_sha256=digest,
+                file_size_bytes=len(generated.content),
+                claim_ids=[],
+                asset_metadata={
+                    "autopilot": True,
+                    "prompt": prompt,
+                    "ai_generated": True,
+                    "rights_review": {
+                        "status": "provider_terms_reviewed",
+                        "note": "Made with Gemini on the paid plan; output may be used "
+                        "commercially under Google's terms. Shown as an illustration, "
+                        "never as a real photograph.",
+                    },
+                },
+            )
+        )
+        await session.commit()
+    return {"id": str(asset_id), "key": storage_key, "title": "Illustration"}
 
 
 async def auto_produce(
@@ -275,45 +372,67 @@ async def auto_produce(
     subject = _keywords(project_title, limit=4)
     queued: list[str] = []
     stills: list[str] = []
+    generated: list[str] = []
     notes: list[str] = []
+    down: set[str] = set()
+    gemini_refusal: str | None = None
+    bare = 0
     for scene in scenes:
-        if not scene["has_card"]:
-            subtitle = _first_sentence(scene["narration"]) or scene["chapter_title"]
-            # The editor shows the card for its first 4 s and loops it; a short card also
-            # keeps 1280x720 GIF previews inside the renderer's pixel-memory budget.
-            duration = CARD_SECONDS
-            job = await service.enqueue_2d_animation(
-                project_id=project_id,
-                scene_id=scene["id"],
-                payload={
-                    "title": (scene["title"] or scene["chapter_title"] or project_title)[:160],
-                    "subtitle": subtitle[:240],
-                    "kicker": (scene["chapter_title"] or project_title or "")[:120],
-                    "width": 1280,
-                    "height": 720,
-                    "frame_rate": 12,
-                    "duration_seconds": duration,
-                },
-                template="title_card",
-                idempotency_key=None,
-            )
-            queued.append(str(job.id))
-        if include_archival and not scene["has_still"]:
+        pictures = list(scene["stills"])
+        if include_archival and not pictures:
             scene_terms = _keywords(scene["title"], scene["visual_intention"], limit=3)
-            for query in [q for q in (f"{subject} {scene_terms}".strip(), subject) if q]:
+            intention = _keywords(scene["visual_intention"], limit=4)
+            short = " ".join(intention.split()[:2])
+            wanted = (intention, short, f"{subject} {scene_terms}".strip(), subject)
+            for query in [q for q in dict.fromkeys(wanted) if q]:
                 try:
-                    asset_id = await _download_still(service, project_id, scene, query)
-                except Exception as exc:  # archival search is a bonus, never a blocker
+                    found = await _download_still(service, project_id, scene, query, down)
+                except Exception as exc:  # archive search is a bonus, never a blocker
                     notes.append(f"{scene['title']}: archive search failed ({type(exc).__name__})")
                     break
-                if asset_id:
-                    stills.append(str(asset_id))
+                if found:
+                    pictures.append(found)
+                    stills.append(found["id"])
                     break
-            else:
-                notes.append(
-                    f"{scene['title']}: no openly licensed archive photo found; "
-                    "the animated card covers this scene. Add a still by hand if you want one."
-                )
+        if not pictures and service.image_provider.configured and gemini_refusal is None:
+            try:
+                made = await _generate_still(service, project_id, scene, project_title)
+                pictures.append(made)
+                generated.append(made["id"])
+            except ImageProviderError as exc:
+                gemini_refusal = str(exc)
+            except Exception as exc:  # noqa: BLE001 - a failed picture never blocks the scene
+                gemini_refusal = f"Gemini image generation failed ({type(exc).__name__})."
+        if not pictures:
+            bare += 1
+        if not scene["has_film"]:
+            seconds = float(min(max(scene["duration"] or 12, 6), MAX_SCENE_SECONDS))
+            beats = plan_beats(
+                narration=scene["narration"],
+                title=scene["title"] or scene["chapter_title"] or project_title,
+                chapter_title=scene["chapter_title"] or "",
+                chapter_number=scene["chapter_number"],
+                opens_chapter=scene["opens_chapter"],
+                images=[p["key"] for p in pictures],
+                image_labels=[p["title"] for p in pictures],
+                seconds=seconds,
+            )
+            job = await service.enqueue_origins_scene(
+                project_id=project_id,
+                scene_id=scene["id"],
+                beats=beats,
+                tag=(scene["chapter_title"] or project_title or "")[:40],
+                source_asset_ids=[p["id"] for p in pictures],
+            )
+            queued.append(str(job.id))
+    if down:
+        notes.append("Did not answer this time: " + ", ".join(sorted(down)) + ".")
+    if gemini_refusal:
+        notes.append(gemini_refusal)
+    if bare:
+        notes.append(
+            f"{bare} scene(s) have no free picture, so they use text, numbers and timelines only."
+        )
     async with service.database.session_factory() as session:
         project = await service._project(session, project_id)
         project.status = "in_production"
@@ -323,8 +442,9 @@ async def auto_produce(
                 checkpoint="autopilot",
                 action="generated",
                 note=(
-                    f"Autopilot queued {len(queued)} animated card(s) and pulled "
-                    f"{len(stills)} openly licensed still(s) for {len(scenes)} scene(s)."
+                    f"Autopilot queued {len(queued)} scene film(s), pulled {len(stills)} free "
+                    f"archive picture(s) and made {len(generated)} with Gemini for "
+                    f"{len(scenes)} scene(s)."
                 ),
             )
         )
@@ -334,6 +454,7 @@ async def auto_produce(
         "scene_count": len(scenes),
         "render_jobs_queued": len(queued),
         "archival_stills_added": len(stills),
+        "generated_images": len(generated),
         "style_auto_approved": style_auto_approved,
         "notes": notes[:10],
     }

@@ -279,6 +279,7 @@ export type VisualAutopilotResult = {
   scene_count: number;
   render_jobs_queued: number;
   archival_stills_added: number;
+  generated_images?: number;
   style_auto_approved: boolean;
   notes: string[];
 };

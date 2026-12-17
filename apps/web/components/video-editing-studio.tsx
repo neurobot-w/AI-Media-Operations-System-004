@@ -1,5 +1,6 @@
 "use client";
 
+import { VideoSimplePanel } from "@/components/video-simple-panel";
 import {
   AlertTriangle,
   Check,
@@ -614,36 +615,12 @@ export default function VideoEditingStudio() {
 
       {projectId ? (
         <>
-          <nav className="audio-action-row" aria-label="Studio sections" style={{ flexWrap: "wrap" }}>
-            {TABS.map((item) => (
-              <button
-                key={item.key}
-                className={tab === item.key ? "audio-primary-button" : "audio-secondary-button"}
-                onClick={() => setTab(item.key)}
-                type="button"
-              >
-                {item.label}
-              </button>
-            ))}
-          </nav>
-
-          <section className="audio-panel studio-autopilot">
-            <div>
-              <span className="eyebrow">AUTOPILOT</span>
-              <h2>Produce the video</h2>
-              <p>
-                Cuts every scene to its narration, adds camera moves to stills, dissolves between
-                chapters, fades in and out, captions the narration, lays the approved audio mix
-                underneath and renders the full video. Watch it under Renders, then approve it or
-                adjust the timeline and produce again.
-              </p>
-            </div>
-            <div className="studio-autopilot-actions">
-              <button
-                className="audio-primary-button"
-                disabled={busy}
-                onClick={() =>
-                  void run(async () => {
+          <VideoSimplePanel
+            busy={busy}
+            notes={autopilotNotes}
+            onDecide={(decision, note) => void handleApproval(decision, note)}
+            onProduce={() =>
+              void run(async () => {
                     const result = await runVideoAutopilot(projectId);
                     const audio =
                       result.audio_source === "programme_mix"
@@ -660,22 +637,29 @@ export default function VideoEditingStudio() {
                       ...result.scenes_without_visuals.map((title) => `No visual yet: ${title}`),
                     ]);
                     await loadProjectData(projectId);
-                    setTab("rendering");
                   }, "Video assembled and rendering.")
-                }
+            }
+            projectId={projectId}
+            renders={renders}
+            status={snapshot?.project.status ?? ""}
+            title={snapshot?.project.title ?? "Video"}
+          />
+
+          <details className="audio-advanced">
+          <summary>Advanced tools: timeline, captions, quality checks, renders, packages</summary>
+          <nav className="audio-action-row" aria-label="Studio sections" style={{ flexWrap: "wrap" }}>
+            {TABS.map((item) => (
+              <button
+                key={item.key}
+                className={tab === item.key ? "audio-primary-button" : "audio-secondary-button"}
+                onClick={() => setTab(item.key)}
                 type="button"
               >
-                <Sparkles size={14} /> Produce the video
+                {item.label}
               </button>
-            </div>
-            {autopilotNotes.length ? (
-              <ul className="studio-autopilot-notes">
-                {autopilotNotes.slice(0, 12).map((note) => (
-                  <li key={note}>{note}</li>
-                ))}
-              </ul>
-            ) : null}
-          </section>
+            ))}
+          </nav>
+
 
           {/* ------------------------------------------------------ dashboard */}
           {tab === "dashboard" ? (
@@ -1412,6 +1396,7 @@ export default function VideoEditingStudio() {
               ) : null}
             </section>
           ) : null}
+          </details>
         </>
       ) : null}
 
