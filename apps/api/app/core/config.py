@@ -103,7 +103,12 @@ class Settings(BaseSettings):
 
     # Phase 4 script generation is bounded by project configuration and run limits.
     script_default_runtime_minutes: int = Field(default=15, ge=1, le=120)
-    script_words_per_minute: int = Field(default=150, ge=80, le=220)
+    # The pace the built-in narrator actually speaks at (George measures about 178
+    # words a minute before pauses). At the old 150 a twelve-minute script ran ten.
+    script_words_per_minute: int = Field(default=170, ge=80, le=220)
+    # Words written beyond the bare target so the film lands on or just over the
+    # requested length, never under it.
+    script_length_margin: float = Field(default=1.05, ge=1.0, le=1.25)
     script_max_runtime_minutes: int = Field(default=60, ge=1, le=180)
     script_max_chapters: int = Field(default=12, ge=2, le=30)
     script_max_revision_attempts: int = Field(default=2, ge=0, le=5)

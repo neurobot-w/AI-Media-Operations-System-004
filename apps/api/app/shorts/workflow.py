@@ -345,6 +345,10 @@ class ShortsService:
             completed_at=_utcnow(),
         )
         session.add(run)
+        # The run must be written before its candidates: nothing ties the two models
+        # together for the unit of work, so one flush may insert the candidates first
+        # and Postgres rejects their discovery_run_id.
+        await session.flush()
         rows: list[ShortClipCandidate] = []
         for candidate in candidates:
             row = ShortClipCandidate(
