@@ -56,6 +56,12 @@ async function proxy(request: NextRequest, context: RouteContext): Promise<Respo
   if (contentType) headers.set("content-type", contentType);
   if (requestId) headers.set("x-request-id", requestId);
   if (idempotencyKey) headers.set("idempotency-key", idempotencyKey);
+  // Audio uploads describe themselves in headers (filename, voice name, consent, clone);
+  // dropping them made every voice save look like "no consent" to the API.
+  for (const name of ["x-audio-filename", "x-voice-name", "x-voice-consent", "x-voice-clone"]) {
+    const value = request.headers.get(name);
+    if (value) headers.set(name, value);
+  }
   if (process.env.ADMIN_API_TOKEN) headers.set("x-admin-token", process.env.ADMIN_API_TOKEN);
 
   try {
