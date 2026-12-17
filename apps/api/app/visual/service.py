@@ -49,6 +49,7 @@ from app.schemas.visual import (
     VisualSceneListOut,
     VisualSceneOut,
 )
+from app.visual import origins
 from app.visual.agents import (
     ArchivalAssetResearchAgent,
     BlenderProductionAgent,
@@ -1024,6 +1025,7 @@ class VisualProductionService:
         tag: str = "",
         source_asset_ids: list[str] | None = None,
         idempotency_key: str | None = None,
+        music_mood: str = "",
     ) -> VisualRenderJobOut:
         """Queue one scene in the house style: beats on a dark frame, rendered to MP4.
 
@@ -1033,7 +1035,7 @@ class VisualProductionService:
         if not clean:
             raise ValueError("A scene needs at least one beat.")
         total = sum(float(beat.get("seconds") or 0) for beat in clean)
-        if total <= 0 or total > MAX_SCENE_SECONDS:
+        if total <= 0 or total > MAX_SCENE_SECONDS + 0.5:
             raise ValueError("A scene render must be between 1 and 90 seconds long.")
         async with self.database.session_factory() as session:
             project = await self._project(session, project_id)
@@ -1043,9 +1045,10 @@ class VisualProductionService:
                 "template": "origins",
                 "tag": tag[:60],
                 "beats": clean,
-                "width": 1280,
-                "height": 720,
-                "frame_rate": 24,
+                "width": origins.WIDTH,
+                "height": origins.HEIGHT,
+                "frame_rate": origins.FPS,
+                "music_mood": music_mood[:24],
                 "duration_seconds": round(total, 2),
                 "source_asset_ids": list(source_asset_ids or []),
             }

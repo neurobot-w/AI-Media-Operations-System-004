@@ -176,8 +176,15 @@ class FFmpegAudioProcessor:
         try:
             result = subprocess.run(
                 [
-                    executable, "-hide_banner", "-nostats", "-i", str(source),
-                    "-vn", "-f", "null", "-",
+                    executable,
+                    "-hide_banner",
+                    "-nostats",
+                    "-i",
+                    str(source),
+                    "-vn",
+                    "-f",
+                    "null",
+                    "-",
                 ],
                 capture_output=True,
                 text=True,
@@ -357,8 +364,13 @@ class FFmpegAudioProcessor:
         source, target = Path(source_path), Path(output_path)
         target.parent.mkdir(parents=True, exist_ok=True)
         filters = (
-            "highpass=f=70,acompressor=threshold=0.18:ratio=1.5:"
-            "attack=20:release=240,alimiter=limit=0.90"
+            # Documentary voice: clear the rumble, add chest warmth and a touch of
+            # presence, soften the harsh top that makes synthetic voices sound robotic,
+            # then even out the level so quiet words are not lost under music.
+            "highpass=f=70,equalizer=f=150:t=q:w=0.9:g=2.5,"
+            "equalizer=f=3200:t=q:w=1.2:g=1.5,equalizer=f=7800:t=q:w=2:g=-2.5,"
+            "acompressor=threshold=0.14:ratio=2.5:attack=15:release=220:makeup=1.3,"
+            "alimiter=limit=0.90"
         )
         self._run(
             [
@@ -391,7 +403,7 @@ class FFmpegAudioProcessor:
             "sample_rate": info["sample_rate"],
             "channel_count": info["channel_count"],
             "bit_depth": info["bit_depth"],
-            "processing": ["highpass_70_hz", "gentle_compression", "peak_limiter"],
+            "processing": ["highpass_70_hz", "voice_eq", "gentle_compression", "peak_limiter"],
             "source_preserved": True,
         }
 
@@ -527,7 +539,7 @@ class FFmpegAudioProcessor:
             group_labels.append(f"mix_{group}")
         if ducking:
             filter_parts.append(
-                "[mix_music][sc_narration]sidechaincompress=threshold=0.06:ratio=4:attack=80:release=650:makeup=1[bus_ducked_music]"
+                "[mix_music][sc_narration]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=450:makeup=1[bus_ducked_music]"
             )
             group_labels.remove("mix_music")
             group_labels.append("bus_ducked_music")
@@ -680,7 +692,7 @@ class FFmpegAudioProcessor:
             "signal_measurements": wave_report["measurements"],
             "filters": {
                 "narration_aware_ducking": (
-                    "sidechaincompress, 4:1 ratio, 80 ms attack, 650 ms release"
+                    "sidechaincompress, 8:1 ratio, 20 ms attack, 450 ms release"
                 )
                 if "bus_ducked_music" in graph
                 else "not_applied_no_music_bus",

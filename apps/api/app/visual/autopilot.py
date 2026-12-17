@@ -28,7 +28,7 @@ from app.models import (
     VisualStyleVersion,
 )
 from app.schemas.visual import AssetReviewIn
-from app.visual.origins import MAX_SCENE_SECONDS, plan_beats
+from app.visual.origins import MAX_SCENE_SECONDS, music_mood, plan_beats
 from app.visual.providers import ImageProviderError
 
 if TYPE_CHECKING:
@@ -86,6 +86,42 @@ async def _ensure_style(service: VisualProductionService, project_id: uuid.UUID)
         "Approved by visual autopilot so scenes can render; revise the style any time.",
     )
     return True
+
+
+async def _scene_sources(session: Any, claim_ids: list[Any]) -> list[dict[str, Any]]:
+    """The real records behind a scene, for on-screen source cards and marked documents."""
+    from app.models import ResearchCitation, ResearchClaimEvidence, ResearchSource
+
+    ids: list[uuid.UUID] = []
+    for value in claim_ids or []:
+        try:
+            ids.append(uuid.UUID(str(value)))
+        except ValueError:
+            continue
+    if not ids:
+        return []
+    rows = (
+        await session.execute(
+            select(ResearchSource, ResearchCitation)
+            .join(ResearchClaimEvidence, ResearchClaimEvidence.source_id == ResearchSource.id)
+            .join(ResearchCitation, ResearchCitation.id == ResearchClaimEvidence.citation_id)
+            .where(ResearchClaimEvidence.claim_id.in_(ids))
+            .limit(6)
+        )
+    ).all()
+    output: list[dict[str, Any]] = []
+    for source, citation in rows:
+        if any(item["title"] == source.title for item in output):
+            continue
+        output.append(
+            {
+                "title": source.title,
+                "publisher": "" if source.publisher == "Unknown" else source.publisher,
+                "date": source.published_at.strftime("%B %-d, %Y") if source.published_at else "",
+                "quote": citation.quote if citation.quote_verified else "",
+            }
+        )
+    return output
 
 
 async def _scene_rows(
@@ -157,6 +193,7 @@ async def _scene_rows(
                     "visual_intention": scene.visual_intention,
                     "duration": int(scene.estimated_duration_seconds or 0),
                     "narration": narration,
+                    "sources": await _scene_sources(session, list(scene.claim_ids or [])),
                     "chapter_number": len(chapters_seen),
                     "opens_chapter": opens_chapter,
                     "has_film": any(
@@ -406,7 +443,10 @@ async def auto_produce(
         if not pictures:
             bare += 1
         if not scene["has_film"]:
-            seconds = float(min(max(scene["duration"] or 12, 6), MAX_SCENE_SECONDS))
+            # Length follows the words actually spoken, so the film fits its narration
+            # without being stretched or left holding on its last frame.
+            spoken = len(scene["narration"].split()) * 60 / 150
+            seconds = float(min(max(spoken or scene["duration"] or 12, 6), MAX_SCENE_SECONDS))
             beats = plan_beats(
                 narration=scene["narration"],
                 title=scene["title"] or scene["chapter_title"] or project_title,
@@ -416,6 +456,7 @@ async def auto_produce(
                 images=[p["key"] for p in pictures],
                 image_labels=[p["title"] for p in pictures],
                 seconds=seconds,
+                sources=scene.get("sources") or [],
             )
             job = await service.enqueue_origins_scene(
                 project_id=project_id,
@@ -423,6 +464,7 @@ async def auto_produce(
                 beats=beats,
                 tag=(scene["chapter_title"] or project_title or "")[:40],
                 source_asset_ids=[p["id"] for p in pictures],
+                music_mood=music_mood(scene["narration"], opens_chapter=scene["opens_chapter"]),
             )
             queued.append(str(job.id))
     if down:

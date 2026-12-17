@@ -21,6 +21,7 @@ from app.shorts.captions import (
     audio_trim_fade_chain,
     burn_in_chain,
     caption_style,
+    style_units,
     write_caption_files,
 )
 from app.shorts.errors import ShortsWorkflowError
@@ -217,9 +218,12 @@ def render_vertical(
     caption_dir = work_dir / "captions"
     srt_path = None
     caption_files: dict[str, str] = {}
+    style = caption_style(
+        profile_spec, text=" ".join(unit.text for unit in caption_units), seconds=end_s - start_s
+    )
     if caption_units:
         caption_files = write_caption_files(
-            caption_units,
+            style_units(caption_units, style),
             fps_num=fps_num,
             fps_den=fps_den,
             output_dir=caption_dir,
@@ -227,7 +231,6 @@ def render_vertical(
         )
         srt_path = Path(caption_files["srt"])
 
-    style = caption_style(profile_spec)
     burn = srt_path is not None and processor._has_filter("subtitles")  # noqa: SLF001
     final_path = work_dir / "output.mp4"
 

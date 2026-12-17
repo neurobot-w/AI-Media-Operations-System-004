@@ -293,6 +293,7 @@ class VideoApprovalIn(BaseModel):
 class VideoApprovalOut(BaseModel):
     approval: dict[str, Any]
     project_status: str | None = None
+    shorts_project_id: str | None = None
 
 
 class VideoApprovalListOut(BaseModel):

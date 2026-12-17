@@ -54,7 +54,8 @@ class ScriptProjectConfigIn(BaseModel):
     target_audience: str = Field(default="General adult audience", min_length=3, max_length=300)
     historical_scope: str = Field(default="", max_length=500)
     geographic_scope: str = Field(default="", max_length=300)
-    preferred_chapter_count: int = Field(default=6, ge=2, le=30)
+    # 0 lets the story architect choose the chapter count from the runtime and evidence.
+    preferred_chapter_count: int = Field(default=0, ge=0, le=30)
     language: str = Field(default="English", min_length=2, max_length=80)
     words_per_minute: int | None = Field(default=None, ge=80, le=220)
     allow_model_processing: bool = False

@@ -4,11 +4,10 @@ from typing import Any
 
 import httpx
 import pytest
-from pydantic import SecretStr
-
 from app.intelligence.agents import TrendDiscoveryAgent
 from app.services.llm.base import LLMMessage, LLMRequest
 from app.services.llm.gemini_provider import FALLBACK_MODEL, GeminiProvider
+from pydantic import SecretStr
 
 
 def test_query_plan_rotates_between_runs() -> None:

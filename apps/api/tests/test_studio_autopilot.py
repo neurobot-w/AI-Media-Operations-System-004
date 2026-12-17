@@ -345,8 +345,23 @@ async def test_browser_recording_without_header_duration_saves_and_is_castable(
 ) -> None:
     webm = tmp_path / "rec.webm"
     subprocess.run(  # noqa: ASYNC221 - tiny fixture build
-        ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=220:duration=8",
-         "-c:a", "libopus", "-f", "webm", "-live", "1", str(webm)],
+        [
+            "ffmpeg",
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=220:duration=8",
+            "-c:a",
+            "libopus",
+            "-f",
+            "webm",
+            "-live",
+            "1",
+            str(webm),
+        ],
         check=True,
     )
     saved = await client.post(
@@ -363,9 +378,7 @@ async def test_browser_recording_without_header_duration_saves_and_is_castable(
     assert saved.status_code == 201, saved.text
     assert saved.json()["voice"]["sample_duration_seconds"] >= 7
 
-    listed = await client.get(
-        "/api/v1/audio/providers/self_recorded/voices", headers=admin_headers
-    )
+    listed = await client.get("/api/v1/audio/providers/self_recorded/voices", headers=admin_headers)
     assert listed.status_code == 200, listed.text
     voices = listed.json()["voices"]
     assert len(voices) == 1 and voices[0]["voice_id"].startswith("house:")

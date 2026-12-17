@@ -624,6 +624,61 @@ class ResearchToNarrativeSynthesisAgent:
         )
 
 
+def target_word_total(config: dict[str, Any]) -> int:
+    """Words the finished script must contain to fill the requested runtime."""
+    runtime = max(1, int(config.get("target_runtime_minutes", 15)))
+    wpm = max(80, int(config.get("words_per_minute", 150)))
+    return runtime * wpm
+
+
+def auto_chapter_count(config: dict[str, Any], evidence_count: int = 0, *, limit: int = 12) -> int:
+    """Chapters the system picks when the user leaves the count on automatic.
+
+    About one chapter per two and a half minutes keeps a re-hook every few minutes
+    without thin chapters; a small dossier cannot carry more chapters than it has
+    findings to anchor them.
+    """
+    preferred = int(config.get("preferred_chapter_count") or 0)
+    if preferred >= 2:
+        return min(preferred, limit)
+    runtime = max(1, int(config.get("target_runtime_minutes", 15)))
+    count = max(3, round(runtime / 2.5))
+    if evidence_count:
+        count = min(count, max(3, evidence_count))
+    return min(max(count, 2), limit)
+
+
+def normalise_allocations(
+    architecture: NarrativeArchitecture, config: dict[str, Any]
+) -> NarrativeArchitecture:
+    """Scale chapter word allocations so they add up to the requested runtime.
+
+    A model's own allocations routinely add up to half the target, which is how a
+    twelve-minute request became a six-minute video.
+    """
+    target = target_word_total(config)
+    wpm = max(80, int(config.get("words_per_minute", 150)))
+    chapters = architecture.chapters
+    weights = [max(chapter.word_allocation, 0) for chapter in chapters]
+    floor = max(sum(weights) / len(chapters) * 0.5, 1.0) if sum(weights) else 1.0
+    weights = [max(weight, floor) for weight in weights]
+    total = sum(weights)
+    scaled = [max(60, int(round(target * weight / total))) for weight in weights]
+    return architecture.model_copy(
+        update={
+            "chapters": [
+                chapter.model_copy(
+                    update={
+                        "word_allocation": min(words, 25000),
+                        "estimated_duration_seconds": min(int(words * 60 / wpm), 7200),
+                    }
+                )
+                for chapter, words in zip(chapters, scaled, strict=True)
+            ]
+        }
+    )
+
+
 def _fallback_architecture(
     payload: dict[str, Any], brief: NarrativeResearchBrief
 ) -> NarrativeArchitecture:
@@ -632,9 +687,8 @@ def _fallback_architecture(
     preference = str(config.get("narrative_preference", "auto"))
     question = str(proposal.get("central_question") or brief.central_question)
     title = str(proposal.get("working_title") or brief.subject)
-    preferred_count = min(max(int(config.get("preferred_chapter_count", 6)), 2), 12)
     runtime = max(1, int(config.get("target_runtime_minutes", 15)))
-    wpm = max(80, int(config.get("words_per_minute", 135)))
+    wpm = max(80, int(config.get("words_per_minute", 150)))
     if preference != "auto":
         approach = preference
     elif len(brief.chronology) >= 5:
@@ -648,9 +702,11 @@ def _fallback_architecture(
     source_claims = [
         item for item in brief.evidence_findings if item.relevance != "insufficiently_established"
     ]
+    preferred_count = auto_chapter_count(config, len(source_claims))
     claim_groups: list[list[EvidenceInsight]] = [[] for _ in range(preferred_count)]
     for index, item in enumerate(source_claims):
-        claim_groups[min(index, preferred_count - 1)].append(item)
+        # Spread the evidence evenly so no chapter is left without anything to say.
+        claim_groups[index * preferred_count // max(len(source_claims), 1)].append(item)
     timeline = brief.chronology
     chapters: list[ChapterArchitecture] = []
     for index in range(preferred_count):
@@ -773,7 +829,12 @@ class NarrativeArchitectureAgent:
         "Choose the best structure, explain alternatives and "
         "tradeoffs, keep the thesis no stronger "
         "than the evidence, and create a coherent progression with chapter questions, claim IDs, "
-        "transitions and runtime/word allocations."
+        "transitions and runtime/word allocations. You decide how many chapters the story "
+        "needs: use chapter_guidance.suggested_chapters as a starting point and move away "
+        "from it when the evidence has more or fewer real turning points, staying inside "
+        "chapter_guidance.min_chapters and max_chapters. Never pad with a chapter that has "
+        "no claim to carry. The chapter word_allocation values must add up to "
+        "chapter_guidance.target_words, because that is what fills the requested runtime."
     )
 
     async def run(
@@ -784,8 +845,17 @@ class NarrativeArchitectureAgent:
         router: LLMRouter | None,
         max_output_tokens: int,
     ) -> AgentResult[NarrativeArchitecture]:
+        config = dict(payload.get("config", {}))
+        suggested = auto_chapter_count(config, len(brief.evidence_findings))
+        fixed = int(config.get("preferred_chapter_count") or 0) >= 2
         input_data = {
-            "project": payload.get("config", {}),
+            "project": config,
+            "chapter_guidance": {
+                "suggested_chapters": suggested,
+                "min_chapters": suggested if fixed else max(2, suggested - 2),
+                "max_chapters": suggested if fixed else min(12, suggested + 3),
+                "target_words": target_word_total(config),
+            },
             "proposal": payload.get("proposal", {}),
             "brief": brief.model_dump(mode="json"),
         }
@@ -801,6 +871,7 @@ class NarrativeArchitectureAgent:
             output = _fallback_architecture(payload, brief)
             return AgentResult(output, "rules", (warning or "rules_fallback",))
         allowed_claims = {item.claim_id for item in brief.evidence_findings}
+        output = normalise_allocations(output, config)
         output = output.model_copy(
             update={
                 "chapters": [
@@ -1044,6 +1115,76 @@ class DocumentaryScriptwriterAgent:
         + SCRIPT_RULES
     )
 
+    CONTINUE_INSTRUCTIONS = (
+        "This chapter of spoken documentary narration is too short for its slot. Continue "
+        "it: return ONLY new narration blocks that follow on from already_written, adding "
+        "about words_still_needed more words. Deepen with the supplied claims that are "
+        "unused or only touched on: the next dated scene, the evidence against the obvious "
+        "reading, the concrete consequence, the named people. Do not repeat or rephrase "
+        "anything already written, do not summarise, and do not close the whole video "
+        "unless this is the final chapter. Same rules as before: "
+    )
+
+    async def _continue_chapter(
+        self,
+        chapter: ChapterArchitecture,
+        *,
+        config: dict[str, Any],
+        brief: NarrativeResearchBrief,
+        dossier_claims: list[dict[str, Any]],
+        router: LLMRouter | None,
+        max_output_tokens: int,
+        already_written: str,
+        words_still_needed: int,
+    ) -> AgentResult[ChapterNarration]:
+        essential = set(chapter.essential_claim_ids)
+        claims = [c for c in dossier_claims if str(c.get("id")) in essential]
+        # Widen the evidence: a chapter usually runs short because it ran out of claims.
+        claims += [c for c in dossier_claims if str(c.get("id")) not in essential][:12]
+        payload = {
+            "configuration": config,
+            "subject": brief.subject,
+            "central_question": brief.central_question,
+            "chapter": chapter.model_dump(mode="json"),
+            "already_written": already_written[-6000:],
+            "words_still_needed": words_still_needed,
+            "supporting_claims": claims,
+        }
+        output, response, warning = await _ask(
+            router,
+            schema=ChapterNarration,
+            purpose="phase4_documentary_scriptwriter",
+            instructions=self.CONTINUE_INSTRUCTIONS + SPOKEN_STYLE + " " + SCRIPT_RULES,
+            payload=payload,
+            max_output_tokens=max_output_tokens,
+        )
+        if output is None:
+            return AgentResult(
+                ChapterNarration.model_construct(chapter_key=chapter.chapter_key, narration=[]),
+                "rules",
+                (warning or "continuation_unavailable",),
+            )
+        allowed_claims = {item.claim_id for item in brief.evidence_findings}
+        blocks = [
+            block.model_copy(
+                update={
+                    "claim_ids": list(
+                        dict.fromkeys(c for c in block.claim_ids if c in allowed_claims)
+                    )
+                }
+            )
+            for block in output.narration
+        ]
+        return AgentResult(
+            output.model_copy(update={"chapter_key": chapter.chapter_key, "narration": blocks}),
+            "llm",
+            (),
+            response.provider if response else None,
+            response.model if response else None,
+            response.input_tokens or 0 if response else 0,
+            response.output_tokens or 0 if response else 0,
+        )
+
     async def write_chapter(
         self,
         chapter: ChapterArchitecture,
@@ -1056,7 +1197,21 @@ class DocumentaryScriptwriterAgent:
         max_output_tokens: int,
         position: tuple[int, int] = (0, 1),
         previous_ending: str = "",
+        already_written: str = "",
+        words_still_needed: int = 0,
     ) -> AgentResult[ChapterNarration]:
+        if already_written:
+            # A continuation pass: the chapter came back short of its allocation.
+            return await self._continue_chapter(
+                chapter,
+                config=config,
+                brief=brief,
+                dossier_claims=dossier_claims,
+                router=router,
+                max_output_tokens=max_output_tokens,
+                already_written=already_written,
+                words_still_needed=words_still_needed,
+            )
         payload = {
             "configuration": config,
             "structural_role": chapter_role(*position),
@@ -1079,6 +1234,13 @@ class DocumentaryScriptwriterAgent:
                 if str(item.get("id")) in chapter.essential_claim_ids
             ],
             "word_allocation": chapter.word_allocation,
+            "length_requirement": (
+                f"Write between {int(chapter.word_allocation * 0.95)} and "
+                f"{int(chapter.word_allocation * 1.1)} words of narration in total across "
+                "the blocks. This is a hard requirement: the runtime depends on it. Reach it "
+                "with more documented scenes, evidence for and against, and consequences "
+                "from the supplied claims, never with filler or repetition."
+            ),
             "style": (
                 "Intelligent, accessible, evidence-conscious and original; no channel imitation."
             ),
@@ -1338,7 +1500,7 @@ class SceneAndSequencePlannerAgent:
                             ),
                             visual_category="diagram",
                             estimated_duration_seconds=max(
-                                5, int(word_count(block.text) * 60 / 135)
+                                5, int(word_count(block.text) * 60 / 150)
                             ),
                             claim_ids=block.claim_ids,
                             factual_constraints=[
@@ -1398,7 +1560,7 @@ class SceneAndSequencePlannerAgent:
                             ),
                             visual_category="on_screen_text",
                             estimated_duration_seconds=max(
-                                5, int(word_count(block.text) * 60 / 135)
+                                5, int(word_count(block.text) * 60 / 150)
                             ),
                             claim_ids=block.claim_ids,
                             factual_constraints=["No unverified visual assets or new claims."],

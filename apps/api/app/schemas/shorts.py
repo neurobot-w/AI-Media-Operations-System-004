@@ -14,6 +14,11 @@ class ProjectCreateRequest(BaseModel):
     duration_band_seconds: list[float] = Field(default_factory=lambda: [15.0, 60.0])
     scoring_weights: dict[str, float] | None = None
     candidate_count: int | None = None
+    caption_style: str = "auto"
+
+
+class CaptionStyleRequest(BaseModel):
+    caption_style: str = "auto"
 
 
 class CandidateUpdateRequest(BaseModel):

@@ -103,7 +103,7 @@ class Settings(BaseSettings):
 
     # Phase 4 script generation is bounded by project configuration and run limits.
     script_default_runtime_minutes: int = Field(default=15, ge=1, le=120)
-    script_words_per_minute: int = Field(default=135, ge=80, le=220)
+    script_words_per_minute: int = Field(default=150, ge=80, le=220)
     script_max_runtime_minutes: int = Field(default=60, ge=1, le=180)
     script_max_chapters: int = Field(default=12, ge=2, le=30)
     script_max_revision_attempts: int = Field(default=2, ge=0, le=5)
@@ -219,7 +219,7 @@ class Settings(BaseSettings):
     audio_default_sample_rate: int = Field(default=48000, ge=8000, le=192000)
     audio_default_bit_depth: Literal[16, 24] = 24
     audio_default_mp3_bitrate: Literal["96k", "128k", "192k", "256k", "320k"] = "192k"
-    audio_default_loudness_lufs: float = Field(default=-15.0, ge=-36, le=-5)
+    audio_default_loudness_lufs: float = Field(default=-14.0, ge=-36, le=-5)
     audio_default_true_peak_dbtp: float = Field(default=-1.5, ge=-9, le=0)
     audio_default_loudness_range_lu: float = Field(default=11.0, ge=1, le=20)
     audio_max_attempts_per_block: int = Field(default=3, ge=1, le=10)

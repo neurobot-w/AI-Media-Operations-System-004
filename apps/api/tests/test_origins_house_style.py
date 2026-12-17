@@ -14,7 +14,7 @@ from app.visual.free_sources import (
     OpenverseImagesConnector,
     SmithsonianOpenImagesConnector,
 )
-from app.visual.origins import OriginsRenderer, plan_beats
+from app.visual.origins import FPS, OriginsRenderer, beat_events, music_mood, plan_beats
 from app.visual.providers import GeminiImageGenerationProvider, ImageProviderError
 from PIL import Image
 from pydantic import SecretStr
@@ -36,23 +36,45 @@ def test_plan_beats_reads_quotes_dates_and_figures_from_the_narration() -> None:
         seconds=30,
     )
     kinds = [beat["kind"] for beat in beats]
-    assert kinds[:4] == ["chapter", "quote", "timeline", "number"]
-    quote = beats[1]
-    assert quote["text"].startswith("Running bitcoin")
-    assert beats[2]["events"][0] == {
-        "date": "August 18, 2008",
-        "label": "Someone registers a domain",
-    }
-    assert beats[3]["value"] == "$70 billion"
-    assert beats[3]["label"] == "sits untouched"
+    assert kinds[0] == "chapter"
+    # Beats follow the narration in order: the dates, the quote as a document, the sum.
+    assert kinds.index("year") < kinds.index("document") < kinds.index("number")
+    document = next(beat for beat in beats if beat["kind"] == "document")
+    assert document["text"].startswith("Running bitcoin")
+    year = next(beat for beat in beats if beat["kind"] == "year")
+    assert (year["value"], year["label"]) == ("2008", "Someone registers a domain")
+    number = next(beat for beat in beats if beat["kind"] == "number")
+    assert (number["value"], number["label"]) == ("$70 billion", "sits untouched")
     assert sum(beat["seconds"] for beat in beats) == pytest.approx(30, abs=0.1)
+    # Something new reaches the screen every few seconds, each with a planned transition.
+    assert all(beat["seconds"] <= 5.6 for beat in beats)
+    assert all(beat["transition"] for beat in beats)
+
+
+def test_plan_beats_shows_real_sources_maps_and_sound_cues() -> None:
+    beats = plan_beats(
+        narration="The money moves from New York to London. Nobody sees it again.",
+        title="The transfer",
+        seconds=9,
+        sources=[{"title": "Bank files for protection", "publisher": "The Ledger", "date": "2008"}],
+    )
+    kinds = [beat["kind"] for beat in beats]
+    assert "map" in kinds
+    assert [p["name"] for p in beats[kinds.index("map")]["places"]] == ["New York", "London"]
+    card = next(beat for beat in beats if beat["kind"] == "evidence")
+    assert card["headline"] == "Bank files for protection"
+    assert {event["sfx"] for event in beat_events(card)} >= {"paper", "marker"}
+    assert music_mood("But the money vanished and nobody was arrested.") == "tension"
 
 
 def test_plan_beats_uses_pictures_and_never_returns_an_empty_scene() -> None:
     with_picture = plan_beats(
         narration="The file stays shut.", title="Cold case", images=["a/b.jpg"], seconds=8
     )
-    assert any(beat["kind"] == "photo" and beat["images"] == ["a/b.jpg"] for beat in with_picture)
+    assert any(
+        beat["kind"] in {"photo", "parallax"} and beat["images"] == ["a/b.jpg"]
+        for beat in with_picture
+    )
     empty = plan_beats(narration="", title="Cold case", seconds=6)
     assert [beat["kind"] for beat in empty] == ["statement"]
 
@@ -81,7 +103,8 @@ def test_scene_film_renders_to_a_real_mp4(tmp_path: Path) -> None:
         output_path=output,
     )
     assert result["style"] == "origins"
-    assert result["frame_count"] == 7 * 24
+    assert result["frame_count"] == 7 * FPS
+    assert {event["sfx"] for event in result["events"]} >= {"sub_drop", "keys", "ticker"}
     assert b"ftyp" in output.read_bytes()[:64]
 
 

@@ -677,7 +677,12 @@ class FFmpegVideoProcessor:
             )
             filter_parts.append(
                 f"[aout]atrim=0:{_fmt(plan.duration_seconds)},"
-                f"asetpts=PTS-STARTPTS,aresample=48000,"
+                f"asetpts=PTS-STARTPTS,"
+                # Streaming loudness with a true-peak ceiling, so narration, music and
+                # effects leave at one level and nothing clips.
+                f"loudnorm=I={_fmt(float(profile.settings.get('loudness_lufs', -14.0)))}"
+                f":TP=-1.5:LRA=11,"
+                f"aresample=48000,alimiter=limit=0.84:level=disabled,"
                 f"apad=whole_dur={_fmt(plan.duration_seconds)}[afinal]"
             )
         else:

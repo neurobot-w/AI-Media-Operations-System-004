@@ -126,9 +126,7 @@ async def test_several_voices_are_kept_and_one_is_the_default(
     )
     assert sample.status_code == 200 and len(sample.content) > 1000
 
-    removed = await client.delete(
-        f"/api/v1/audio/house-voice/{first['id']}", headers=admin_headers
-    )
+    removed = await client.delete(f"/api/v1/audio/house-voice/{first['id']}", headers=admin_headers)
     assert removed.status_code == 200, removed.text
     left = removed.json()["saved"]
     assert [item["name"] for item in left] == ["Guest"] and left[0]["is_default"] is True

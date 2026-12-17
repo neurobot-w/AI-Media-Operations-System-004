@@ -434,10 +434,61 @@ class ScriptDevelopmentWorkflow:
                 ending=result.output.chapter_ending or chapter.transition_to_next,
             )
             chapter_words = sum(len(block.text.split()) for block in draft.blocks)
-            minimum_words = max(25, int(chapter.word_allocation * 0.35))
+            # A chapter that comes back short is extended, up to twice, before it is
+            # accepted: otherwise the finished video runs far under the requested time.
+            extra_calls = 0
+            extra_in = extra_out = extra_reserved = 0
+            while (
+                result.analysis_method == "llm"
+                and chapter_words < int(chapter.word_allocation * 0.9)
+                and extra_calls < 2
+                and int(state.get("model_call_count", 0)) + 1 + extra_calls
+                < self._call_budget(state)
+            ):
+                needed = chapter.word_allocation - chapter_words
+                more_tokens = min(
+                    self.service.settings.script_max_output_tokens,
+                    max(512, int(needed * 2.1) + 500),
+                )
+                more = await self.scriptwriter_agent.write_chapter(
+                    chapter,
+                    config=context["config"],
+                    brief=brief,
+                    dossier_claims=list(context.get("claims", [])),
+                    retention=retention,
+                    router=self.router,
+                    max_output_tokens=more_tokens,
+                    already_written=" ".join(block.text for block in draft.blocks),
+                    words_still_needed=needed,
+                )
+                extra_calls += 1
+                extra_in += more.input_tokens
+                extra_out += more.output_tokens
+                extra_reserved += more_tokens
+                added = list(getattr(more.output, "narration", []) or [])
+                if more.analysis_method != "llm" or not added:
+                    break
+                for block in added:
+                    item = block.model_dump(mode="json")
+                    order = len(normalized_blocks)
+                    item["block_key"] = f"{chapter.chapter_key}:more{extra_calls}-{order}"[:100]
+                    item["paragraph_order"] = order
+                    normalized_blocks.append(item)
+                draft = ChapterDraft(
+                    chapter_key=chapter.chapter_key,
+                    opening=draft.opening,
+                    blocks=normalized_blocks,
+                    ending=more.output.chapter_ending or draft.ending,
+                )
+                gained = sum(len(b.text.split()) for b in draft.blocks) - chapter_words
+                chapter_words += gained
+                if gained < 30:
+                    break
+            max_output += extra_reserved
+            minimum_words = max(25, int(chapter.word_allocation * 0.8))
             short_warning: tuple[str, ...] = ()
             if chapter_words < minimum_words:
-                # A short chapter is flagged for the reviewer, not a run failure.
+                # Still short after extending: flagged for the reviewer, not a run failure.
                 short_warning = (
                     f"chapter_{chapter.chapter_key}_short:{chapter_words}_of_"
                     f"{chapter.word_allocation}_words",
@@ -447,9 +498,11 @@ class ScriptDevelopmentWorkflow:
             state = {
                 **state,
                 "chapters": [item.model_dump(mode="json") for item in chapters],
-                "model_call_count": int(state.get("model_call_count", 0)) + 1,
-                "input_tokens": int(state.get("input_tokens", 0)) + result.input_tokens,
-                "output_tokens": int(state.get("output_tokens", 0)) + result.output_tokens,
+                "model_call_count": int(state.get("model_call_count", 0)) + 1 + extra_calls,
+                "input_tokens": int(state.get("input_tokens", 0)) + result.input_tokens + extra_in,
+                "output_tokens": int(state.get("output_tokens", 0))
+                + result.output_tokens
+                + extra_out,
                 "reserved_output_tokens": int(state.get("reserved_output_tokens", 0)) + max_output,
                 "warnings": self._merge_warnings(state, result.warnings + short_warning),
             }
@@ -464,11 +517,9 @@ class ScriptDevelopmentWorkflow:
                 "current_node": f"scriptwriter:{chapter.chapter_key}",
             }
             await self._save_checkpoint(state, f"scriptwriter:{chapter.chapter_key}", "running")
-            if int(
-                state.get("reserved_output_tokens", 0)
-            ) >= self.service.settings.script_model_output_token_budget and len(completed) < len(
-                architecture.chapters
-            ):
+            if int(state.get("reserved_output_tokens", 0)) >= self._token_budget(state) and len(
+                completed
+            ) < len(architecture.chapters):
                 # Keep what was written and let the reviewer decide.
                 state = {
                     **state,
@@ -584,11 +635,22 @@ class ScriptDevelopmentWorkflow:
             result=result,
         )
 
+    def _call_budget(self, state: ScriptState) -> int:
+        """Model calls allowed in this run; longer scripts have more chapters to write."""
+        chapters = len((state.get("architecture") or {}).get("chapters") or [])
+        return max(self.service.settings.script_max_model_calls, chapters * 3 + 8)
+
+    def _token_budget(self, state: ScriptState) -> int:
+        """Output tokens allowed in this run; never less than the runtime needs."""
+        words = sum(
+            int(chapter.get("word_allocation") or 0)
+            for chapter in (state.get("architecture") or {}).get("chapters") or []
+        )
+        return max(self.service.settings.script_model_output_token_budget, words * 5 + 12000)
+
     def _ensure_call_budget(self, state: ScriptState, analysis_method: str) -> None:
-        if (
-            analysis_method == "llm"
-            and int(state.get("model_call_count", 0))
-            >= self.service.settings.script_max_model_calls
+        if analysis_method == "llm" and int(state.get("model_call_count", 0)) >= self._call_budget(
+            state
         ):
             raise ScriptAgentUnavailable(
                 "phase4_model_budget", "The per-run model-call budget was exhausted."
