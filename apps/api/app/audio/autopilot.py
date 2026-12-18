@@ -1153,8 +1153,13 @@ async def approve_all(
             mix_job_id = str(job.id)
             if finalize:
                 project = await service.get_project(project.id)
+                # A person asking again starts the automatic retries afresh.
                 project.settings = {
-                    **dict(project.settings or {}),
+                    **{
+                        key: value
+                        for key, value in dict(project.settings or {}).items()
+                        if key not in {"auto_mix_retries", "auto_mix_space_retries"}
+                    },
                     "approve_on_master": {"note": note[:500]},
                 }
                 await service.db.commit()

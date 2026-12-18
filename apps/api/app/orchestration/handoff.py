@@ -187,9 +187,18 @@ async def after_audio_job(
 
 
 MIX_RETRIES = 2
+SPACE_RETRIES = 3
+_SPACE_ERRORS = ("no space left", "storage is full", "errno 28")
 
 
-async def _retry_mix(session: Any, settings: Settings, project: AudioProject) -> str | None:
+def _failed_for_space(project: AudioProject) -> bool:
+    error = str(project.last_error or "").casefold()
+    return any(mark in error for mark in _SPACE_ERRORS)
+
+
+async def _retry_mix(
+    session: Any, settings: Settings, project: AudioProject, *, after_restart: bool = False
+) -> str | None:
     """Queue the programme mix again for an autopilot project whose mix failed.
 
     Only projects the autopilot finalises (``approve_on_master``) are retried, and at most
@@ -200,9 +209,19 @@ async def _retry_mix(session: Any, settings: Settings, project: AudioProject) ->
     config = dict(project.settings or {})
     pending = config.get("approve_on_master")
     retries = int(config.get("auto_mix_retries") or 0)
-    if not pending or retries >= MIX_RETRIES:
+    if not pending:
         return None
-    project.settings = {**config, "auto_mix_retries": retries + 1}
+    if _failed_for_space(project):
+        # A full disk is not cured by trying again at once. It is retried at start-up,
+        # after leftovers have been cleared, on its own small budget.
+        space = int(config.get("auto_mix_space_retries") or 0)
+        if not after_restart or space >= SPACE_RETRIES:
+            return None
+        project.settings = {**config, "auto_mix_space_retries": space + 1}
+    elif retries >= MIX_RETRIES:
+        return None
+    else:
+        project.settings = {**config, "auto_mix_retries": retries + 1}
     await session.commit()
     service = AudioProductionService(session, settings=settings)
     try:
@@ -223,6 +242,24 @@ async def retry_failed_mixes(database: Database, settings: Settings) -> list[str
         return []
     retried: list[str] = []
     async with database.session_factory() as session:
+        # First give back what failed mixes left on the disk, so the retries have room.
+        from app.audio import reclaim
+        from app.audio.storage import build_audio_asset_storage
+
+        storage = build_audio_asset_storage(settings)
+        try:
+            report = await reclaim.reclaim_mix_storage(session, storage)
+            if report["files"]:
+                logger.info(
+                    "audio_storage_reclaimed files=%s freed_mb=%s",
+                    report["files"],
+                    report["freed_bytes"] // 1_000_000,
+                )
+        except Exception:
+            logger.exception("audio_storage_reclaim_failed")
+            await session.rollback()
+        finally:
+            await storage.close()
         projects = list(
             (
                 await session.scalars(select(AudioProject).where(AudioProject.status == "failed"))
@@ -241,7 +278,7 @@ async def retry_failed_mixes(database: Database, settings: Settings) -> list[str
             )
             if active:
                 continue
-            job_id = await _retry_mix(session, settings, project)
+            job_id = await _retry_mix(session, settings, project, after_restart=True)
             if job_id:
                 retried.append(job_id)
     return retried

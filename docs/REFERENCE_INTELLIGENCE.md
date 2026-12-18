@@ -215,8 +215,9 @@ asset metadata (`relevance`). The run notes say how many pictures were turned do
 
 Limits: CLIP judges what a picture looks like, not whether it is the right date, place
 or person; a 2023 Icelandic eruption passes for "the volcano erupted". It is a filter
-against unrelated pictures, not a fact check. The model (about 600 MB) downloads once to
-`<visual_storage_root>/models`. Set `VISUAL_CLIP_CHECK=false` to fall back to the
+against unrelated pictures, not a fact check. The model (about 600 MB) is kept on the
+container's own disk (`/tmp/neuro-models`), not the asset volume, and downloads again
+after a deploy. Set `VISUAL_CLIP_CHECK=false` to fall back to the
 archive record's words (at least a quarter of the sentence's content words).
 
 ## Audio "failed" after auto-approval (fixed)
@@ -228,3 +229,22 @@ allowed programme instead. Failed autopilot mixes retry up to twice, including o
 when the audio worker starts, so projects that failed before the fix re-mix after
 deploy. Pocket TTS now loads its model once per process instead of per narration job,
 which had pushed the API container to an out-of-memory kill.
+
+### Second cause: the storage volume filled up
+
+After the cap fix, the mix still failed with `[Errno 28] No space left on device`. A mix
+saves a master and one stem per track as PCM (about 17 MB a minute each), and each file
+was kept as soon as it was written, so every failed mix left its stems behind. Seven
+failures took the 5 GB volume to 4.3 GB.
+
+- A failed mix now deletes what it saved (`app/audio/reclaim.py`).
+- At start-up, and before any mix that would not fit, outputs of failed mixes and stems
+  of mixes a newer one replaced are removed. A project's current master, and older
+  masters, are never removed.
+- A mix checks the free space first and fails with a plain message if it cannot fit.
+- A mix that failed for space is retried at start-up (at most three times), after the
+  clean-up.
+- Audio Studio shows "The final audio mix failed" with the reason and a "Mix again"
+  button instead of "Mixing the final audio now".
+
+A 14-minute video needs about 1 GB per mix, so a 5 GB volume holds only a few projects.

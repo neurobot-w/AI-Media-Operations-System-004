@@ -130,9 +130,10 @@ def create_app(
             # run does not wait for the download.
             from app.visual import relevance
 
-            if relevance.enabled():
-                cache = f"{runtime_settings.visual_storage_root.rstrip('/')}/models"
-                asyncio.get_running_loop().run_in_executor(None, relevance.warm, cache)
+            # warm() also removes the copy an earlier release kept on the asset volume.
+            asyncio.get_running_loop().run_in_executor(
+                None, relevance.warm, runtime_settings.visual_storage_root
+            )
         video_worker_task: asyncio.Task[None] | None = None
         if runtime_settings.video_worker_enabled:
             video_worker_task = asyncio.create_task(

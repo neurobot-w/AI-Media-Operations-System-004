@@ -14,7 +14,6 @@ import asyncio
 import hashlib
 import re
 import uuid
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -66,8 +65,8 @@ def _keywords(*texts: str, limit: int = 5) -> str:
 
 
 def _model_cache(service: VisualProductionService) -> str:
-    """Model weights live on the volume, so a restart does not download them again."""
-    return str(Path(service.settings.visual_storage_root).expanduser() / "models")
+    """Model weights live on the container's disk, not the small asset volume."""
+    return relevance.cache_root()
 
 
 def _first_sentence(text: str, max_chars: int = 140) -> str:
