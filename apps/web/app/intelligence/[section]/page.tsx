@@ -20,6 +20,7 @@ const sections = new Set([
   "publishing",
   "growth",
   "reference",
+  "storage",
   "runs",
   "settings",
 ]);
