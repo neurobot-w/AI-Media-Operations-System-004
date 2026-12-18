@@ -13,7 +13,7 @@ WORKDIR /app
 # on-screen text in reference analysis. Installed before the pip
 # layer so requirements.lock changes keep this layer cached.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core tesseract-ocr \
+    && apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core tesseract-ocr blender \
     && rm -rf /var/lib/apt/lists/*
 
 RUN addgroup --system app && adduser --system --ingroup app app

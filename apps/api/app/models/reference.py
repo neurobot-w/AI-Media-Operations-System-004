@@ -96,6 +96,24 @@ class ReferenceAnalysisJob(Base):
     )
 
 
+class WorkerHeartbeat(Base):
+    """One row per running background worker, refreshed while it is alive."""
+
+    __tablename__ = "worker_heartbeats"
+    __table_args__ = (Index("ix_worker_heartbeats_kind", "kind", "last_seen_at"),)
+
+    worker_id: Mapped[str] = mapped_column(String(120), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(40), nullable=False)
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    last_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    current_job_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    info: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+
+
 class StyleProfile(Base):
     """A versioned production profile. Only approved versions drive production."""
 

@@ -134,6 +134,8 @@ class ArchiveOrgVideoSearch:
 
     name = "internet_archive"
     endpoint = "https://archive.org/advancedsearch.php"
+    scope = ""
+    free = _FREE_LICENCES
 
     def __init__(self, timeout: float = 12) -> None:
         self.timeout = timeout
@@ -146,7 +148,8 @@ class ArchiveOrgVideoSearch:
             response = await client.get(
                 self.endpoint,
                 params={
-                    "q": f"({words}) AND mediatype:movies AND licenseurl:(*publicdomain*)",
+                    "q": f"({words}) AND mediatype:movies AND licenseurl:(*publicdomain*)"
+                    + self.scope,
                     "fl[]": ["identifier", "title", "description", "licenseurl", "creator"],
                     "rows": max(limit, 4),
                     "output": "json",
@@ -158,7 +161,7 @@ class ArchiveOrgVideoSearch:
             for doc in docs[:limit]:
                 identifier = str(doc.get("identifier") or "")
                 licence = str(doc.get("licenseurl") or "")
-                if not identifier or not any(tag in licence for tag in _FREE_LICENCES):
+                if not identifier or not any(tag in licence for tag in self.free):
                     continue
                 try:
                     meta = (await client.get(f"https://archive.org/metadata/{identifier}")).json()
@@ -195,6 +198,18 @@ class ArchiveOrgVideoSearch:
                     )
                 )
             return output
+
+
+class PrelingerVideoSearch(ArchiveOrgVideoSearch):
+    """The Prelinger Archives on the Internet Archive: industrial and educational film.
+
+    Same licence rule as the general search: only items marked public domain or CC0.
+    """
+
+    name = "prelinger_archives"
+    scope = " AND collection:prelinger"
+    # The collection uses Creative Commons' older "Public Domain Dedication" deed.
+    free = (*_FREE_LICENCES, "licenses/publicdomain")
 
 
 class CommonsVideoSearch:
@@ -264,7 +279,7 @@ class FootageSearch:
 
     def __init__(self, sources: list[Any] | None = None, *, pixabay_api_key: str = "") -> None:
         self.sources = sources if sources is not None else [
-            NasaVideoSearch(), ArchiveOrgVideoSearch(), CommonsVideoSearch()
+            NasaVideoSearch(), ArchiveOrgVideoSearch(), PrelingerVideoSearch(), CommonsVideoSearch()
         ]  # fmt: skip
         if sources is None and pixabay_api_key.strip():
             from app.visual.pixabay import PixabayVideoSearch

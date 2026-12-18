@@ -1,0 +1,132 @@
+# Section production
+
+The documentary is produced one section at a time. A section is a fixed, frame-accurate window of
+the film (20 seconds = 600 frames at 30 fps by default; 10, 15, 30 or a custom 5–120 seconds can be
+chosen per production). Each section is researched, sourced, voiced, scored and rendered, then
+waits for a person. Nothing after a section is made until that section is approved.
+
+Code: `apps/api/app/sections/`, routes in `apps/api/app/api/routes/sections.py`, tables in
+`apps/api/app/models/sections.py`, screen in `apps/web/components/section-production-studio.tsx`.
+
+## Workflow
+
+1. **Create a production** from an approved script version (or pasted narration), a section length
+   and a narration voice. The whole-film music plan is made once, from the script.
+2. **Section 001 is produced** by the section worker:
+
+   | State | What happens |
+   | --- | --- |
+   | `planned` | waiting for a worker |
+   | `researching` | narration for the sentences in this window is synthesised (whole sentences, so a sentence that crosses a section boundary is spoken once and continues in the next section) and word times are measured by speech recognition |
+   | `sourcing_assets` | several queries per shot across the archive connectors; every candidate is ranked, rights-checked and identity-checked; the chosen files are downloaded and hashed |
+   | `generating_assets` | Blender renders the 3D shot when the storyboard asked for one |
+   | `generating_narration` | the section's narration stem is cut from the continuous narration |
+   | `designing_audio` | music (by emotional purpose, including silence), effects on visual events, ambience; four separate stems plus a mix |
+   | `composing` | the storyboard is built: one shot per beat with frames, word alignment, assets, camera, transitions, evidence and rights |
+   | `rendering_preview` | picture rendered at exactly the section's frame count and joined to the mix |
+   | `automated_quality_check` | frame count, black frames, levels, peaks, rights, identity, repeated assets, continuity with the previous section, style comparison |
+   | `awaiting_human_review` | the section waits for **APPROVE SECTION** or **REQUEST REVISION** |
+   | `approved` | locked; the next section row is created and starts |
+
+   Failure states are `asset_failed`, `audio_failed`, `render_failed` and `cancelled`. A failure is
+   retried up to three times with a growing delay (20 s, 40 s, … capped at 10 minutes); **Retry
+   now** in the Studio skips the wait.
+3. **Request revision** makes a new version; older versions are kept and can be compared side by
+   side. Instructions are read for known directions ("no music", "replace the pictures", "slower",
+   "no 3D", "add a 3D shot", …). Anything not understood is shown as *not applied* rather than
+   silently ignored.
+4. **Approving a version that has failing checks** requires ticking an explicit acknowledgement.
+5. **Reopening an approved section** marks every later section `continuity_stale` and puts the
+   production back to `in_production`.
+6. When the last section is approved the film is **assembled**: section pictures are joined
+   without re-encoding gaps, the section mixes are joined and mastered in one loudness pass, and
+   the whole film is checked. It then waits for **APPROVE FINAL DOCUMENTARY**.
+
+## Continuity
+
+Each approved version stores a continuity snapshot: its last frames, palette and brightness, the
+music cue and position on the film's clock, the tail of any effect still ringing, the assets
+already shown, the last 3D template, and where the narration stopped. The next section opens from
+that snapshot: the music bed continues on the same clock, a ringing effect finishes, an asset is
+not shown twice, and the first shot is checked against the previous section's last frame.
+
+## Visual research and rights
+
+Connectors queried (no key needed): Wikimedia Commons, Openverse, Library of Congress, The Met,
+Art Institute of Chicago, NASA Images, Internet Archive, Prelinger Archives (film). With a key:
+Smithsonian Open Access (`SMITHSONIAN_API_KEY`), Pixabay (`PIXABAY_API_KEY`). YouTube is never
+scraped. Freesound is not used: its API terms are non-commercial.
+
+For every candidate the record keeps: provider, source page, file URL, creator, licence name and
+URL, attribution text, commercial-use status, asset type (archival / contemporary / stock
+photograph or footage, 3D generated), file hash, dimensions, download time, the query that found
+it, and why it was or was not used.
+
+Two separate checks:
+
+- **Relevance** — does the source record (and, when the CLIP model is installed, the picture
+  itself) match the sentence?
+- **Identity** — does the *source record* name the person or place the narration names?
+  Resemblance is never treated as evidence. Statuses: `identity_confirmed_by_source_record`,
+  `identity_partially_confirmed`, `identity_unverified`, `generated_illustration_not_evidence`.
+
+The rights gate refuses anything without a source page and a stated licence, and any licence
+status the policy does not allow. Narration set before 1950 is not illustrated with present-day
+footage. A real, verified picture of the subject beats a 3D illustration of it; the globe is kept
+because it explains distance rather than standing in for a photograph. No likeness of a real
+person is generated.
+
+## 3D
+
+`app/visual/blender3d.py` drives a real Blender process (`blender -b -P blender_scene.py`) with six
+procedural templates: globe (real coastline data), terrain, city, factory, crowd (anonymous
+silhouettes) and historical environment. The render record (engine, Blender version, samples,
+scale, frame step, timings) is stored on the asset. If Blender is not installed the shot is made
+in 2D and the section's quality report says so (`blender_missing`); it is never skipped silently.
+
+Rendering is CPU Cycles. Defaults (`SECTIONS_BLENDER_SAMPLES=12`, `SECTIONS_BLENDER_SCALE=0.5`,
+`SECTIONS_BLENDER_FRAME_STEP=2`) took about five minutes for a 5.5-second shot on 8 shared CPUs.
+
+## Audio
+
+Stems per section: `narration.wav`, `music.wav`, `sfx.wav`, `ambience.wav`, and `mix.wav`.
+The music is the application's own synthesised bed, chosen per cue by emotional purpose; a cue can
+be silence. It is not a licensed music library. Mastering targets are unchanged.
+
+The narration voice is the one selected for the production; the default is Pocket TTS `george`.
+The Studio's **Audition** button plays a sample of any configured voice before a production starts.
+
+## Files
+
+Under `SECTIONS_STORAGE_ROOT` (default `.data/sections`, on the API volume):
+
+```
+<production>/narration/…            continuous narration takes
+<production>/assets/…               downloaded source files (content-addressed)
+<production>/sections/001/v1/…      picture.mp4, preview.mp4, stems, continuity frames
+<production>/final/…                assembled film
+<production>/exports/               section_storyboards.json, section_assets.json,
+                                    section_audio_cues.json, section_continuity.json,
+                                    section_quality_report.json, asset_rights_manifest.json
+```
+
+**Remove superseded versions** deletes the files of versions that are neither current nor
+approved. Approved versions and the final film are never removed.
+
+## Worker and diagnostics
+
+The section worker runs inside the API process (`SECTIONS_WORKER_ENABLED`, on by default outside
+tests) because the API service owns the only volume. Jobs are claimed with an atomic update, hold a
+lease, and send heartbeats; a section whose worker died is reclaimed when the lease runs out.
+`GET /api/v1/sections/diagnostics` (shown in the Studio) reports the worker, the queue, Blender,
+the narration engines and which source connectors are active. When sections are queued and no
+worker is alive the Studio says "Waiting for a worker".
+
+## Limits to know about
+
+- The reference-style comparison in the section quality report compares storyboard measurements
+  (shot lengths, shot kinds, caption sizes) with the approved profile. It is not a frame-by-frame
+  comparison of the render with the reference.
+- One section renders at a time, inside the API process. Blender and FFmpeg compete with API
+  requests for CPU. A dedicated worker service needs shared object storage first.
+- Not built: connectors for NYPL, DVIDS, NARA, NOAA, USGS, NPS, Pexels and Unsplash.

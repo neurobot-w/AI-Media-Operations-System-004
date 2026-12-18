@@ -1,0 +1,231 @@
+import { ApiError } from "@/lib/api";
+
+// Types mirroring /api/v1/sections responses.
+
+export interface Finding {
+  code: string;
+  severity: "fail" | "warn" | string;
+  area: string;
+  message: string;
+  fix: string;
+}
+
+export interface SectionRow {
+  id: string;
+  index: number;
+  number: number;
+  start_frame: number;
+  end_frame: number;
+  frames: number;
+  start_seconds: number;
+  end_seconds: number;
+  status: string;
+  stage: string;
+  progress: number;
+  current_version: number;
+  approved_version: number | null;
+  locked: boolean;
+  is_last: boolean;
+  continuity_stale: boolean;
+  pending_instructions: string;
+  attempt_count: number;
+  max_attempts: number;
+  next_attempt_at: string | null;
+  worker: string | null;
+  error_message: string | null;
+}
+
+export interface Shot {
+  shot_id: string;
+  number: number;
+  kind: string;
+  start_frame: number;
+  end_frame: number;
+  frames: number;
+  start_seconds: number;
+  end_seconds: number;
+  script_context: Record<string, unknown>;
+  narration: string;
+  word_timing: string;
+  visual_concept: string;
+  asset_requirement: unknown;
+  search_plan: unknown;
+  assets: { asset_id: string; title: string; provider: string; licence_name?: string }[];
+  composition: unknown;
+  camera: unknown;
+  motion_graphics: unknown;
+  lighting: unknown;
+  colour_grade: unknown;
+  sound_effects: unknown;
+  transition_in: string;
+  transition_out: string;
+  evidence: unknown;
+  rights: unknown;
+  three_d_requested?: unknown;
+}
+
+export interface SectionAsset {
+  asset_id: string;
+  segment?: number;
+  media_kind: string;
+  asset_type: string;
+  provider: string;
+  title: string;
+  creator?: string;
+  source_url: string;
+  licence_name: string;
+  licence_url?: string;
+  attribution?: string;
+  rights_status: string;
+  commercial_use: string;
+  verification_status: string;
+  verification_notes?: string;
+  selected: boolean;
+  rejected_reason: string;
+  storage_key?: string;
+  sha256?: string;
+  width?: number;
+  height?: number;
+  render?: Record<string, unknown>;
+}
+
+export interface SectionVersion {
+  id: string;
+  version: number;
+  status: string;
+  instructions: string;
+  preview_key: string | null;
+  stems: Record<string, string>;
+  quality: {
+    passed?: boolean;
+    score?: number;
+    fail_count?: number;
+    warn_count?: number;
+    findings?: Finding[];
+    style?: { profile?: string; dimensions?: { dimension: string; status: string; note: string; fix: string }[]; note?: string } | null;
+  };
+  storyboard?: { shots: Shot[]; directives?: { understood?: string[]; not_interpreted?: string }; frames: number; fps: number };
+  assets?: SectionAsset[];
+  audio_cues?: {
+    music?: Record<string, unknown>[];
+    sfx?: Record<string, unknown>[];
+    sfx_not_placed?: Record<string, unknown>[];
+    ambience?: Record<string, unknown>[];
+    levels?: Record<string, unknown>;
+    narration?: { voice?: Record<string, unknown> };
+  };
+  continuity?: Record<string, unknown>;
+  continuity_in?: Record<string, unknown>;
+}
+
+export interface SectionDetail extends SectionRow {
+  versions: SectionVersion[];
+  current: SectionVersion | null;
+}
+
+export interface Production {
+  id: string;
+  title: string;
+  status: string;
+  section_seconds: number;
+  section_frames: number;
+  fps: number;
+  estimated_sections: number;
+  estimated_seconds: number;
+  duration_seconds: number | null;
+  sections_created: number;
+  sections_approved: number;
+  final_key: string | null;
+  deliverable: boolean;
+  error_message: string | null;
+  voice?: { provider?: string; voice_id?: string; source?: string };
+  style_profile?: { id: string; name: string; version: number } | null;
+  final_report?: { passed?: boolean; findings?: Finding[]; measurements?: Record<string, unknown> };
+  sections?: SectionRow[];
+  events?: { action: string; section: number | null; version: number | null; note: string; actor: string; at: string }[];
+}
+
+export interface Comparison {
+  a: { version: number; preview_key: string | null; instructions: string };
+  b: { version: number; preview_key: string | null; instructions: string };
+  changes: string[];
+  assets_added: string[];
+  assets_removed: string[];
+}
+
+export interface SectionDiagnostics {
+  worker: { online: boolean; message: string; workers: { worker_id: string; last_seen_at: string | null }[] };
+  queue: { waiting: number; working: number; awaiting_review: number; failed: number; waiting_for_worker: boolean };
+  blender: { installed: boolean; version: string | null; templates: string[] };
+  narration: {
+    default: { provider: string; voice_id: string; source: string };
+    engines: { provider: string; configured: boolean; voices: { voice_id: string; label: string }[] }[];
+  };
+  providers: { provider: string; status: string; note: string }[];
+  storage: { free_bytes: number; total_bytes: number; low_space: boolean };
+}
+
+const BASE = "/api/backend/api/v1/sections";
+
+async function call<T>(path: string, init?: RequestInit): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(`${BASE}${path}`, {
+      ...init,
+      cache: "no-store",
+      headers: { ...(init?.body ? { "Content-Type": "application/json" } : {}), ...init?.headers },
+    });
+  } catch {
+    throw new ApiError("The dashboard could not reach the production API.", 0, {});
+  }
+  const payload = (await response.json().catch(() => ({}))) as {
+    detail?: string | { message?: string } | { msg?: string }[];
+    error?: { message?: string };
+  };
+  if (!response.ok) {
+    const detail =
+      typeof payload.detail === "string"
+        ? payload.detail
+        : Array.isArray(payload.detail)
+          ? payload.detail[0]?.msg
+          : payload.detail?.message;
+    throw new ApiError(payload.error?.message ?? detail ?? "The request could not be completed.", response.status, {});
+  }
+  return payload as T;
+}
+
+const post = <T,>(path: string, body: unknown = {}) => call<T>(path, { method: "POST", body: JSON.stringify(body) });
+
+export function sectionFileUrl(key: string): string {
+  return `${BASE}/files/${key.split("/").map(encodeURIComponent).join("/")}`;
+}
+
+export const sectionsApi = {
+  diagnostics: () => call<SectionDiagnostics>("/diagnostics"),
+  scripts: () => call<{ scripts: { version_id: string; title: string; version_number: number }[] }>("/scripts"),
+  productions: () => call<{ productions: Production[] }>("/productions"),
+  production: (id: string) => call<Production>(`/productions/${id}`),
+  create: (body: {
+    title: string;
+    script_text?: string;
+    script_version_id?: string;
+    section_seconds: number;
+    voice?: { provider: string; voice_id: string };
+    creative_brief?: Record<string, unknown>;
+  }) => post<Production>("/productions", body),
+  section: (id: string) => call<SectionDetail>(`/sections/${id}`),
+  compare: (id: string, a: number, b: number) => call<Comparison>(`/sections/${id}/compare?a=${a}&b=${b}`),
+  approve: (id: string, acknowledge: boolean, note = "") =>
+    post<SectionDetail>(`/sections/${id}/approve`, { note, acknowledge_failures: acknowledge }),
+  revise: (id: string, instructions: string, overrides: Record<string, unknown> = {}) =>
+    post<SectionDetail>(`/sections/${id}/revision`, { instructions, overrides }),
+  retry: (id: string) => post<SectionDetail>(`/sections/${id}/retry`),
+  cancel: (id: string) => post<SectionDetail>(`/sections/${id}/cancel`),
+  approveFinal: (id: string, acknowledge: boolean) =>
+    post<Production>(`/productions/${id}/approve-final`, { note: "", acknowledge_failures: acknowledge }),
+  assemble: (id: string) => post<Production>(`/productions/${id}/assemble`),
+  cleanup: (id: string) => post<{ versions_removed: number; bytes_freed: number }>(`/productions/${id}/cleanup`),
+  audition: (voice: { provider: string; voice_id: string }) =>
+    post<{ id: string; status: string; key?: string; error?: string }>("/voices/audition", { voice }),
+  auditionStatus: (id: string) => call<{ id: string; status: string; key?: string; error?: string }>(`/voices/audition/${id}`),
+};

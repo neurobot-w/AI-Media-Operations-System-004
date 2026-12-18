@@ -13,10 +13,13 @@ renders in the unchanged house style.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import hashlib
 import json
+import logging
 import re
+import shutil
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -35,6 +38,7 @@ from app.models import (
     StyleProfile,
     VisualProject,
 )
+from app.models.reference import WorkerHeartbeat
 from app.reference import analyzer as az
 from app.reference import pipeline
 from app.reference import profile as profiles
@@ -53,8 +57,15 @@ ARTIFACT_FILES = {
     "reference_style_bible.md",
     "documentary_style_profile.yaml",
     "timeline.png",
+    "reference_shots.json",
+    "reference_transcript.json",
+    "reference_audio_events.json",
+    "reference_av_timeline.json",
 }
 _SAFE = re.compile(r"^[A-Za-z0-9_.-]+$")
+
+
+logger = logging.getLogger(__name__)
 
 
 class ReferenceNotFound(LookupError):
@@ -105,9 +116,51 @@ def video_out(video: ReferenceVideo) -> dict[str, Any]:
     }
 
 
+# The ten stages a reference passes through, with the share of the work each one is.
+# Progress inside a stage comes from real counts (frames decoded, audio seconds
+# transcribed); stages whose length cannot be known ahead are weighted.
+STAGES: tuple[tuple[str, str, float], ...] = (
+    ("probe", "Reading media metadata", 0.02),
+    ("validate", "Validating video and audio", 0.03),
+    ("frames", "Extracting visual frames", 0.40),
+    ("shots", "Detecting shots and scenes", 0.05),
+    ("captions", "Analysing visual style", 0.14),
+    ("transcript", "Transcribing narration", 0.18),
+    ("audio", "Analysing music and sound effects", 0.08),
+    ("sync", "Aligning audio and visuals", 0.04),
+    ("profile", "Creating the style profile", 0.03),
+    ("save", "Saving and validating final analysis artifacts", 0.03),
+)
+
+
+def overall_progress(stage: str, fraction: float) -> tuple[str, float]:
+    """Map a stage key and its own 0..1 fraction to (label, overall 0..1)."""
+    done = 0.0
+    for key, label, weight in STAGES:
+        if key == stage:
+            return label, round(done + weight * max(0.0, min(fraction, 1.0)), 4)
+        done += weight
+    return stage, 0.0
+
+
+def display_state(job: ReferenceAnalysisJob) -> str:
+    """The state the dashboard shows; upload states live on the browser side."""
+    if job.status == "queued":
+        return "retry_pending" if job.attempt_count else "analysis_queued"
+    return {
+        "running": "analysis_running",
+        "succeeded": "completed",
+        "failed": "analysis_failed",
+        "cancelled": "cancelled",
+    }.get(job.status, job.status)
+
+
 def job_out(job: ReferenceAnalysisJob) -> dict[str, Any]:
     return {
         "id": str(job.id),
+        "state": display_state(job),
+        "locked_by": job.locked_by,
+        "next_attempt_at": _iso(job.available_at) if job.status == "queued" else None,
         "reference_video_id": str(job.reference_video_id),
         "status": job.status,
         "stage": job.stage,
@@ -208,7 +261,9 @@ class ReferenceService:
             session.add(row)
             await session.commit()
             await session.refresh(row)
-        return video_out(row)
+        out = video_out(row)
+        out["storage"] = await self.mirror_source(row.storage_key, size)
+        return out
 
     async def list_videos(self) -> list[dict[str, Any]]:
         async with self.database.session_factory() as session:
@@ -232,11 +287,26 @@ class ReferenceService:
         video_id: uuid.UUID,
         *,
         start: float = 0.0,
-        end: float | None = 300.0,
+        end: float | None = None,
         options: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         async with self.database.session_factory() as session:
             video = await self._video(session, video_id)
+            # One analysis per reference and interval at a time: a double click or a
+            # retried request returns the job that is already waiting or running.
+            active = (
+                await session.scalars(
+                    select(ReferenceAnalysisJob).where(
+                        ReferenceAnalysisJob.reference_video_id == video_id,
+                        ReferenceAnalysisJob.status.in_(("queued", "running")),
+                    )
+                )
+            ).all()
+            for existing in active:
+                if abs(existing.start_seconds - float(start)) < 0.01 and (
+                    existing.end_seconds == (float(end) if end is not None else None)
+                ):
+                    return job_out(existing)
             if video.input_kind != "video":
                 raise ReferenceConflict("Only uploaded videos can be re-analysed.")
             duration = float((video.probe or {}).get("duration_seconds") or 0)
@@ -256,6 +326,7 @@ class ReferenceService:
                     "url_offset_seconds": video.url_offset_seconds,
                 },
                 available_at=utc_now(),
+                max_attempts=self.settings.reference_max_attempts,
             )
             session.add(job)
             await session.commit()
@@ -462,15 +533,182 @@ class ReferenceService:
                 job.status, job.stage, job.completed_at = "cancelled", "cancelled", utc_now()
             elif retryable and job.attempt_count < job.max_attempts:
                 job.status, job.stage = "queued", "retry scheduled"
-                job.available_at = utc_now() + timedelta(seconds=30 * job.attempt_count)
+                # Exponential backoff: 30 s, 60 s, 120 s ... capped at 15 minutes.
+                delay = min(30 * 2 ** max(job.attempt_count - 1, 0), 900)
+                job.available_at = utc_now() + timedelta(seconds=delay)
             else:
                 job.status, job.stage, job.completed_at = "failed", "failed", utc_now()
             await session.commit()
 
     async def source_path(self, job: ReferenceAnalysisJob) -> Path:
+        """The reference file for a job, found by its storage key.
+
+        The key is looked up on this machine first; when the file is not here (a
+        worker on another machine) it is fetched from object storage into a cache.
+        """
         async with self.database.session_factory() as session:
             video = await self._video(session, job.reference_video_id)
-            return self.root / video.storage_key
+            key = video.storage_key
+        local = self.root / key
+        if local.is_file():
+            return local
+        store = self.object_store()
+        if store is not None:
+            try:
+                data = await store.read(f"reference/{key}")
+            except Exception:  # noqa: BLE001 - reported as a missing source below
+                return local
+            local.parent.mkdir(parents=True, exist_ok=True)
+            local.write_bytes(data)
+        return local
+
+    def object_store(self) -> Any | None:
+        """S3-compatible storage for reference sources, when configured."""
+        s = self.settings
+        endpoint = s.reference_s3_endpoint_url.strip() or s.visual_s3_endpoint_url.strip()
+        bucket = s.reference_s3_bucket.strip() or s.visual_s3_bucket.strip()
+        key_id = (
+            s.reference_s3_access_key_id.get_secret_value()
+            or s.visual_s3_access_key_id.get_secret_value()
+        )
+        secret = (
+            s.reference_s3_secret_access_key.get_secret_value()
+            or s.visual_s3_secret_access_key.get_secret_value()
+        )
+        if not all((endpoint, bucket, key_id, secret)):
+            return None
+        from app.visual.storage import S3CompatibleAssetStorage
+
+        region = s.reference_s3_region if s.reference_s3_bucket.strip() else s.visual_s3_region
+        return S3CompatibleAssetStorage(
+            endpoint_url=endpoint,
+            bucket=bucket,
+            region=region,
+            access_key_id=key_id,
+            secret_access_key=secret,
+            timeout_seconds=300,
+        )
+
+    async def mirror_source(self, storage_key: str, size: int) -> str:
+        """Copy an uploaded reference to object storage. Returns what happened."""
+        store = self.object_store()
+        if store is None:
+            return "local_only"
+        if size > self.settings.reference_s3_mirror_max_bytes:
+            return "too_large_for_mirror"
+        try:
+            data = await asyncio.to_thread((self.root / storage_key).read_bytes)
+            await store.put(f"reference/{storage_key}", data, "video/mp4")
+        except Exception as exc:  # noqa: BLE001 - the local copy still works
+            logger.warning("reference_mirror_failed: %s", type(exc).__name__)
+            return "mirror_failed"
+        return "mirrored"
+
+    # ------------------------------------------------------------------ workers
+
+    async def worker_beat(
+        self, worker_id: str, *, job_id: uuid.UUID | None = None, info: dict[str, Any] | None = None
+    ) -> None:
+        """Record that a worker is alive (and what it is working on)."""
+        now = utc_now()
+        async with self.database.session_factory() as session:
+            row = await session.get(WorkerHeartbeat, worker_id)
+            if row is None:
+                row = WorkerHeartbeat(worker_id=worker_id, kind="reference", started_at=now)
+                session.add(row)
+            row.last_seen_at = now
+            row.current_job_id = str(job_id) if job_id else None
+            if info is not None:
+                row.info = info
+            await session.commit()
+
+    async def worker_gone(self, worker_id: str) -> None:
+        async with self.database.session_factory() as session:
+            row = await session.get(WorkerHeartbeat, worker_id)
+            if row is not None:
+                await session.delete(row)
+                await session.commit()
+
+    async def diagnostics(self) -> dict[str, Any]:
+        """What the diagnostic screen shows: worker, queue, storage and tools."""
+        now = utc_now()
+        stale = timedelta(seconds=self.settings.reference_worker_stale_seconds)
+        async with self.database.session_factory() as session:
+            beats = (
+                await session.scalars(
+                    select(WorkerHeartbeat)
+                    .where(WorkerHeartbeat.kind == "reference")
+                    .order_by(WorkerHeartbeat.last_seen_at.desc())
+                )
+            ).all()
+            jobs = (
+                await session.scalars(
+                    select(ReferenceAnalysisJob)
+                    .order_by(ReferenceAnalysisJob.updated_at.desc())
+                    .limit(200)
+                )
+            ).all()
+        workers = [
+            {
+                "worker_id": b.worker_id,
+                "online": (now - (_aware(b.last_seen_at) or now)) <= stale,
+                "last_heartbeat": _iso(b.last_seen_at),
+                "started_at": _iso(b.started_at),
+                "current_job_id": b.current_job_id,
+            }
+            for b in beats
+        ]
+        online = [w for w in workers if w["online"]]
+        queued = [j for j in jobs if j.status == "queued"]
+        running = [j for j in jobs if j.status == "running"]
+        done = [j for j in jobs if j.status == "succeeded"]
+        failed = [j for j in jobs if j.status == "failed"]
+        usage = shutil.disk_usage(self.root if self.root.exists() else Path("."))
+        writable = True
+        try:
+            self.root.mkdir(parents=True, exist_ok=True)
+            probe_file = self.root / ".write-check"
+            probe_file.write_text("ok")
+            probe_file.unlink()
+        except OSError:
+            writable = False
+        store = self.object_store()
+        return {
+            "worker": {
+                "online": bool(online),
+                "enabled_in_api": (
+                    self.settings.reference_worker_enabled
+                    if self.settings.reference_worker_enabled is not None
+                    else self.settings.environment != "test"
+                ),
+                "last_heartbeat": workers[0]["last_heartbeat"] if workers else None,
+                "workers": workers[:5],
+                "message": (
+                    "The analysis worker is running."
+                    if online
+                    else "No analysis worker is running. Queued references wait until one starts."
+                ),
+            },
+            "queue": {
+                "queued": len(queued),
+                "running": len(running),
+                "failed": len(failed),
+                "waiting_for_worker": bool(queued) and not online,
+                "current": job_out(running[0]) if running else None,
+            },
+            "last_success": job_out(done[0]) if done else None,
+            "last_failure": job_out(failed[0]) if failed else None,
+            "storage": {
+                "kind": "s3+local" if store is not None else "local",
+                "root": str(self.root),
+                "writable": writable,
+                "free_bytes": usage.free,
+                "total_bytes": usage.total,
+                "low_space": usage.free < 1_000_000_000,
+            },
+            "tools": az.capabilities(),
+            "stages": [{"key": k, "label": label, "weight": w} for k, label, w in STAGES],
+        }
 
     # ---------------------------------------------------------------- artifacts
 
@@ -578,6 +816,74 @@ class ReferenceService:
                 continue
             made.append(await self.import_profile(data, notes=f"Bundled profile {path.name}."))
         return made
+
+    async def build_style_bible(
+        self, profile_ids: list[uuid.UUID], *, name: str = "neuro-documentary"
+    ) -> dict[str, Any]:
+        """Combine analysed references into one two-layer bible (a new draft version)."""
+        from app.reference import bible as bibles
+
+        if not profile_ids:
+            raise ValueError("Choose at least one analysed reference.")
+        name = _slug(name) or "neuro-documentary"
+        async with self.database.session_factory() as session:
+            references = []
+            for profile_id in profile_ids:
+                row = await self._profile(session, profile_id)
+                if not (row.profile.get("observed") or {}).get("shots"):
+                    raise ValueError(f"Profile {row.name} v{row.version} has no measurements.")
+                title, missing = f"{row.name} v{row.version}", []
+                if row.analysis_job_id:
+                    job = await session.get(ReferenceAnalysisJob, row.analysis_job_id)
+                    if job is not None:
+                        video = await session.get(ReferenceVideo, job.reference_video_id)
+                        title = video.title if video else title
+                        manifest = pipeline.load_artifacts(self.job_dir(job.id)).get("manifest")
+                        missing = list((manifest or {}).get("missing_analyses") or [])
+                references.append(
+                    {
+                        "title": title,
+                        "profile": row.profile,
+                        "profile_id": str(row.id),
+                        "missing_analyses": missing,
+                    }
+                )
+            version = await self._next_version(session, name)
+            built = bibles.combine(references, name=name, version=version)
+            row = StyleProfile(
+                id=uuid.uuid4(),
+                name=name,
+                version=version,
+                status="draft",
+                profile=json.loads(json.dumps(built, default=str)),
+                notes="Style bible combined from " + ", ".join(r["title"] for r in references),
+            )
+            session.add(row)
+            await session.commit()
+            await session.refresh(row)
+            out = profile_out(row)
+        folder = self.root / "bibles" / str(row.id)
+
+        def write() -> None:
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "reference_style_bible.md").write_text(bibles.markdown(built))
+            (folder / "documentary_style_profile.json").write_text(json.dumps(built, indent=2))
+            (folder / "documentary_style_profile.yaml").write_text(profiles.to_yaml(built))
+
+        await asyncio.to_thread(write)
+        return out
+
+    async def bible_markdown(self, profile_id: uuid.UUID) -> str:
+        from app.reference import bible as bibles
+
+        async with self.database.session_factory() as session:
+            row = await self._profile(session, profile_id)
+            body = row.profile
+        if body.get("kind") == "style_bible":
+            return bibles.markdown(body)
+        if body.get("observed"):
+            return profiles.style_bible(body)
+        raise ReferenceConflict("This profile has no measurements to describe.")
 
     async def revise_profile(
         self, profile_id: uuid.UUID, changes: dict[str, Any], *, notes: str = ""

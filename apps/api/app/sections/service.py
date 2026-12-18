@@ -1,0 +1,1885 @@
+"""Section-by-section production: state machine, durable jobs, approval and assembly.
+
+One section is in production at a time. A section becomes claimable when it is
+``planned`` or ``revision_requested``; the worker leases it, walks it through the
+stages below and leaves it at ``awaiting_human_review``. Section N+1 does not exist
+until a person approves section N. The final film is assembled only when every
+section is approved, and is deliverable only after a person approves the film.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import shutil
+import subprocess
+import threading
+import uuid
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from sqlalchemy import and_, delete, or_, select, update
+
+from app.core.config import Settings
+from app.database.engine import Database
+from app.models import (
+    MediaAssetRecord,
+    ProductionSection,
+    SectionEvent,
+    SectionProduction,
+    SectionVersion,
+    StyleProfile,
+    WorkerHeartbeat,
+)
+from app.sections import audio as sound
+from app.sections import continuity, quality, render, storyboard
+from app.sections import script as scripts
+from app.sections.narration import RATE, NarrationTrack, Synth, read_wav, total_seconds, write_wav
+from app.sections.sourcing import DEFAULT_POLICY, Sourcing
+from app.sections.sourcing import period_year as sourcing_period
+from app.visual import blender3d, origins
+from app.visual.look import Look
+
+logger = logging.getLogger(__name__)
+
+STAGES: tuple[tuple[str, float, str], ...] = (
+    ("researching", 0.14, "Reading the script and speaking this section's narration"),
+    ("sourcing_assets", 0.20, "Searching archives, checking rights and identity"),
+    ("generating_assets", 0.18, "Rendering 3D and planning graphics"),
+    ("generating_narration", 0.04, "Cutting the narration to the section"),
+    ("designing_audio", 0.08, "Placing music, effects and ambience"),
+    ("composing", 0.04, "Mixing the stems"),
+    ("rendering_preview", 0.24, "Rendering the picture"),
+    ("automated_quality_check", 0.08, "Checking picture, sound, sync, rights and style"),
+)
+WORKING = {name for name, _, _ in STAGES}
+FAILED = {"render_failed", "asset_failed", "audio_failed"}
+CLAIMABLE = {"planned", "revision_requested"}
+TAIL_FRAMES = 75
+LEASE_SECONDS = 180
+
+
+class SectionError(Exception):
+    def __init__(self, message: str, status: int = 400) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+class StageFailed(Exception):
+    def __init__(self, status: str, category: str, message: str, retryable: bool = True) -> None:
+        super().__init__(message)
+        self.status, self.category, self.retryable = status, category, retryable
+
+
+def utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _aware(value: datetime | None) -> datetime | None:
+    return value if value is None or value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def _iso(value: datetime | None) -> str | None:
+    value = _aware(value)
+    return value.isoformat() if value else None
+
+
+def overall(stage: str, fraction: float) -> float:
+    done = 0.0
+    for name, weight, _ in STAGES:
+        if name == stage:
+            return round(done + weight * min(max(fraction, 0.0), 1.0), 4)
+        done += weight
+    return 1.0
+
+
+def section_out(row: ProductionSection, fps: int) -> dict[str, Any]:
+    return {
+        "id": str(row.id),
+        "production_id": str(row.production_id),
+        "index": row.index,
+        "number": row.index + 1,
+        "start_frame": row.start_frame,
+        "end_frame": row.end_frame,
+        "frames": row.end_frame - row.start_frame,
+        "start_seconds": round(row.start_frame / fps, 4),
+        "end_seconds": round(row.end_frame / fps, 4),
+        "status": row.status,
+        "stage": row.stage,
+        "progress": row.progress,
+        "current_version": row.current_version,
+        "approved_version": row.approved_version,
+        "locked": row.locked,
+        "is_last": row.is_last,
+        "continuity_stale": row.continuity_stale,
+        "pending_instructions": row.pending_instructions,
+        "attempt_count": row.attempt_count,
+        "max_attempts": row.max_attempts,
+        "next_attempt_at": _iso(row.available_at) if row.status in FAILED else None,
+        "worker": row.locked_by,
+        "error_category": row.error_category,
+        "error_message": row.error_message,
+        "updated_at": _iso(row.updated_at),
+    }
+
+
+def version_out(row: SectionVersion, full: bool = True) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "id": str(row.id),
+        "version": row.version,
+        "status": row.status,
+        "instructions": row.instructions,
+        "preview_key": row.preview_key,
+        "stems": row.stems,
+        "quality": row.quality
+        if full
+        else {k: row.quality.get(k) for k in ("passed", "score", "fail_count", "warn_count")},
+        "created_at": _iso(row.created_at),
+    }
+    if full:
+        out |= {
+            "storyboard": row.storyboard,
+            "assets": row.assets,
+            "audio_cues": row.audio_cues,
+            "continuity": row.continuity,
+            "continuity_in": row.continuity_in,
+            "renderer": row.renderer,
+        }
+    return out
+
+
+class SectionService:
+    def __init__(
+        self,
+        database: Database,
+        settings: Settings,
+        *,
+        synth: Synth | None = None,
+        sourcing: Sourcing | None = None,
+        align: bool = True,
+    ) -> None:
+        self.database = database
+        self.settings = settings
+        self.root = Path(settings.sections_storage_root)
+        self._synth = synth
+        self._sourcing = sourcing
+        self._sourcing_built = sourcing is not None
+        self.align = align
+        self._providers: dict[str, Any] | None = None
+        self._auditions: dict[str, dict[str, Any]] = {}
+        self._tasks: set[asyncio.Task[None]] = set()
+
+    # ------------------------------------------------------------------ helpers
+
+    def folder(self, production_id: uuid.UUID | str) -> Path:
+        return self.root / str(production_id)
+
+    def version_folder(self, production_id: Any, index: int, version: int) -> Path:
+        return self.folder(production_id) / "sections" / f"{index + 1:03d}" / f"v{version}"
+
+    def key(self, path: Path | str) -> str:
+        return str(Path(path).resolve().relative_to(self.root.resolve()))
+
+    def path(self, key: str) -> Path:
+        target = (self.root / key).resolve()
+        if not target.is_relative_to(self.root.resolve()):
+            raise SectionError("Not a production file.", 404)
+        return target
+
+    def sourcing(self) -> Sourcing | None:
+        if not self._sourcing_built:
+            self._sourcing_built = True
+            if self.settings.environment != "test":
+                from app.sections.sourcing import default_sourcing
+
+                self._sourcing = default_sourcing(self.settings)
+        return self._sourcing
+
+    def _tts(self) -> dict[str, Any]:
+        if self._providers is None:
+            from app.audio.providers import build_audio_providers
+
+            self._providers = build_audio_providers(self.settings)
+        return self._providers
+
+    def default_voice(self) -> dict[str, Any]:
+        from app.audio.autopilot import DEFAULT_NARRATOR
+
+        return {
+            "provider": "pocket",
+            "voice_id": DEFAULT_NARRATOR,
+            "source": "application default narrator (Pocket TTS)",
+        }
+
+    def voices(self) -> dict[str, Any]:
+        """Narration engines that can speak right now, with their voices."""
+        engines = []
+        if self._synth is not None:
+            engines.append({"provider": "injected", "configured": True, "voices": []})
+        else:
+            for name in ("pocket", "kokoro", "elevenlabs", "openai"):
+                provider = self._tts().get(name)
+                if provider is None:
+                    continue
+                listed = []
+                if name == "pocket":
+                    from app.audio.providers import POCKET_VOICES
+
+                    listed = [{"voice_id": v, "label": label} for v, label in POCKET_VOICES]
+                engines.append(
+                    {
+                        "provider": name,
+                        "configured": bool(getattr(provider, "configured", False)),
+                        "voices": listed,
+                    }
+                )
+        return {"default": self.default_voice(), "engines": engines}
+
+    async def speak(self, text: str, voice: dict[str, Any]) -> bytes:
+        """One sentence as 16-bit WAV bytes in the production's voice."""
+        if self._synth is not None:
+            return await self._synth(text, voice)
+        name = str(voice.get("provider") or "pocket")
+        provider = self._tts().get(name)
+        if provider is None or not getattr(provider, "configured", False):
+            raise StageFailed(
+                "audio_failed",
+                "narration_engine_unavailable",
+                f"The narration engine “{name}” is not configured on this service, so "
+                "nothing was spoken. Choose another voice or configure the engine.",
+                retryable=False,
+            )
+        result = await provider.synthesize(
+            text=text,
+            voice_id=str(voice.get("voice_id") or ""),
+            model_id=str(voice.get("model_id") or ""),
+            language=str(voice.get("language") or "en"),
+            parameters=dict(voice.get("parameters") or {}),
+        )
+        if "wav" in (result.content_type or ""):
+            return bytes(result.content)
+        return await asyncio.to_thread(_to_wav, bytes(result.content))
+
+    async def _event(
+        self, session: Any, production_id: Any, section: ProductionSection | None, action: str,
+        note: str = "", version: int | None = None, actor: str = "user",
+    ) -> None:  # fmt: skip
+        session.add(
+            SectionEvent(
+                production_id=production_id,
+                section_id=section.id if section else None,
+                version=version,
+                action=action,
+                note=note[:4000],
+                actor=actor[:120],
+            )
+        )
+
+    # ------------------------------------------------------------------- voices
+
+    async def request_audition(self, voice: dict[str, Any], text: str) -> dict[str, Any]:
+        """Speak a short sample in the background; the request returns at once."""
+        audition_id = uuid.uuid4().hex[:16]
+        target = self.root / "auditions" / f"{audition_id}.wav"
+        self._auditions[audition_id] = {"id": audition_id, "status": "running", "voice": voice}
+
+        async def run() -> None:
+            try:
+                data = await self.speak(text, voice)
+                await asyncio.to_thread(_write_bytes, target, data)
+                self._auditions[audition_id] |= {"status": "ready", "key": self.key(target)}
+            except Exception as exc:  # noqa: BLE001
+                self._auditions[audition_id] |= {"status": "failed", "error": str(exc)[:300]}
+
+        task = asyncio.create_task(run(), name=f"voice-audition-{audition_id}")
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return self._auditions[audition_id]
+
+    def audition(self, audition_id: str) -> dict[str, Any]:
+        found = self._auditions.get(audition_id)
+        if found is None:
+            raise SectionError("That audition does not exist.", 404)
+        return found
+
+    async def approved_scripts(self) -> list[dict[str, Any]]:
+        from app.models import ScriptVersion
+
+        async with self.database.session_factory() as session:
+            rows = (
+                await session.scalars(
+                    select(ScriptVersion)
+                    .where(ScriptVersion.status == "approved")
+                    .order_by(ScriptVersion.created_at.desc())
+                    .limit(60)
+                )
+            ).all()
+            return [
+                {
+                    "version_id": str(r.id),
+                    "project_id": str(r.project_id),
+                    "title": r.title,
+                    "version_number": r.version_number,
+                    "created_at": _iso(r.created_at),
+                }
+                for r in rows
+            ]
+
+    # --------------------------------------------------------------- productions
+
+    async def create_production(
+        self,
+        *,
+        title: str = "",
+        script_text: str | None = None,
+        script_version_id: uuid.UUID | None = None,
+        section_seconds: float = 20.0,
+        style_profile_id: uuid.UUID | None = None,
+        voice: dict[str, Any] | None = None,
+        creative_brief: dict[str, Any] | None = None,
+        rights_policy: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if not 5.0 <= float(section_seconds) <= 120.0:
+            raise SectionError("Section length must be between 5 and 120 seconds.")
+        fps = origins.FPS
+        frames = round(float(section_seconds) * fps)
+        if abs(frames / fps - float(section_seconds)) > 1e-6:
+            raise SectionError(f"Section length must be a whole number of frames at {fps} fps.")
+        async with self.database.session_factory() as session:
+            script_project_id = None
+            if script_version_id is not None:
+                from app.models import ScriptVersion
+
+                try:
+                    found_title, sentences = await scripts.from_script_version(
+                        session, script_version_id
+                    )
+                except LookupError as exc:
+                    raise SectionError(str(exc), 404) from exc
+                version = await session.get(ScriptVersion, script_version_id)
+                if version is not None and version.status != "approved":
+                    raise SectionError(
+                        "Only an approved script can go into production "
+                        f"(this version is {version.status}).",
+                        409,
+                    )
+                script_project_id = getattr(version, "project_id", None)
+                title = title or found_title
+            else:
+                sentences = scripts.from_text(script_text or "", title)
+            if not sentences:
+                raise SectionError("The script has no narration to produce.")
+            profile_row = None
+            if style_profile_id is not None:
+                profile_row = await session.get(StyleProfile, style_profile_id)
+                if profile_row is None:
+                    raise SectionError("That style profile does not exist.", 404)
+                if profile_row.status != "approved":
+                    raise SectionError("Only an approved style profile can direct a production.")
+            else:
+                profile_row = (
+                    await session.scalars(
+                        select(StyleProfile).where(
+                            StyleProfile.is_default.is_(True), StyleProfile.status == "approved"
+                        )
+                    )
+                ).first()
+            from app.visual.direction import build_brief
+
+            text = " ".join(s["text"] for s in sentences)
+            brief = build_brief(title, title, text).to_dict()
+            brief.update(
+                {
+                    "captions": True,
+                    "allow_3d": True,
+                    "allow_footage": True,
+                    "layer": "documentary_creative_direction",
+                    "subject": title,
+                }
+            )
+            brief.update(creative_brief or {})
+            chosen = dict(voice or {})
+            if chosen.get("voice_id"):
+                chosen.setdefault("provider", "pocket")
+                chosen["source"] = "chosen for this production"
+            else:
+                chosen = self.default_voice()
+            words = sum(len(s["text"].split()) for s in sentences)
+            production = SectionProduction(
+                title=(title or "Untitled documentary")[:500],
+                script_project_id=script_project_id,
+                script_version_id=script_version_id,
+                style_profile_id=profile_row.id if profile_row else None,
+                section_seconds=float(section_seconds),
+                fps=fps,
+                width=origins.WIDTH,
+                height=origins.HEIGHT,
+                script=sentences,
+                creative_brief=brief,
+                voice=chosen,
+                rights_policy={**DEFAULT_POLICY, **(rights_policy or {})},
+                music_plan=sound.plan_music(sentences),
+                memory={
+                    "estimated_seconds": round(words / 2.55 + 0.35 * len(sentences), 1),
+                    "word_count": words,
+                    "overrides": {},
+                },
+            )
+            session.add(production)
+            await session.flush()
+            session.add(
+                ProductionSection(
+                    production_id=production.id, index=0, start_frame=0, end_frame=frames
+                )
+            )
+            await self._event(session, production.id, None, "production_created", actor="system")
+            await session.commit()
+            production_id = production.id
+        return await self.get_production(production_id)
+
+    async def list_productions(self) -> list[dict[str, Any]]:
+        async with self.database.session_factory() as session:
+            rows = (
+                await session.scalars(
+                    select(SectionProduction)
+                    .order_by(SectionProduction.created_at.desc())
+                    .limit(50)
+                )
+            ).all()
+            out = []
+            for row in rows:
+                sections = (
+                    await session.scalars(
+                        select(ProductionSection).where(ProductionSection.production_id == row.id)
+                    )
+                ).all()
+                out.append(self._production_summary(row, list(sections)))
+            return out
+
+    def _production_summary(
+        self, row: SectionProduction, sections: list[ProductionSection]
+    ) -> dict[str, Any]:
+        frames = round(row.section_seconds * row.fps)
+        total = total_seconds(row.narration_timeline, row.script)
+        estimate = total or float(row.memory.get("estimated_seconds") or 0.0)
+        return {
+            "id": str(row.id),
+            "title": row.title,
+            "status": row.status,
+            "section_seconds": row.section_seconds,
+            "section_frames": frames,
+            "fps": row.fps,
+            "width": row.width,
+            "height": row.height,
+            "sentences": len(row.script),
+            "duration_seconds": total,
+            "duration_is_estimate": total is None,
+            "estimated_seconds": round(estimate, 1),
+            "estimated_sections": max(int(-(-estimate * row.fps // frames)), len(sections), 1),
+            "sections_created": len(sections),
+            "sections_approved": sum(1 for s in sections if s.locked),
+            "final_key": row.final_key,
+            "final_approved_at": _iso(row.final_approved_at),
+            "deliverable": row.status == "approved",
+            "error_message": row.error_message,
+            "created_at": _iso(row.created_at),
+            "updated_at": _iso(row.updated_at),
+        }
+
+    async def get_production(self, production_id: uuid.UUID) -> dict[str, Any]:
+        production_id = _uid(production_id)
+        async with self.database.session_factory() as session:
+            row = await session.get(SectionProduction, production_id)
+            if row is None:
+                raise SectionError("That production does not exist.", 404)
+            sections = list(
+                (
+                    await session.scalars(
+                        select(ProductionSection)
+                        .where(ProductionSection.production_id == production_id)
+                        .order_by(ProductionSection.index)
+                    )
+                ).all()
+            )
+            profile = (
+                await session.get(StyleProfile, row.style_profile_id)
+                if row.style_profile_id
+                else None
+            )
+            events = (
+                await session.scalars(
+                    select(SectionEvent)
+                    .where(SectionEvent.production_id == production_id)
+                    .order_by(SectionEvent.created_at.desc())
+                    .limit(40)
+                )
+            ).all()
+            by_id = {s.id: s.index + 1 for s in sections}
+            out = self._production_summary(row, sections)
+            out |= {
+                "creative_brief": row.creative_brief,
+                "voice": row.voice,
+                "rights_policy": row.rights_policy,
+                "music_plan": row.music_plan,
+                "style_profile": (
+                    {"id": str(profile.id), "name": profile.name, "version": profile.version}
+                    if profile
+                    else None
+                ),
+                "final_report": row.final_report,
+                "sections": [section_out(s, row.fps) for s in sections],
+                "events": [
+                    {
+                        "action": e.action,
+                        "section": by_id.get(e.section_id) if e.section_id else None,
+                        "version": e.version,
+                        "note": e.note,
+                        "actor": e.actor,
+                        "at": _iso(e.created_at),
+                    }
+                    for e in events
+                ],
+            }
+            return out
+
+    async def get_section(self, section_id: uuid.UUID) -> dict[str, Any]:
+        section_id = _uid(section_id)
+        async with self.database.session_factory() as session:
+            row = await session.get(ProductionSection, section_id)
+            if row is None:
+                raise SectionError("That section does not exist.", 404)
+            production = await session.get(SectionProduction, row.production_id)
+            versions = (
+                await session.scalars(
+                    select(SectionVersion)
+                    .where(SectionVersion.section_id == section_id)
+                    .order_by(SectionVersion.version)
+                )
+            ).all()
+            assert production is not None
+            out = section_out(row, production.fps)
+            out["versions"] = [version_out(v, full=False) for v in versions]
+            current = next((v for v in versions if v.version == row.current_version), None)
+            out["current"] = version_out(current) if current else None
+            return out
+
+    async def get_version(self, section_id: uuid.UUID, version: int) -> dict[str, Any]:
+        section_id = _uid(section_id)
+        async with self.database.session_factory() as session:
+            row = (
+                await session.scalars(
+                    select(SectionVersion).where(
+                        SectionVersion.section_id == section_id, SectionVersion.version == version
+                    )
+                )
+            ).first()
+            if row is None:
+                raise SectionError("That version does not exist.", 404)
+            return version_out(row)
+
+    async def compare(self, section_id: uuid.UUID, a: int, b: int) -> dict[str, Any]:
+        """Two versions of a section side by side, with what changed between them."""
+        section_id = _uid(section_id)
+        left, right = await self.get_version(section_id, a), await self.get_version(section_id, b)
+
+        def digest(v: dict[str, Any]) -> dict[str, Any]:
+            shots = v["storyboard"].get("shots", [])
+            return {
+                "version": v["version"],
+                "preview_key": v["preview_key"],
+                "instructions": v["instructions"],
+                "shots": [
+                    {
+                        "shot_id": s["shot_id"],
+                        "kind": s["kind"],
+                        "frames": s["frames"],
+                        "assets": [x["title"] for x in s["assets"]],
+                        "transition_in": s["transition_in"],
+                    }
+                    for s in shots
+                ],
+                "music": [c["mood"] for c in v["audio_cues"].get("music", [])],
+                "sfx_placed": len(v["audio_cues"].get("sfx", [])),
+                "assets": sorted(x["asset_id"] for x in v["assets"] if x.get("selected")),
+                "quality": {k: v["quality"].get(k) for k in ("passed", "score", "fail_count")},
+            }
+
+        da, db = digest(left), digest(right)
+        changes = []
+        if [s["kind"] for s in da["shots"]] != [s["kind"] for s in db["shots"]]:
+            changes.append("The shot list changed.")
+        added = sorted(set(db["assets"]) - set(da["assets"]))
+        removed = sorted(set(da["assets"]) - set(db["assets"]))
+        if added or removed:
+            changes.append(f"{len(removed)} asset(s) removed, {len(added)} added.")
+        if da["music"] != db["music"]:
+            changes.append(f"Music changed from {da['music']} to {db['music']}.")
+        if da["sfx_placed"] != db["sfx_placed"]:
+            changes.append(f"Effects placed: {da['sfx_placed']} → {db['sfx_placed']}.")
+        if not changes:
+            changes.append("No structural change: same shots, assets and cues.")
+        return {"a": da, "b": db, "changes": changes, "assets_added": added,
+                "assets_removed": removed}  # fmt: skip
+
+    # ----------------------------------------------------------------- decisions
+
+    async def approve(
+        self, section_id: uuid.UUID, *, note: str = "", acknowledge_failures: bool = False,
+        actor: str = "user",
+    ) -> dict[str, Any]:  # fmt: skip
+        section_id = _uid(section_id)
+        async with self.database.session_factory() as session:
+            row = await session.get(ProductionSection, section_id)
+            if row is None:
+                raise SectionError("That section does not exist.", 404)
+            if row.status != "awaiting_human_review":
+                raise SectionError(
+                    f"Only a section awaiting review can be approved (this one is {row.status})."
+                )
+            production = await session.get(SectionProduction, row.production_id)
+            assert production is not None
+            version = (
+                await session.scalars(
+                    select(SectionVersion).where(
+                        SectionVersion.section_id == row.id,
+                        SectionVersion.version == row.current_version,
+                    )
+                )
+            ).first()
+            if version is None:
+                raise SectionError("The section has no rendered version to approve.")
+            if not version.quality.get("passed", False) and not acknowledge_failures:
+                raise SectionError(
+                    "This version has failing quality checks. Request a revision, or approve "
+                    "again acknowledging the failures.",
+                    409,
+                )
+            row.status, row.locked, row.approved_version = "approved", True, row.current_version
+            row.continuity_stale = False
+            row.stage, row.updated_at = "approved", utc_now()
+            version.status = "approved"
+            await self._event(
+                session, production.id, row, "approved",
+                note + (" (failing checks acknowledged)" if not version.quality.get("passed") else ""),  # noqa: E501
+                row.current_version, actor,
+            )  # fmt: skip
+            sections = list(
+                (
+                    await session.scalars(
+                        select(ProductionSection)
+                        .where(ProductionSection.production_id == production.id)
+                        .order_by(ProductionSection.index)
+                    )
+                ).all()
+            )
+            following = next((s for s in sections if s.index == row.index + 1), None)
+            if not row.is_last and following is None:
+                frames = round(production.section_seconds * production.fps)
+                session.add(
+                    ProductionSection(
+                        production_id=production.id,
+                        index=row.index + 1,
+                        start_frame=row.end_frame,
+                        end_frame=row.end_frame + frames,
+                    )
+                )
+                await self._event(
+                    session, production.id, None, "next_section_started",
+                    f"Section {row.index + 2} started after section {row.index + 1} was approved.",
+                    actor="system",
+                )  # fmt: skip
+            elif all(s.locked for s in sections) and sections[-1].is_last:
+                production.status = "assembling"
+                production.error_message = None
+                await self._event(
+                    session, production.id, None, "final_assembly_queued", actor="system"
+                )
+            production.updated_at = utc_now()
+            await session.commit()
+        return await self.get_section(section_id)
+
+    async def request_revision(
+        self, section_id: uuid.UUID, *, instructions: str,
+        overrides: dict[str, Any] | None = None, actor: str = "user",
+    ) -> dict[str, Any]:  # fmt: skip
+        section_id = _uid(section_id)
+        if not instructions.strip() and not overrides:
+            raise SectionError("Say what should change in this section.")
+        async with self.database.session_factory() as session:
+            row = await session.get(ProductionSection, section_id)
+            if row is None:
+                raise SectionError("That section does not exist.", 404)
+            if row.status not in {"awaiting_human_review", "approved", *FAILED}:
+                raise SectionError(f"A section that is {row.status} cannot be revised yet.")
+            production = await session.get(SectionProduction, row.production_id)
+            assert production is not None
+            was_approved = row.locked
+            row.status, row.locked, row.approved_version = "revision_requested", False, None
+            row.pending_instructions = instructions.strip()[:4000]
+            row.stage, row.progress = "revision_requested", 0.0
+            row.attempt_count, row.available_at = 0, utc_now()
+            row.error_category = row.error_message = None
+            row.cancel_requested = False
+            row.updated_at = utc_now()
+            memory = dict(production.memory)
+            memory["overrides"] = {**memory.get("overrides", {}), str(row.index): overrides or {}}
+            production.memory = memory
+            if was_approved:
+                later = (
+                    await session.scalars(
+                        select(ProductionSection).where(
+                            ProductionSection.production_id == production.id,
+                            ProductionSection.index > row.index,
+                        )
+                    )
+                ).all()
+                for other in later:
+                    other.continuity_stale = True
+                if production.status in {
+                    "assembling", "assembling_running", "awaiting_final_approval", "approved"
+                }:  # fmt: skip
+                    production.status = "in_production"
+                    production.final_approved_at = None
+            await self._event(
+                session, production.id, row, "revision_requested", instructions,
+                row.current_version, actor,
+            )  # fmt: skip
+            production.updated_at = utc_now()
+            await session.commit()
+        return await self.get_section(section_id)
+
+    async def retry(self, section_id: uuid.UUID) -> dict[str, Any]:
+        section_id = _uid(section_id)
+        async with self.database.session_factory() as session:
+            row = await session.get(ProductionSection, section_id)
+            if row is None:
+                raise SectionError("That section does not exist.", 404)
+            if row.status not in FAILED | {"cancelled"}:
+                raise SectionError("Only a failed or cancelled section can be retried.")
+            row.status = "planned" if row.current_version == 0 else "revision_requested"
+            row.attempt_count, row.available_at = 0, utc_now()
+            row.cancel_requested = False
+            row.error_category = row.error_message = None
+            row.stage, row.progress = "queued", 0.0
+            await self._event(session, row.production_id, row, "retried")
+            await session.commit()
+        return await self.get_section(section_id)
+
+    async def cancel(self, section_id: uuid.UUID) -> dict[str, Any]:
+        section_id = _uid(section_id)
+        async with self.database.session_factory() as session:
+            row = await session.get(ProductionSection, section_id)
+            if row is None:
+                raise SectionError("That section does not exist.", 404)
+            if row.status in WORKING:
+                row.cancel_requested = True
+            elif row.status in CLAIMABLE | FAILED:
+                row.status, row.stage = "cancelled", "cancelled"
+            else:
+                raise SectionError(f"A section that is {row.status} cannot be cancelled.")
+            await self._event(session, row.production_id, row, "cancel_requested")
+            await session.commit()
+        return await self.get_section(section_id)
+
+    async def approve_final(self, production_id: uuid.UUID, *, note: str = "",
+                            acknowledge_failures: bool = False) -> dict[str, Any]:  # fmt: skip
+        production_id = _uid(production_id)
+        async with self.database.session_factory() as session:
+            row = await session.get(SectionProduction, production_id)
+            if row is None:
+                raise SectionError("That production does not exist.", 404)
+            if row.status != "awaiting_final_approval":
+                raise SectionError("The finished film is not waiting for approval.")
+            if not row.final_report.get("passed", False) and not acknowledge_failures:
+                raise SectionError(
+                    "The final checks have failures. Fix the sections, or approve again "
+                    "acknowledging the failures.",
+                    409,
+                )
+            row.status, row.final_approved_at = "approved", utc_now()
+            await self._event(session, row.id, None, "final_approved", note)
+            await session.commit()
+        return await self.get_production(production_id)
+
+    # --------------------------------------------------------------------- jobs
+
+    async def claim(self, worker_id: str) -> ProductionSection | None:
+        """Lease the next section to produce; an expired lease makes a section claimable."""
+        now = utc_now()
+        async with self.database.session_factory() as session:
+            candidates = (
+                await session.scalars(
+                    select(ProductionSection)
+                    .where(
+                        or_(
+                            and_(
+                                ProductionSection.status.in_(CLAIMABLE | FAILED),
+                                ProductionSection.available_at <= now,
+                            ),
+                            and_(
+                                ProductionSection.status.in_(WORKING),
+                                ProductionSection.lease_until < now,
+                            ),
+                        )
+                    )
+                    .order_by(ProductionSection.updated_at)
+                    .limit(8)
+                )
+            ).all()
+            for row in candidates:
+                if row.cancel_requested:
+                    row.status, row.stage, row.cancel_requested = "cancelled", "cancelled", False
+                    await session.commit()
+                    continue
+                if row.status in FAILED and (
+                    row.attempt_count >= row.max_attempts or row.error_category == "not_retryable"
+                ):
+                    continue
+                if row.index > 0:
+                    before = (
+                        await session.scalars(
+                            select(ProductionSection).where(
+                                ProductionSection.production_id == row.production_id,
+                                ProductionSection.index == row.index - 1,
+                            )
+                        )
+                    ).first()
+                    if before is None or not before.locked:
+                        continue  # never produce N+1 while N is not approved
+                if row.status in WORKING and row.attempt_count >= row.max_attempts:
+                    row.status, row.stage = "render_failed", "failed"
+                    row.error_category = "lease_expired"
+                    row.error_message = (
+                        "The worker stopped repeatedly while producing this section."
+                    )
+                    await session.commit()
+                    continue
+                result = await session.execute(
+                    update(ProductionSection)
+                    .where(
+                        ProductionSection.id == row.id,
+                        ProductionSection.attempt_count == row.attempt_count,
+                        ProductionSection.status == row.status,
+                    )
+                    .values(
+                        status="researching",
+                        stage=STAGES[0][2],
+                        progress=0.0,
+                        locked_by=worker_id,
+                        lease_until=now + timedelta(seconds=LEASE_SECONDS),
+                        attempt_count=row.attempt_count + 1,
+                        error_category=None,
+                        error_message=None,
+                        updated_at=now,
+                    )
+                )
+                await session.commit()
+                if result.rowcount:  # type: ignore[attr-defined]
+                    await session.refresh(row)
+                    return row
+        return None
+
+    async def heartbeat(
+        self, section_id: uuid.UUID, status: str, stage: str, progress: float
+    ) -> bool:
+        """Extend the lease and record progress. True when a cancel was requested."""
+        section_id = _uid(section_id)
+        async with self.database.session_factory() as session:
+            row = await session.get(ProductionSection, section_id)
+            if row is None:
+                return True
+            if row.status in WORKING:
+                row.status = status
+                row.stage = stage[:120]
+                row.progress = max(row.progress, min(max(progress, 0.0), 1.0))
+            row.lease_until = utc_now() + timedelta(seconds=LEASE_SECONDS)
+            row.updated_at = utc_now()
+            await session.commit()
+            return bool(row.cancel_requested)
+
+    async def fail(
+        self, section_id: uuid.UUID, *, status: str, category: str, message: str, retryable: bool
+    ) -> None:
+        section_id = _uid(section_id)
+        async with self.database.session_factory() as session:
+            row = await session.get(ProductionSection, section_id)
+            if row is None:
+                return
+            if category == "cancelled":
+                row.status, row.stage, row.cancel_requested = "cancelled", "cancelled", False
+            else:
+                row.status, row.stage = status, "failed"
+                row.error_category = category if retryable else "not_retryable"
+                row.error_message = message[:800]
+                delay = min(20 * 2 ** max(row.attempt_count - 1, 0), 600)
+                row.available_at = utc_now() + timedelta(seconds=delay)
+                await self._event(session, row.production_id, row, status, message, actor="system")
+            row.locked_by, row.lease_until = None, None
+            row.updated_at = utc_now()
+            await session.commit()
+
+    async def worker_beat(
+        self, worker_id: str, *, job_id: uuid.UUID | None = None, info: dict[str, Any] | None = None
+    ) -> None:
+        now = utc_now()
+        async with self.database.session_factory() as session:
+            row = await session.get(WorkerHeartbeat, worker_id)
+            if row is None:
+                row = WorkerHeartbeat(worker_id=worker_id, kind="sections", started_at=now)
+                session.add(row)
+            row.last_seen_at = now
+            row.current_job_id = str(job_id) if job_id else None
+            if info is not None:
+                row.info = info
+            await session.commit()
+
+    async def worker_gone(self, worker_id: str) -> None:
+        async with self.database.session_factory() as session:
+            await session.execute(
+                delete(WorkerHeartbeat).where(WorkerHeartbeat.worker_id == worker_id)
+            )
+            await session.commit()
+
+    # ---------------------------------------------------------------- production
+
+    async def produce(
+        self,
+        section_id: uuid.UUID,
+        *,
+        report: Callable[[str, float], None],
+        cancel: threading.Event,
+    ) -> None:
+        """Walk one leased section through every stage to ``awaiting_human_review``."""
+        section_id = _uid(section_id)
+
+        def check() -> None:
+            if cancel.is_set():
+                raise StageFailed("cancelled", "cancelled", "Cancelled.", retryable=False)
+
+        async with self.database.session_factory() as session:
+            section = await session.get(ProductionSection, section_id)
+            assert section is not None
+            production = await session.get(SectionProduction, section.production_id)
+            assert production is not None
+            profile_row = (
+                await session.get(StyleProfile, production.style_profile_id)
+                if production.style_profile_id
+                else None
+            )
+            profile = dict(profile_row.profile) if profile_row else None
+            previous: dict[str, Any] | None = None
+            prior_assets: set[str] = set()
+            if section.index > 0:
+                before = (
+                    await session.scalars(
+                        select(ProductionSection).where(
+                            ProductionSection.production_id == production.id,
+                            ProductionSection.index == section.index - 1,
+                        )
+                    )
+                ).first()
+                if before is None or not before.locked:
+                    raise StageFailed(
+                        "render_failed", "previous_not_approved",
+                        "The section before this one is not approved.", retryable=False,
+                    )  # fmt: skip
+                approved = (
+                    await session.scalars(
+                        select(SectionVersion).where(
+                            SectionVersion.section_id == before.id,
+                            SectionVersion.version == before.approved_version,
+                        )
+                    )
+                ).first()
+                previous = dict(approved.continuity) if approved else None
+            last_version = (
+                await session.scalars(
+                    select(SectionVersion).where(
+                        SectionVersion.section_id == section.id,
+                        SectionVersion.version == section.current_version,
+                    )
+                )
+            ).first()
+            if last_version is not None:
+                prior_assets = {a["asset_id"] for a in last_version.assets if a.get("selected")}
+            instructions = section.pending_instructions
+            overrides = dict(production.memory.get("overrides", {}).get(str(section.index)) or {})
+            index, start_frame, end_frame = section.index, section.start_frame, section.end_frame
+            version = section.current_version + 1
+            fps, title, pid = production.fps, production.title, production.id
+            script, timeline = list(production.script), list(production.narration_timeline)
+            voice, brief = dict(production.voice), dict(production.creative_brief)
+            policy, plan = dict(production.rights_policy), list(production.music_plan)
+
+        directives = storyboard.interpret(instructions, overrides)
+        directives.setdefault("allow_3d", bool(brief.get("allow_3d", True)))
+        directives.setdefault("allow_footage", bool(brief.get("allow_footage", True)))
+        look = Look.from_profile(profile)
+        memory: dict[str, Any] = {
+            "shown": dict((previous or {}).get("shown") or {}),
+            "used_assets": list((previous or {}).get("used_assets") or []),
+            "last_3d_template": (previous or {}).get("last_3d_template"),
+        }
+        folder = self.version_folder(pid, index, version)
+        await asyncio.to_thread(shutil.rmtree, folder, True)
+        failures: list[dict[str, Any]] = []
+        start, end = start_frame / fps, end_frame / fps
+
+        # ---- researching: the narration decides what this window contains
+        report("researching", 0.02)
+        track = NarrationTrack(self.folder(pid) / "narration", self.speak, align=self.align)
+        try:
+            timeline = await track.extend(
+                script, timeline, voice, until=end + TAIL_FRAMES / fps + 0.5,
+                progress=lambda f: report("researching", 0.05 + 0.85 * f),
+            )  # fmt: skip
+        except StageFailed:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise StageFailed(
+                "audio_failed", "narration_failed",
+                f"The narration could not be generated ({type(exc).__name__}: {exc}).",
+            ) from exc  # fmt: skip
+        total = total_seconds(timeline, script)
+        is_last = False
+        if total is not None:
+            total_frames = int(-(-total * fps // 1))
+            if total_frames <= end_frame + TAIL_FRAMES:
+                is_last, end_frame = True, max(total_frames, start_frame + fps * 2)
+                end = end_frame / fps
+        frames = end_frame - start_frame
+        async with self.database.session_factory() as session:
+            production = await session.get(SectionProduction, pid)
+            section = await session.get(ProductionSection, section_id)
+            assert production is not None and section is not None
+            production.narration_timeline = timeline
+            section.end_frame, section.is_last = end_frame, is_last
+            await session.commit()
+        check()
+        segments = storyboard.window_segments(timeline, script, start, end)
+        needs = storyboard.requirements(segments, title=title, directives=directives, memory=memory)
+        report("researching", 1.0)
+
+        # ---- sourcing
+        report("sourcing_assets", 0.0)
+        sourcing = self.sourcing()
+        chosen: dict[int, list[dict[str, Any]]] = {}
+        considered: list[dict[str, Any]] = []
+        searches: list[dict[str, Any]] = []
+        used = set(memory["used_assets"])
+        exclude = prior_assets if directives.get("replace_assets") else set()
+        exclude |= {str(x) for x in directives.get("exclude_assets") or []}
+        if sourcing is None:
+            failures.append(
+                {
+                    "code": "research_disabled", "severity": "warn", "area": "visual",
+                    "message": "Online visual research is switched off in this environment; the "
+                    "section uses graphics only.",
+                    "fix": "Run in an environment with network access to the archives.",
+                }
+            )  # fmt: skip
+        else:
+            try:
+                for number, need in enumerate(needs):
+                    if need["sentence"] is None or not need["queries"]:
+                        continue
+                    need["period_year"] = sourcing_period(
+                        [str(row.get("text") or "") for row in script[: int(need["sentence"]) + 1]]
+                    )
+                    found = await sourcing.find(
+                        need=need, policy=policy, folder=self.folder(pid) / "assets",
+                        used=used, exclude=exclude,
+                    )  # fmt: skip
+                    for candidate in found["considered"]:
+                        candidate["segment"] = number
+                    chosen[number] = found["selected"]
+                    used |= {c["asset_id"] for c in found["selected"]}
+                    considered += found["considered"]
+                    searches.append(
+                        {
+                            "segment": number, "need": need["need"], "searches": found["searches"],
+                            "unavailable": found["unavailable"],
+                            "selected": [c["asset_id"] for c in found["selected"]],
+                        }
+                    )  # fmt: skip
+                    report("sourcing_assets", (number + 1) / len(needs))
+                    check()
+            except StageFailed:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                raise StageFailed(
+                    "asset_failed", "sourcing_failed",
+                    f"Visual research failed ({type(exc).__name__}: {exc}).",
+                ) from exc  # fmt: skip
+        report("sourcing_assets", 1.0)
+
+        # ---- generated assets: 3D where the storyboard asked for it
+        report("generating_assets", 0.0)
+        for number, need in enumerate(needs):
+            wanted = need.get("three_d")
+            if not wanted:
+                continue
+            real = [c for c in chosen.get(number, []) if c.get("selected")]
+            if real and wanted["template"] != "globe" and not wanted.get("forced"):
+                # Real pictures of the subject beat an illustration of it.
+                need["three_d_skipped"] = (
+                    f"{len(real)} verified picture(s) or clip(s) of the subject were found, so "
+                    "the 3D illustration was not needed."
+                )
+                need["three_d"] = None
+                continue
+            target = folder / f"3d-{number + 1:02d}-{wanted['template']}.mp4"
+            try:
+                record = await asyncio.to_thread(
+                    blender3d.render_shot,
+                    template=wanted["template"],
+                    output=target,
+                    seconds=min(float(need["seconds"]), 6.0),
+                    width=origins.WIDTH,
+                    height=origins.HEIGHT,
+                    fps=fps,
+                    params={"places": need["places"]},
+                    accent=tuple(look.accent),
+                    seed=index * 31 + number,
+                    samples=self.settings.sections_blender_samples,
+                    scale=self.settings.sections_blender_scale,
+                    step=self.settings.sections_blender_frame_step,
+                )
+            except blender3d.BlenderUnavailable:
+                failures.append(
+                    {
+                        "code": "blender_missing", "severity": "warn", "area": "visual",
+                        "message": f"A 3D {wanted['template']} shot was planned for “"
+                        f"{need['need'][:90]}” but Blender is not installed on this worker. "
+                        "The shot was produced as 2D instead.",
+                        "fix": "Deploy the API image that includes Blender (see the Dockerfile), "
+                        "then request a revision of this section.",
+                    }
+                )  # fmt: skip
+                continue
+            except (blender3d.BlenderFailed, ValueError, OSError) as exc:
+                failures.append(
+                    {
+                        "code": "blender_failed", "severity": "warn", "area": "visual",
+                        "message": f"The 3D {wanted['template']} render failed: {str(exc)[:240]}. "
+                        "The shot was produced as 2D instead.",
+                        "fix": "Request a revision to try again, or ask for “no 3D”.",
+                    }
+                )  # fmt: skip
+                continue
+            digest = await asyncio.to_thread(_sha256, target)
+            asset = {
+                "segment": number,
+                "media_kind": "video",
+                "asset_type": "3d_generated",
+                "asset_id": f"blender:{digest[:16]}",
+                "provider": "blender",
+                "external_id": digest[:16],
+                "title": f"3D {wanted['template'].replace('_', ' ')}",
+                "creator": "NEURO DOCUMENTARY AI",
+                "source_url": "",
+                "file_url": "",
+                "licence_name": "Original render made by this application",
+                "licence_url": "",
+                "attribution": "",
+                "rights_status": "owned",
+                "commercial_use": "allowed",
+                "verification_status": "generated_illustration_not_evidence",
+                "verification_notes": "A procedural illustration. It depicts no real person, "
+                "place or event and is not evidence.",
+                "relevance": {"method": "storyboard_rule", "reason": wanted["reason"]},
+                "path": str(target),
+                "sha256": digest,
+                "content_type": "video/mp4",
+                "width": origins.WIDTH,
+                "height": origins.HEIGHT,
+                "duration_seconds": record["frames"] / fps,
+                "downloaded_at": utc_now().isoformat(),
+                "selected": True,
+                "rejected_reason": "",
+                "query": "",
+                "label": "",
+                "credit": "",
+                "render": record,
+                "metadata": {},
+                "record": "",
+            }
+            for other in chosen.get(number, []):
+                if other["media_kind"] == "video":
+                    other["selected"] = False
+                    other["rejected_reason"] = "A 3D shot was rendered for this sentence instead."
+            chosen[number] = [asset] + [
+                c for c in chosen.get(number, []) if c["media_kind"] == "image"
+            ]
+            considered.append(asset)
+            memory["last_3d_template"] = wanted["template"]
+            report("generating_assets", 0.7)
+            check()
+        board = storyboard.build(
+            segments=segments, needs=needs, assets=chosen, section_index=index,
+            start_frame=start_frame, frames=frames, fps=fps, title=title, look=look,
+            brief=brief, memory=memory, directives=directives, voice=voice, previous=previous,
+        )  # fmt: skip
+        shown_ids = {a["asset_id"] for shot in board["shots"] for a in shot["assets"]}
+        for candidate in considered:
+            if candidate.get("selected") and candidate["asset_id"] not in shown_ids:
+                candidate["selected"] = False
+                candidate["rejected_reason"] = "Downloaded, but the cut had no room to show it."
+        memory["used_assets"] = sorted(set(memory["used_assets"]) | shown_ids)
+        report("generating_assets", 1.0)
+
+        # ---- narration stem
+        report("generating_narration", 0.2)
+        try:
+            narration = await asyncio.to_thread(track.stem, timeline, start, end)
+        except Exception as exc:  # noqa: BLE001
+            raise StageFailed(
+                "audio_failed", "narration_stem_failed",
+                f"The narration could not be cut to the section ({type(exc).__name__}).",
+            ) from exc  # fmt: skip
+        speech_abs = [
+            (e["start"], e["end"])
+            for e in timeline
+            if e["end"] > start - 2 and e["start"] < end + 2
+        ]
+        speech_rel = [(max(s - start, 0.0), min(e - start, end - start)) for s, e in speech_abs]
+        report("generating_narration", 1.0)
+        check()
+
+        # ---- audio design
+        report("designing_audio", 0.1)
+        try:
+            spans = sound.cue_spans(plan, timeline)
+            music, cue_sheet = await asyncio.to_thread(
+                lambda: sound.music_stem(
+                    spans, speech_abs, start, end, directives=directives,
+                    film_end=total if is_last else None,
+                )
+            )  # fmt: skip
+            events = [
+                {"t": round(shot["start_seconds"] + e["t"], 3), "sfx": e["sfx"]}
+                for shot in board["shots"]
+                for e in shot["sound_effects"]
+            ]
+            placed, dropped = sound.select_events(events, board["shots"], directives)
+            tail_in = None
+            tail_key = (previous or {}).get("sfx_tail")
+            if tail_key and self.path(tail_key).is_file():
+                tail_in, _ = read_wav(self.path(tail_key))
+            effects, tail = await asyncio.to_thread(
+                sound.sfx_stem, placed, frames / fps, index * 7 + 3, tail_in
+            )
+            ambience, ambience_sheet = await asyncio.to_thread(
+                sound.ambience_stem, board["shots"], frames / fps, index
+            )
+            length = int(round(frames / fps * RATE))
+            stems = {
+                "narration": _fit(narration, length),
+                "music": _fit(music, length),
+                "sfx": _fit(effects, length),
+                "ambience": _fit(ambience, length),
+            }
+            report("designing_audio", 1.0)
+            report("composing", 0.2)
+            mixed = sound.mix(stems)
+            stem_names = await asyncio.to_thread(sound.write_stems, folder, stems, mixed)
+            await asyncio.to_thread(write_wav, tail, folder / "sfx-tail.wav")
+            levels = sound.levels(stems, speech_rel)
+        except StageFailed:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise StageFailed(
+                "audio_failed", "audio_design_failed",
+                f"The section's sound could not be built ({type(exc).__name__}: {exc}).",
+            ) from exc  # fmt: skip
+        report("composing", 1.0)
+        check()
+
+        # ---- picture
+        report("rendering_preview", 0.02)
+        previous_frame = None
+        if previous and previous.get("final_frames"):
+            candidate_frame = self.path(previous["final_frames"][-1])
+            previous_frame = str(candidate_frame) if candidate_frame.is_file() else None
+        try:
+            rendered = await asyncio.to_thread(
+                render.render_picture,
+                shots=board["shots"], folder=folder, frames=frames, fps=fps,
+                tag=title[:60], look=look.to_dict() if not look.is_house else None, brief=brief,
+                previous_frame=previous_frame, captions=bool(brief.get("captions", True)),
+                caption_style=(profile or {}).get("captions"), cancel=cancel,
+            )  # fmt: skip
+            report("rendering_preview", 0.85)
+            preview = await asyncio.to_thread(
+                render.mux, folder / "picture.mp4", folder / "mix.wav", folder / "preview.mp4"
+            )
+            finals = await asyncio.to_thread(
+                render.last_frames, folder / "picture.mp4", folder / "frames", frames
+            )
+        except RuntimeError as exc:
+            if cancel.is_set():
+                raise StageFailed("cancelled", "cancelled", "Cancelled.", False) from exc
+            raise StageFailed("render_failed", "render_failed", str(exc)[:600]) from exc
+        report("rendering_preview", 1.0)
+
+        # ---- checks, continuity, save
+        report("automated_quality_check", 0.1)
+        opening = continuity.opening_check(previous, board)
+        opening["repeated_assets"] = [
+            a for a in opening.get("repeated_assets", []) if not a.startswith("blender:")
+        ]
+        audio_cues = {
+            "music": cue_sheet,
+            "sfx": placed,
+            "sfx_not_placed": dropped,
+            "ambience": ambience_sheet,
+            "narration": {
+                "voice": voice,
+                "sentences": [
+                    {"index": e["index"], "start": round(e["start"] - start, 3),
+                     "end": round(e["end"] - start, 3), "word_timing": e.get("word_timing")}
+                    for e in timeline
+                    if e["end"] > start and e["start"] < end
+                ],
+            },
+            "levels": levels,
+            "mix": {
+                "music_bed_gain": sound.sfx.BED_GAIN,
+                "duck_to": sound.sfx.BED_DUCKED,
+                "limiter": "sample-wise soft limiter, ceiling -1 dBFS",
+                "stems": ["narration", "music", "sfx", "ambience"],
+            },
+        }  # fmt: skip
+        targets = {
+            "lufs": float(self.settings.audio_default_loudness_lufs),
+            "true_peak": float(self.settings.audio_default_true_peak_dbtp),
+        }
+        report_card = await asyncio.to_thread(
+            lambda: quality.check_section(
+                picture=folder / "picture.mp4", mix=folder / "mix.wav", storyboard=board,
+                assets=considered, audio=audio_cues, profile=profile, opening=opening,
+                failures=failures, directives=directives, targets=targets,
+            )
+        )  # fmt: skip
+        tail_entry = next((e for e in reversed(timeline) if e["start"] < end), None)
+        for candidate in considered:
+            if candidate.get("path"):
+                candidate["storage_key"] = self.key(candidate["path"])
+        snapshot = continuity.snapshot(
+            section_index=index, version=version, storyboard=board,
+            frames=[self.key(f) for f in finals], music=cue_sheet,
+            sfx_tail_key=self.key(folder / "sfx-tail.wav"), memory=memory,
+            look=look.to_dict(), timeline_tail=tail_entry, end_seconds=end, assets=considered,
+        )  # fmt: skip
+        snapshot["colour_palette"] = continuity.palette(finals[-1]) if finals else []
+        snapshot["lighting"]["final_frame_brightness"] = (
+            continuity.brightness(finals[-1]) if finals else None
+        )
+        saved_assets = [
+            {k: v for k, v in c.items() if k not in {"path", "record", "metadata"}}
+            for c in considered
+        ]
+        board["research"] = searches
+        board["directives"] = directives
+        board["captions"] = rendered["captions"]
+        async with self.database.session_factory() as session:
+            section = await session.get(ProductionSection, section_id)
+            assert section is not None
+            if section.locked_by is None or section.status not in WORKING:
+                return  # the lease was lost or the section was cancelled: discard this run
+            session.add(
+                SectionVersion(
+                    section_id=section.id,
+                    version=version,
+                    status="awaiting_human_review",
+                    instructions=instructions,
+                    storyboard=_plain(board),
+                    assets=_plain(saved_assets),
+                    audio_cues=_plain(audio_cues),
+                    quality=_plain(report_card),
+                    continuity=_plain(snapshot),
+                    continuity_in=_plain(previous or {}),
+                    renderer=_plain(
+                        rendered["renderer"]
+                        | {"blender": blender3d.version(), "section_frames": frames}
+                    ),
+                    preview_key=self.key(preview),
+                    stems={k: self.key(folder / v) for k, v in stem_names.items()}
+                    | {"picture": self.key(folder / "picture.mp4")},
+                )
+            )
+            await session.execute(
+                delete(MediaAssetRecord).where(
+                    MediaAssetRecord.production_id == pid, MediaAssetRecord.section_index == index
+                )
+            )
+            for c in considered:
+                session.add(
+                    MediaAssetRecord(
+                        production_id=pid,
+                        section_index=index,
+                        shot_id=next(
+                            (s["shot_id"] for s in board["shots"]
+                             if any(a["asset_id"] == c["asset_id"] for a in s["assets"])),
+                            None,
+                        ),
+                        asset_type=c.get("asset_type", "other"),
+                        media_kind=c["media_kind"],
+                        provider=c["provider"][:80],
+                        title=(c.get("title") or "")[:500],
+                        creator=(c.get("creator") or "")[:300],
+                        source_url=(c.get("source_url") or "")[:1000],
+                        file_url=(c.get("file_url") or "")[:1500],
+                        licence_name=(c.get("licence_name") or "")[:160],
+                        licence_url=(c.get("licence_url") or "")[:500],
+                        attribution=c.get("attribution") or "",
+                        commercial_use=c.get("commercial_use", "unknown"),
+                        rights_status=c.get("rights_status", "unknown")[:40],
+                        verification_status=c.get("verification_status", "unverified")[:40],
+                        verification_notes=c.get("verification_notes") or "",
+                        relevance=_plain(c.get("relevance") or {}),
+                        storage_key=c.get("storage_key"),
+                        sha256=c.get("sha256"),
+                        content_type=c.get("content_type") or "",
+                        width=c.get("width"),
+                        height=c.get("height"),
+                        duration_seconds=c.get("duration_seconds"),
+                        selected=bool(c.get("selected")),
+                        rejected_reason=(c.get("rejected_reason") or "")[:300],
+                        query=(c.get("query") or "")[:300],
+                        downloaded_at=(
+                            datetime.fromisoformat(c["downloaded_at"])
+                            if c.get("downloaded_at")
+                            else None
+                        ),
+                    )
+                )  # fmt: skip
+            section.status, section.stage = "awaiting_human_review", "Ready for review"
+            section.progress, section.current_version = 1.0, version
+            section.pending_instructions = ""
+            section.locked_by, section.lease_until = None, None
+            section.updated_at = utc_now()
+            await self._event(
+                session, pid, section, "rendered",
+                f"Version {version}: {report_card['fail_count']} failing checks, "
+                f"{report_card['warn_count']} warnings.",
+                version, "system",
+            )  # fmt: skip
+            await session.commit()
+
+    # ------------------------------------------------------------ final assembly
+
+    async def claim_assembly(self) -> uuid.UUID | None:
+        now = utc_now()
+        async with self.database.session_factory() as session:
+            rows = (
+                await session.scalars(
+                    select(SectionProduction).where(
+                        or_(
+                            SectionProduction.status == "assembling",
+                            and_(
+                                SectionProduction.status == "assembling_running",
+                                SectionProduction.updated_at < now - timedelta(minutes=30),
+                            ),
+                        )
+                    )
+                )
+            ).all()
+            for row in rows:
+                result = await session.execute(
+                    update(SectionProduction)
+                    .where(SectionProduction.id == row.id, SectionProduction.status == row.status)
+                    .values(status="assembling_running", updated_at=now)
+                )
+                await session.commit()
+                if result.rowcount:  # type: ignore[attr-defined]
+                    return row.id
+        return None
+
+    async def assemble(self, production_id: uuid.UUID) -> None:
+        """Join the approved sections, master the audio once, check the whole film."""
+        production_id = _uid(production_id)
+        async with self.database.session_factory() as session:
+            production = await session.get(SectionProduction, production_id)
+            assert production is not None
+            sections = list(
+                (
+                    await session.scalars(
+                        select(ProductionSection)
+                        .where(ProductionSection.production_id == production_id)
+                        .order_by(ProductionSection.index)
+                    )
+                ).all()
+            )
+            rows = []
+            for section in sections:
+                version = (
+                    await session.scalars(
+                        select(SectionVersion).where(
+                            SectionVersion.section_id == section.id,
+                            SectionVersion.version == section.approved_version,
+                        )
+                    )
+                ).first()
+                rows.append((section, version))
+            assets = (
+                await session.scalars(
+                    select(MediaAssetRecord).where(
+                        MediaAssetRecord.production_id == production_id,
+                        MediaAssetRecord.selected.is_(True),
+                    )
+                )
+            ).all()
+            fps = production.fps
+            asset_rows = [
+                {"title": a.title, "verification_status": a.verification_status} for a in assets
+            ]
+        try:
+            if any(not s.locked or v is None for s, v in rows) or not rows[-1][0].is_last:
+                raise RuntimeError("Not every section is approved.")
+            out = self.folder(production_id) / "final"
+            await asyncio.to_thread(shutil.rmtree, out, True)
+            out.mkdir(parents=True, exist_ok=True)  # noqa: ASYNC240
+            stems: dict[str, str] = {}
+            for name in ("narration", "music", "sfx", "ambience", "mix"):
+                files = [self.path(v.stems[name]) for _, v in rows]
+                await asyncio.to_thread(_concat_wav, files, out / f"{name}.wav")
+                stems[name] = self.key(out / f"{name}.wav")
+            targets = {
+                "lufs": float(self.settings.audio_default_loudness_lufs),
+                "true_peak": float(self.settings.audio_default_true_peak_dbtp),
+            }
+            mastering = await asyncio.to_thread(
+                render.master_audio, out / "mix.wav", out / "master.wav",
+                targets["lufs"], targets["true_peak"],
+            )  # fmt: skip
+            final = await asyncio.to_thread(
+                render.concat, [self.path(v.stems["picture"]) for _, v in rows],
+                out / "master.wav", out / "documentary.mp4", out,
+            )  # fmt: skip
+            expected = sum(s.end_frame - s.start_frame for s, _ in rows)
+            card = await asyncio.to_thread(
+                lambda: quality.check_final(
+                    final=final, expected_frames=expected, fps=fps,
+                    sections=[
+                        {
+                            "section": s.index + 1,
+                            "continuity_stale": s.continuity_stale,
+                            "quality_passed": v.quality.get("passed", True),
+                            "kinds": v.storyboard.get("kinds", {}),
+                        }
+                        for s, v in rows
+                    ],
+                    targets=targets, assets=asset_rows,
+                )
+            )  # fmt: skip
+            card["mastering"] = mastering
+            card["stems"] = stems
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("section_final_assembly_failed")
+            async with self.database.session_factory() as session:
+                production = await session.get(SectionProduction, production_id)
+                assert production is not None
+                production.status = "assembly_failed"
+                production.error_message = f"{type(exc).__name__}: {exc}"[:500]
+                await session.commit()
+            return
+        async with self.database.session_factory() as session:
+            production = await session.get(SectionProduction, production_id)
+            assert production is not None
+            if production.status != "assembling_running":
+                return  # a section was reopened while assembling
+            production.final_key = self.key(final)
+            production.final_report = _plain(card)
+            production.status = "awaiting_final_approval"
+            production.updated_at = utc_now()
+            await self._event(session, production_id, None, "final_assembled", actor="system")
+            await session.commit()
+        await self.artifacts(production_id)
+
+    async def reassemble(self, production_id: uuid.UUID) -> dict[str, Any]:
+        production_id = _uid(production_id)
+        async with self.database.session_factory() as session:
+            row = await session.get(SectionProduction, production_id)
+            if row is None:
+                raise SectionError("That production does not exist.", 404)
+            if row.status not in {"assembly_failed", "awaiting_final_approval"}:
+                raise SectionError("The film can be assembled once every section is approved.")
+            row.status, row.error_message = "assembling", None
+            await session.commit()
+        return await self.get_production(production_id)
+
+    # ------------------------------------------------------------------ records
+
+    async def assets(
+        self, production_id: uuid.UUID, selected_only: bool = False
+    ) -> list[dict[str, Any]]:
+        production_id = _uid(production_id)
+        async with self.database.session_factory() as session:
+            query = select(MediaAssetRecord).where(MediaAssetRecord.production_id == production_id)
+            if selected_only:
+                query = query.where(MediaAssetRecord.selected.is_(True))
+            rows = (
+                await session.scalars(
+                    query.order_by(MediaAssetRecord.section_index, MediaAssetRecord.created_at)
+                )
+            ).all()
+            return [
+                {
+                    "asset_id": str(a.id),
+                    "project_id": str(a.production_id),
+                    "section": (a.section_index or 0) + 1,
+                    "shot_id": a.shot_id,
+                    "asset_type": a.asset_type,
+                    "media_kind": a.media_kind,
+                    "provider": a.provider,
+                    "title": a.title,
+                    "author": a.creator,
+                    "source_url": a.source_url,
+                    "file_url": a.file_url,
+                    "licence_name": a.licence_name,
+                    "licence_url": a.licence_url,
+                    "attribution": a.attribution,
+                    "commercial_use": a.commercial_use,
+                    "rights_status": a.rights_status,
+                    "verification_status": a.verification_status,
+                    "verification_notes": a.verification_notes,
+                    "relevance": a.relevance,
+                    "downloaded_at": _iso(a.downloaded_at),
+                    "sha256": a.sha256,
+                    "width": a.width,
+                    "height": a.height,
+                    "duration_seconds": a.duration_seconds,
+                    "content_type": a.content_type,
+                    "storage_key": a.storage_key,
+                    "selected": a.selected,
+                    "rejected_reason": a.rejected_reason,
+                    "query": a.query,
+                }
+                for a in rows
+            ]
+
+    async def artifacts(self, production_id: uuid.UUID) -> dict[str, Any]:
+        """Write the production's records as files and return them."""
+        production_id = _uid(production_id)
+        async with self.database.session_factory() as session:
+            production = await session.get(SectionProduction, production_id)
+            if production is None:
+                raise SectionError("That production does not exist.", 404)
+            sections = (
+                await session.scalars(
+                    select(ProductionSection)
+                    .where(ProductionSection.production_id == production_id)
+                    .order_by(ProductionSection.index)
+                )
+            ).all()
+            versions = []
+            for section in sections:
+                number = section.approved_version or section.current_version
+                version = (
+                    await session.scalars(
+                        select(SectionVersion).where(
+                            SectionVersion.section_id == section.id,
+                            SectionVersion.version == number,
+                        )
+                    )
+                ).first()
+                if version is not None:
+                    versions.append((section, version))
+        head = lambda s, v: {  # noqa: E731
+            "section": s.index + 1, "version": v.version, "status": s.status,
+            "start_frame": s.start_frame, "end_frame": s.end_frame,
+        }  # fmt: skip
+        files: dict[str, Any] = {
+            "section_storyboards.json": [
+                head(s, v) | {"storyboard": v.storyboard} for s, v in versions
+            ],
+            "section_assets.json": [head(s, v) | {"assets": v.assets} for s, v in versions],
+            "section_audio_cues.json": [head(s, v) | {"audio": v.audio_cues} for s, v in versions],
+            "section_continuity.json": [
+                head(s, v) | {"continuity_in": v.continuity_in, "continuity": v.continuity}
+                for s, v in versions
+            ],
+            "section_quality_report.json": [
+                head(s, v) | {"quality": v.quality} for s, v in versions
+            ],
+            "asset_rights_manifest.json": await self.assets(production_id, selected_only=True),
+        }
+        out = self.folder(production_id) / "exports"
+
+        def write() -> None:
+            out.mkdir(parents=True, exist_ok=True)
+            for name, content in files.items():
+                (out / name).write_text(json.dumps(content, indent=2), encoding="utf-8")
+
+        await asyncio.to_thread(write)
+        return {"folder": self.key(out), "files": files}
+
+    async def cleanup(self, production_id: uuid.UUID) -> dict[str, Any]:
+        """Delete superseded, unapproved versions' media. Approved versions are never removed."""
+        production_id = _uid(production_id)
+        async with self.database.session_factory() as session:
+            sections = (
+                await session.scalars(
+                    select(ProductionSection).where(
+                        ProductionSection.production_id == production_id
+                    )
+                )
+            ).all()
+            keep = {
+                (s.index, v) for s in sections for v in (s.approved_version, s.current_version) if v
+            }
+            indexes = [s.index for s in sections]
+
+        def sweep() -> tuple[int, int]:
+            freed = removed = 0
+            for index in indexes:
+                base = self.folder(production_id) / "sections" / f"{index + 1:03d}"
+                for folder in base.glob("v*"):
+                    try:
+                        number = int(folder.name[1:])
+                    except ValueError:
+                        continue
+                    if (index, number) in keep:
+                        continue
+                    freed += sum(f.stat().st_size for f in folder.rglob("*") if f.is_file())
+                    shutil.rmtree(folder, ignore_errors=True)
+                    removed += 1
+            return freed, removed
+
+        freed, removed = await asyncio.to_thread(sweep)
+        return {"versions_removed": removed, "bytes_freed": freed, "approved_versions_kept": True}
+
+    async def diagnostics(self) -> dict[str, Any]:
+        now = utc_now()
+        async with self.database.session_factory() as session:
+            beats = (
+                await session.scalars(
+                    select(WorkerHeartbeat).where(WorkerHeartbeat.kind == "sections")
+                )
+            ).all()
+            rows = (await session.scalars(select(ProductionSection))).all()
+        alive = [
+            b for b in beats
+            if (now - (_aware(b.last_seen_at) or now)).total_seconds() < 45
+        ]  # fmt: skip
+        waiting = [r for r in rows if r.status in CLAIMABLE]
+        usage = await asyncio.to_thread(_disk, self.root)
+        sourcing = self.sourcing()
+        return {
+            "worker": {
+                "online": bool(alive),
+                "workers": [
+                    {
+                        "worker_id": b.worker_id,
+                        "last_seen_at": _iso(b.last_seen_at),
+                        "current_job_id": b.current_job_id,
+                    }
+                    for b in beats
+                ],
+                "message": (
+                    "A worker is running."
+                    if alive
+                    else "No section worker is running: sections will wait until one starts."
+                ),
+            },  # fmt: skip
+            "queue": {
+                "waiting": len(waiting),
+                "working": sum(1 for r in rows if r.status in WORKING),
+                "awaiting_review": sum(1 for r in rows if r.status == "awaiting_human_review"),
+                "failed": sum(1 for r in rows if r.status in FAILED),
+                "waiting_for_worker": bool(waiting) and not alive,
+            },
+            "blender": {
+                "installed": blender3d.find_blender() is not None,
+                "version": await asyncio.to_thread(blender3d.version),
+                "templates": blender3d.TEMPLATES,
+            },
+            "narration": self.voices(),
+            "providers": sourcing.providers() if sourcing else [],
+            "storage": usage,
+            "stages": [{"status": n, "weight": w, "label": label} for n, w, label in STAGES],
+        }
+
+
+def _uid(value: Any) -> uuid.UUID:
+    if isinstance(value, uuid.UUID):
+        return value
+    try:
+        return uuid.UUID(str(value))
+    except ValueError:
+        raise SectionError("Not a valid id.", 404) from None
+
+
+def _plain(value: Any) -> Any:
+    """JSON-safe copy (tuples, numpy numbers and paths become plain values)."""
+    return json.loads(json.dumps(value, default=_default))
+
+
+def _default(value: Any) -> Any:
+    if isinstance(value, np.generic):
+        return value.item()
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, set | tuple):
+        return list(value)
+    return str(value)
+
+
+def _fit(samples: np.ndarray, length: int) -> np.ndarray:
+    out = np.zeros(length, dtype=np.float32)
+    out[: min(length, len(samples))] = samples[:length]
+    return out
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _disk(root: Path) -> dict[str, Any]:
+    root.mkdir(parents=True, exist_ok=True)
+    usage = shutil.disk_usage(root)
+    return {
+        "root": str(root),
+        "free_bytes": usage.free,
+        "total_bytes": usage.total,
+        "low_space": usage.free < 1_500_000_000,
+    }
+
+
+def _write_bytes(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+
+
+def _to_wav(data: bytes) -> bytes:
+    done = subprocess.run(  # noqa: S603
+        [shutil.which("ffmpeg") or "ffmpeg", "-loglevel", "error", "-i", "pipe:0", "-ac", "1",
+         "-ar", str(RATE), "-c:a", "pcm_s16le", "-f", "wav", "pipe:1"],
+        input=data, capture_output=True, timeout=120, check=False,
+    )  # fmt: skip
+    if done.returncode != 0 or not done.stdout:
+        raise RuntimeError("The narration audio could not be decoded.")
+    return done.stdout
+
+
+def _concat_wav(files: list[Path], output: Path) -> None:
+    listing = output.with_suffix(".txt")
+    listing.write_text("".join(f"file '{f.resolve()}'\n" for f in files), encoding="utf-8")
+    done = subprocess.run(  # noqa: S603
+        [shutil.which("ffmpeg") or "ffmpeg", "-y", "-loglevel", "error", "-f", "concat",
+         "-safe", "0", "-i", str(listing), "-c:a", "pcm_s16le", str(output)],
+        capture_output=True, text=True, timeout=1800, check=False,
+    )  # fmt: skip
+    listing.unlink(missing_ok=True)
+    if done.returncode != 0:
+        raise RuntimeError(f"Joining audio failed: {done.stderr[-300:]}")

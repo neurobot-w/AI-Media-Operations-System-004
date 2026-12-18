@@ -28,7 +28,8 @@ _MEDIA = {
 
 class AnalysisIn(BaseModel):
     start_seconds: float = Field(default=0.0, ge=0)
-    end_seconds: float | None = Field(default=300.0, gt=0)
+    # None analyses the whole file; an interval is still accepted for a quick look.
+    end_seconds: float | None = Field(default=None, gt=0)
     ocr: bool = True
     transcript: bool = True
     profile_name: str = Field(default="", max_length=120)
@@ -107,6 +108,12 @@ async def start_analysis(request: Request, video_id: uuid.UUID, body: AnalysisIn
     except Exception as exc:  # noqa: BLE001
         _raise(exc)
         raise
+
+
+@router.get("/diagnostics")
+async def diagnostics(request: Request) -> dict[str, Any]:
+    """Worker, queue, storage and tool health for the Reference Studio."""
+    return await _service(request).diagnostics()
 
 
 @router.get("/analyses")
@@ -237,6 +244,35 @@ async def import_profile(request: Request, body: dict[str, Any] = Body(...)) -> 
 async def seed_bundled(request: Request) -> dict[str, Any]:
     """Import the profiles that ship with the code as drafts (skips names already present)."""
     return {"created": await _service(request).seed_bundled()}
+
+
+class BibleIn(BaseModel):
+    profile_ids: list[uuid.UUID] = Field(min_length=1, max_length=8)
+    name: str = Field(default="neuro-documentary", max_length=120)
+
+
+@router.post("/style-bible", status_code=http_status.HTTP_201_CREATED)
+async def build_style_bible(request: Request, body: BibleIn) -> dict[str, Any]:
+    """Combine analysed references into one versioned, two-layer style bible."""
+    try:
+        return await _service(request).build_style_bible(body.profile_ids, name=body.name)
+    except (ReferenceNotFound, ReferenceConflict) as error:
+        _raise(error)
+        raise
+    except ValueError as error:
+        raise HTTPException(
+            status_code=http_status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"code": "style_bible_invalid", "message": str(error)},
+        ) from None
+
+
+@router.get("/profiles/{profile_id}/bible")
+async def profile_bible(request: Request, profile_id: uuid.UUID) -> dict[str, Any]:
+    try:
+        return {"markdown": await _service(request).bible_markdown(profile_id)}
+    except (ReferenceNotFound, ReferenceConflict) as error:
+        _raise(error)
+        raise
 
 
 @router.get("/profiles/compare")

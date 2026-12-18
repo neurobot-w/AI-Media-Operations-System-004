@@ -320,3 +320,100 @@ async def test_bundled_profile_seeds_once(app: Any, tmp_path: Path) -> None:
     assert [p["name"] for p in first] == ["originsdocus-reference"]
     assert first[0]["status"] == "draft"
     assert await service.seed_bundled() == []
+
+
+def test_progress_is_weighted_by_real_stage_work() -> None:
+    from app.reference.service import STAGES, overall_progress
+
+    seen = [overall_progress(stage, 1.0)[1] for stage, *_ in STAGES]
+    assert seen == sorted(seen) and seen[-1] <= 1.0
+    label, half = overall_progress(STAGES[1][0], 0.5)
+    assert label and 0.0 < half < seen[1]
+
+
+@needs_ffmpeg
+async def test_queue_reports_waiting_for_worker_then_recovers(
+    client: AsyncClient, admin_headers: dict[str, str], app: Any, tmp_path: Path
+) -> None:
+    service = await _service(app, tmp_path)
+    clip = _clip(tmp_path / "clip.mp4")
+    video = (
+        await client.post(
+            "/api/v1/reference/videos",
+            content=clip.read_bytes(),
+            headers={**admin_headers, "X-Reference-Filename": "ref.mp4"},
+        )
+    ).json()
+    options = {"ocr": False, "transcript": False}
+    first = await service.enqueue_analysis(uuid.UUID(video["id"]), options=options)
+    # A double click returns the job that is already waiting, not a second one.
+    again = await service.enqueue_analysis(uuid.UUID(video["id"]), options=options)
+    assert again["id"] == first["id"] and first["state"] == "analysis_queued"
+
+    report = (await client.get("/api/v1/reference/diagnostics", headers=admin_headers)).json()
+    assert report["worker"]["online"] is False
+    assert report["queue"]["queued"] == 1 and report["queue"]["waiting_for_worker"] is True
+    assert report["tools"]["ffprobe"]["available"] is True
+
+    await service.worker_beat("w-1")
+    report = await service.diagnostics()
+    assert report["worker"]["online"] is True and report["queue"]["waiting_for_worker"] is False
+
+    # A failure is retried with a growing delay, and stops after the attempt limit.
+    claimed = await service.claim("w-1")
+    assert claimed is not None
+    await service.fail(claimed.id, category="analysis", message="boom", retryable=True)
+    waiting = await service.get_job(claimed.id)
+    assert waiting["state"] == "retry_pending" and waiting["next_attempt_at"]
+    assert await service.claim("w-1") is None  # not before the delay has passed
+    from app.models import ReferenceAnalysisJob
+
+    async with service.database.session_factory() as session:
+        row = await session.get(ReferenceAnalysisJob, claimed.id)
+        row.available_at = utc_now() - timedelta(seconds=1)
+        row.attempt_count = row.max_attempts - 1
+        await session.commit()
+    last = await service.claim("w-1")
+    assert last is not None and last.attempt_count == last.max_attempts
+    await service.fail(last.id, category="analysis", message="boom", retryable=True)
+    assert (await service.get_job(last.id))["state"] == "analysis_failed"
+    retried = await client.post(
+        f"/api/v1/reference/analyses/{last.id}/retry", headers=admin_headers
+    )
+    assert retried.status_code in (200, 201, 202), retried.text
+    assert await ReferenceWorker(service).run_once() is True
+    assert (await service.list_jobs())[0]["state"] == "completed"
+
+
+def test_style_bible_keeps_agreed_rules_apart_from_per_film_choices() -> None:
+    import copy
+
+    from app.reference import bible
+
+    first = yaml.safe_load(BUNDLED.read_text())
+    second = copy.deepcopy(first)
+    second["captions"]["max_words"] = first["captions"]["max_words"]
+    second["provenance"]["captions.max_words"] = "edited"
+
+    def reference(title: str, profile: dict[str, Any]) -> dict[str, Any]:
+        return {"title": title, "profile": profile, "profile_id": title, "missing_analyses": []}
+
+    built = bible.combine([reference("A", first), reference("B", second)], name="house")
+    rules = built["layers"]["global_style"]["rules"]
+    assert rules, "values the references agree on become global rules"
+    # A house default stays labelled as one, with no reference counted as supporting it.
+    assert all(r["references_supporting"] == 0 for r in rules if r["basis"] == "default")
+    assert any(r["basis"] == "measured" and r["references_supporting"] == 2 for r in rules)
+    assert any(r["basis"] == "human_edited" for r in rules)
+    assert built["provenance"]["render.grade.saturation"] == "observed"
+    assert built["provenance"]["audio.loudness_target_lufs"] == "default"  # never promoted
+    assert "decided_per_documentary" in built["layers"]["documentary_direction"]
+    assert "STYLE BIBLE" in bible.markdown(built).upper()
+
+    third = copy.deepcopy(first)
+    third["render"]["grade"]["saturation"] = 1.0  # a colour film against a monochrome one
+    apart = bible.combine([reference("A", first), reference("C", third)], name="house")
+    varies = apart["layers"]["documentary_direction"]["varies_between_references"]
+    assert any(row["rule"] == "render.grade.saturation" for row in varies)
+    agreed = {rule["rule"] for rule in apart["layers"]["global_style"]["rules"]}
+    assert "render.grade.saturation" not in agreed

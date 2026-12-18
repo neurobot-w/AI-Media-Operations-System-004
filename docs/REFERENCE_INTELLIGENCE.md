@@ -17,8 +17,10 @@ as a file someone uploads with the right to analyse it.
    shift. All timestamps use the local file's presentation timestamps (PTS). The manifest
    records the mapping: `online_time = local_time + 0.0`.
 2. **Analyse.** The analysis is a durable job: queued, leased, heartbeated, cancellable,
-   retryable, and recovered after a crash. The worker is `python -m app.reference.worker`,
-   which runs alongside the API on Railway. The job decodes **every native frame** in the
+   retryable, and recovered after a crash. The worker runs **inside the API process**
+   (`REFERENCE_WORKER_ENABLED`, on by default outside tests), because the API service owns the
+   volume the uploads are stored on. `python -m app.reference.worker` still works as a separate
+   process when it can reach the same files (same volume, or `REFERENCE_S3_*` object storage). The job decodes **every native frame** in the
    interval at its real PTS. For a 30 fps source that is about 33.3 ms apart, or about
    9,000 frames for 5 minutes. Measurements per frame:
    - luma, contrast, saturation and a monochrome flag;
@@ -254,3 +256,67 @@ failures took the 5 GB volume to 4.3 GB.
   button instead of "Mixing the final audio now".
 
 A 14-minute video needs about 1 GB per mix, so a 5 GB volume holds only a few projects.
+
+## Why references sat at "QUEUED — 0%" (fixed)
+
+Nothing in the deployment ever started the analysis worker: the API start command ran only
+`uvicorn`, and no Railway service ran `python -m app.reference.worker`. Uploads succeeded, jobs
+were queued, and no process existed to claim them. The worker now starts with the API.
+
+### States
+
+`uploading → uploaded → validating → analysis_queued → analysis_running → completed`, and
+`upload_failed`, `analysis_failed`, `cancelled`, `retry_pending`. Progress is real and weighted by
+stage (probe, frame decode, shots, OCR, audio, transcript, synchronisation, profile); each stage
+reports its own fraction (frames decoded, seconds transcribed).
+
+### Durability
+
+- A job is claimed with one atomic update and holds a lease renewed by heartbeats.
+- A job whose worker died is reclaimed when its lease runs out.
+- A failed attempt is retried after 30 s, 60 s, 120 s … (capped at 15 minutes), up to
+  `REFERENCE_MAX_ATTEMPTS` (3). After that it is `analysis_failed` and **Retry** in the Studio
+  starts it again.
+- Starting an analysis twice for the same reference returns the job that is already waiting.
+- Uploading the same file twice returns the stored reference (matched by SHA-256).
+- The whole file is analysed by default.
+
+### Diagnostics
+
+`GET /api/v1/reference/diagnostics` (the Diagnostics panel in the Studio) shows whether a worker
+is alive and when it last reported, the queue, the last success and failure, storage (kind, path,
+writable, free space) and the tools actually installed (FFmpeg, FFprobe, OCR, speech recognition,
+Blender). With jobs queued and no live worker the Studio shows "Waiting for a worker".
+
+### Missing analyses
+
+An analysis that could not be run is recorded in the manifest's `missing_analyses` and shown, never
+filled in. Examples: no OCR engine, no speech-recognition engine, no source-separation model
+(music, voice and effects are then detected from the mixed track, not separated).
+
+## Style Bible
+
+`POST /api/v1/reference/style-bible {profile_ids, name}` combines the profiles of two or more
+analysed references into a versioned draft profile of kind `style_bible`, and writes
+`reference_style_bible.md`, `documentary_style_profile.json` and `documentary_style_profile.yaml`.
+
+Two layers:
+
+- **Global style** — rules every documentary follows. A measured value becomes a global rule only
+  where the references agree (numeric spread within 35 %); the value is the mean weighted by
+  analysed duration.
+- **Per-documentary direction** — what differed between the references, and what is decided per
+  film (subject, tone, music purpose).
+
+Every rule carries its basis: `measured`, `inferred`, `default` or `human_edited`, with how many
+references support it and each reference's own value. A house default is never presented as a
+measurement. Like any profile, the bible drives production only after a person approves it.
+
+Each analysis also writes `reference_shots.json`, `reference_transcript.json`,
+`reference_audio_events.json` and `reference_av_timeline.json`.
+
+### Shared storage (optional)
+
+Set `REFERENCE_S3_BUCKET`, `REFERENCE_S3_ENDPOINT_URL`, `REFERENCE_S3_ACCESS_KEY_ID`,
+`REFERENCE_S3_SECRET_ACCESS_KEY` (and `REFERENCE_S3_REGION`) to mirror uploads to an S3-compatible
+bucket so a worker in another service can fetch them. Without these, storage is the local volume.

@@ -1354,6 +1354,14 @@ class OriginsRenderer:
         frames = 0
         events: list[dict[str, Any]] = []
         previous: Image.Image | None = None
+        if spec.get("previous_frame"):
+            # The last frame of the section before this one, so the first transition
+            # is cut from the real outgoing picture.
+            try:
+                with Image.open(str(spec["previous_frame"])) as outgoing:
+                    previous = outgoing.convert("RGB").resize((WIDTH, HEIGHT))
+            except (OSError, ValueError):
+                previous = None
         try:
             assert process.stdin is not None
             for number, beat in enumerate(beats):
