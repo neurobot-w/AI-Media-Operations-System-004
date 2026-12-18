@@ -188,3 +188,43 @@ Thumbnails use one or two words in three looks: split white and red words, a gra
 black-and-white picture with a hand-drawn red circle and worn red type, and one huge 3D word with
 a falling red line and a cut-out subject. They are built from the scene films and pictures, which
 carry no burned captions.
+
+## Archive film and the picture check
+
+**Film.** For every scene without its own film, the visual autopilot searches three
+keyless archives side by side (at most 75 s in total, three at a time):
+
+- NASA Image and Video Library (public domain, `~small.mp4` renditions);
+- Internet Archive films marked CC0 or Public Domain Mark by their uploader;
+- Wikimedia Commons video (public domain, CC0, CC BY, CC BY-SA only).
+
+Each candidate's poster frame is judged against the scene's sentences. The best match
+becomes a `footage` beat on the sentence it shows (never on a quoted sentence, which
+keeps its document). The visual worker cuts only the needed seconds with FFmpeg range
+requests while rendering, grades them to the house duotone and pins an "archive
+footage" tag with title, creator and licence. The licence is stored as a
+`VisualAssetSource` row on the scene film. If a clip cannot be fetched at render time,
+the beat reads its label as a statement instead; the render never fails for it.
+
+**Picture check.** `app/visual/relevance.py` runs CLIP (`openai/clip-vit-base-patch32`,
+public weights, CPU, no key) locally. A picture's score is its similarity to the
+sentence minus its similarity to the neutral prompt "a photo"; it must reach +0.03.
+For each search the autopilot downloads up to four pictures, keeps the best-scoring
+one that passes, places it on the sentence it fits, and records the verdict in the
+asset metadata (`relevance`). The run notes say how many pictures were turned down.
+
+Limits: CLIP judges what a picture looks like, not whether it is the right date, place
+or person; a 2023 Icelandic eruption passes for "the volcano erupted". It is a filter
+against unrelated pictures, not a fact check. The model (about 600 MB) downloads once to
+`<visual_storage_root>/models`. Set `VISUAL_CLIP_CHECK=false` to fall back to the
+archive record's words (at least a quarter of the sentence's content words).
+
+## Audio "failed" after auto-approval (fixed)
+
+Production logs showed `AudioWorkflowError` at the final mix: the master WAV
+(48 kHz, 24-bit stereo) passed the 100 MB provider-download cap after about 5.8
+minutes and was rejected, and nothing retried it. Mixes are now capped by the longest
+allowed programme instead. Failed autopilot mixes retry up to twice, including once
+when the audio worker starts, so projects that failed before the fix re-mix after
+deploy. Pocket TTS now loads its model once per process instead of per narration job,
+which had pushed the API container to an out-of-memory kill.

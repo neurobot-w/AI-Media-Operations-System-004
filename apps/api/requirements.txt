@@ -22,3 +22,6 @@ earshot @ https://github.com/Leonxlnx/earshot/archive/7a7f7c5c70d4a763a1eca4b366
 torch==2.16.0+cpu
 pocket-tts==4.0.1
 tokenizers==0.23.3
+# Picture check: a local CLIP model scores each archive picture or film frame against
+# the sentence it should show (app/visual/relevance.py). Public weights, no key.
+transformers==5.27.1
