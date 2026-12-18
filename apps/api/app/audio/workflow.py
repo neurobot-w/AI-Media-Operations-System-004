@@ -46,6 +46,7 @@ from app.audio.providers import (
 from app.audio.storage import build_audio_asset_storage
 from app.core.config import Settings, get_settings
 from app.core.niche_context import load_niche_summary, niche_context_text
+from app.core.spoken_text import spoken_text
 from app.models.audio import (
     AudioAgentRun,
     AudioAlignmentRecord,
@@ -620,13 +621,14 @@ class AudioProductionService:
             ).all()
         )
         existing = {row.source_narration_block_id: row for row in current_rows}
-        total_chars = sum(len(block.text) for block in blocks if block.text.strip())
+        spoken_by_block = {block.id: spoken_text(block.text) for block in blocks}
+        total_chars = sum(len(text) for text in spoken_by_block.values())
         if total_chars > self.settings.audio_max_project_characters:
             raise StoryNotReadyError(
                 "The approved script exceeds the configured audio character limit.", status_code=413
             )
         scene_count = 0
-        for order, block in enumerate(item for item in blocks if item.text.strip()):
+        for order, block in enumerate(item for item in blocks if spoken_by_block[item.id]):
             chapter = chapter_by_id[block.chapter_id]
             narration = existing.get(block.id)
             scene_id = scene_for_block.get(block.id)
@@ -639,7 +641,7 @@ class AudioProductionService:
                     chapter_number=chapter.order_index + 1,
                     block_number=block.order_index + 1,
                     scene_id=scene_id,
-                    text=block.text,
+                    text=spoken_by_block[block.id],
                     delivery_notes=block.delivery_notes,
                     prepared_text="",
                     sequence_order=order,
@@ -661,7 +663,7 @@ class AudioProductionService:
                     narration.chapter_number = chapter.order_index + 1
                     narration.block_number = block.order_index + 1
                     narration.scene_id = scene_id
-                    narration.text = block.text
+                    narration.text = spoken_by_block[block.id]
                     narration.delivery_notes = block.delivery_notes
                     narration.sequence_order = order
                     narration.updated_at = utcnow()

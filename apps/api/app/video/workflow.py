@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, TypedDict, cast
 
 from app.core.config import Settings, get_settings
+from app.core.spoken_text import spoken_text
 from app.models.audio import (
     AudioAlignmentRecord,
     AudioAsset,
@@ -1225,7 +1226,7 @@ class VideoEditingService:
             narration = await self.db.get(AudioNarration, entry.narration_id)
             if narration is None:
                 continue
-            text = (narration.text or narration.prepared_text or "").strip()
+            text = spoken_text(narration.text or narration.prepared_text or "")
             if not text:
                 continue
             start_seconds = float(entry.start_seconds or 0)
@@ -1255,7 +1256,9 @@ class VideoEditingService:
                     narration_id=str(narration.id),
                     fps_num=document.fps_num,
                     fps_den=document.fps_den,
-                    max_chars=self.settings.video_subtitle_max_line_chars * 2,
+                    max_chars=min(self.settings.video_subtitle_max_line_chars, 34),
+                    max_words=5,
+                    max_seconds=3.5,
                 )
                 if produced:
                     sources["word_alignment"] += len(produced)
@@ -1267,7 +1270,8 @@ class VideoEditingService:
                     end_seconds=end_seconds,
                     fps_num=document.fps_num,
                     fps_den=document.fps_den,
-                    max_chars=self.settings.video_subtitle_max_line_chars * 2,
+                    max_chars=min(self.settings.video_subtitle_max_line_chars, 34),
+                    max_words=5,
                 )
                 if produced:
                     sources["narration_span"] += len(produced)

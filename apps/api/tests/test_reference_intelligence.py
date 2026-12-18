@@ -155,7 +155,9 @@ def test_captions_follow_the_profile() -> None:
     )
     assert "Bold=0" in style and "MarginV=29" in style
     house = captions.force_style(None)
-    assert "Alignment=10" in house and "FontSize=9" in house
+    # The house caption sits low in the frame; the middle is only on request.
+    assert "Alignment=2" in house and "FontSize=9" in house
+    assert "Alignment=10" in captions.force_style({"layout": "center"})
 
 
 def test_burned_captions_are_one_sentence_at_a_time() -> None:

@@ -1293,8 +1293,10 @@ async def test_subtitles_generate_from_narration_placement_and_export(
     )
     assert generated.status_code == 200, generated.text
     body = generated.json()
-    assert len(body["segments"]) == 3
-    assert body["sources"]["narration_span"] == 3  # no word alignment in fixture
+    # Captions are short phrases, so three narration blocks make more than three.
+    assert len(body["segments"]) > 3
+    assert all(len(seg["text"].split()) <= 6 for seg in body["segments"])
+    assert body["sources"]["narration_span"] == len(body["segments"])  # no word alignment
     assert all(seg["start_frame"] >= 0 for seg in body["segments"])
 
     export = await client.get(
@@ -1303,7 +1305,7 @@ async def test_subtitles_generate_from_narration_placement_and_export(
     assert export.status_code == 200
     assert "WEBVTT" in export.json()["vtt"]
     assert "-->" in export.json()["srt"]
-    assert export.json()["segment_count"] == 3
+    assert export.json()["segment_count"] == len(body["segments"])
 
     segment_id = body["segments"][0]["id"]
     patched = await client.patch(

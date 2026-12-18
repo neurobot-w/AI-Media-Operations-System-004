@@ -24,6 +24,10 @@ BLACK_FRAME_MIN_SECONDS = 1.0
 SILENCE_MIN_SECONDS = 4.0
 FROZEN_MIN_SECONDS = 8.0
 MIN_SUBTITLE_COVERAGE = 0.4  # fraction of narration span covered by subtitles
+# More of the film than this on a black screen is a fault, not a style.
+MAX_BLACK_SHARE = 0.06
+# Captions are short phrases: an average above this means sentences are on screen.
+MAX_AVERAGE_CAPTION_WORDS = 8.0
 
 
 @dataclass
@@ -160,6 +164,48 @@ def analyze_render(
                 {"segments": long_black[:5]},
             )
         )
+    black_total = sum(float(s.get("duration_seconds") or 0) for s in black_segments)
+    analysis.measurements["black_seconds"] = round(black_total, 2)
+    if plan.duration_seconds and black_total / plan.duration_seconds > MAX_BLACK_SHARE:
+        analysis.findings.append(
+            _finding(
+                "critical",
+                "visual",
+                "too_much_black",
+                f"{black_total:.0f}s of the film ({black_total / plan.duration_seconds:.0%}) is a "
+                "black screen. Scenes need pictures, film or motion graphics there.",
+                {"seconds": round(black_total, 2), "segments": len(black_segments)},
+            )
+        )
+
+    # words that were never meant for the viewer
+    from app.core.spoken_text import directions_in
+
+    leaked = [d for segment in plan.subtitles for d in directions_in(segment.text)]
+    if leaked:
+        analysis.findings.append(
+            _finding(
+                "critical",
+                "editorial",
+                "editor_notes_in_narration",
+                f"{len(leaked)} editor note(s) are spoken or captioned, for example "
+                f"\u201c{leaked[0][:90]}\u201d. Remove them from the script and re-record.",
+                {"examples": leaked[:5]},
+            )
+        )
+    if plan.subtitles:
+        average = sum(len(s.text.split()) for s in plan.subtitles) / len(plan.subtitles)
+        analysis.measurements["caption_average_words"] = round(average, 1)
+        if average > MAX_AVERAGE_CAPTION_WORDS:
+            analysis.findings.append(
+                _finding(
+                    "critical",
+                    "subtitle",
+                    "captions_too_long",
+                    f"Captions average {average:.1f} words; they should be short phrases "
+                    f"(about five words). Regenerate the subtitles.",
+                )
+            )
 
     frozen_segments = processor.detect_frozen_frames(output_path)
     analysis.measurements["frozen_segments"] = frozen_segments
@@ -295,7 +341,12 @@ def build_qa_report_payload(
             ),
             "decode_ok": bool((validation.get("decode") or {}).get("ok", True)),
             "duration_ok": not any(f.code == "validation_failed" for f in analysis.findings),
-            "black_frames_ok": not any(f.code == "black_frames" for f in analysis.findings),
+            "black_frames_ok": not any(
+                f.code in {"black_frames", "too_much_black"} for f in analysis.findings
+            ),
+            "narration_clean": not any(
+                f.code == "editor_notes_in_narration" for f in analysis.findings
+            ),
             "frozen_frames_ok": not any(f.code == "frozen_frames" for f in analysis.findings),
             "audio_levels_ok": not any(
                 f.code in {"audio_too_quiet", "audio_too_loud", "audio_clipping", "long_silence"}

@@ -1,0 +1,49 @@
+# What a finished video must look and sound like
+
+These rules are enforced in code. They came from reviewing a rendered film against
+the standard we want; each rule names the module that keeps it.
+
+## Words
+- Only narration is spoken and captioned. Editor notes, B-roll and sound directions
+  (`Editor note: …`, `[B-roll: …]`, `SFX: …`) are removed when a script is saved and
+  again wherever narration is read. `app/core/spoken_text.py`
+- Chapters organise the script. They are not shown as cards, and the corner mark is
+  the film's title. `plan_beats(chapter_cards=False)` in `app/visual/origins.py`
+
+## Pictures
+- Order of preference: real pictures and film from the free archives, then a
+  generated picture only where a scene has fewer than two real ones, then motion
+  graphics. `app/visual/autopilot.py`
+- A scene looks for about one picture per two sentences (3 to 6).
+- No picture is shown twice in a video (matched by address and by content), and no
+  date card, name card or signature graphic comes round again.
+- Pictures fill the frame with a slow camera move; a sentence with nothing new to
+  show stays on the picture already up (to 9 s) instead of being typed on black.
+- Labels appear only when an archive wrote a real caption. File names, stock tag
+  lists and generated pictures get none.
+- A generated picture never shows a person the story names: the prompt asks for the
+  place and objects only. The free generators' corner watermark is trimmed off.
+- A film clip is used only if its archive record names something the narration or
+  subject names, and it carries only a small licence credit.
+
+## Captions
+- Short phrases: at most 5 words and 34 characters, broken at punctuation, timed by
+  word alignment when there is one. `app/video/subtitles.py`, `app/reference/captions.py`
+- Low in the frame (bottom edge at 90% of the height). `layout: center` and
+  `mode: sentence` remain available to a production profile.
+
+## Sound
+- Music is decided per chapter from its words: tension, quiet triumph, curiosity,
+  wonder or reflection, never the same mood twice running, and none at all for a
+  chapter about loss or a plain middle chapter. `app/audio/agents.py`
+- Each cue searches for its own mood and takes a different match per video and per
+  chapter, so one recording is not reused everywhere. `app/audio/autopilot.py`
+- The built-in bed has six moods in five keys, rests for a scene about loss or a long
+  quotation, and rests on the third scene in a row with the same mood. Effects come
+  in five takes at varying level, and a loud effect never repeats within 1.5 s.
+  `app/audio/sfx.py`
+
+## Quality check
+A render is marked failed, not passed, when more than 6% of it is black screen, when an
+editor note is found in the captions, or when captions average more than 8 words.
+`app/video/qa.py`

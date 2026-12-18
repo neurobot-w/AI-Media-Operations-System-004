@@ -468,10 +468,102 @@ class PronunciationAndNarrationPreparationAgent:
         ]
 
 
-class MusicCompositionAndLibraryAgent:
-    """Creates restrained original cue briefs; it never requests artist or score imitation."""
+# What a chapter's words ask of the music: (words to look for, mood, search words,
+# instruments, intensity, tempo range). ``None`` as the mood means no music at all.
+_MoodRow = tuple[tuple[str, ...], str | None, str, tuple[str, ...], float, int, int]
+MUSIC_MOODS: tuple[_MoodRow, ...] = (
+    (
+        ("death", "died", "dies", "funeral", "grief", "mourn", "massacre", "buried", "burial",
+         "killed", "executed", "tragedy", "famine"),
+        None, "", (), 0.0, 0, 0,
+    ),
+    (
+        ("conflict", "war", "fight", "arrest", "danger", "threat", "crisis", "betray", "tension",
+         "turning point", "uprising", "rebellion", "emergency", "prison", "detain", "collapse"),
+        "restrained tension", "tense suspense underscore",
+        ("low strings", "muted pulse", "distant percussion"), 0.42, 66, 96,
+    ),
+    (
+        ("victory", "independence", "freedom", "celebrat", "triumph", "summit", "flag", "won ",
+         "champion", "record", "first to", "breakthrough", "liberat"),
+        "quiet triumph", "uplifting inspiring orchestral",
+        ("warm strings", "soft brass", "light percussion"), 0.46, 76, 104,
+    ),
+    (
+        ("mystery", "secret", "question", "investigat", "evidence", "unknown", "reveal",
+         "rumour", "hidden", "puzzle"),
+        "quiet curiosity", "mysterious minimal underscore",
+        ("plucked strings", "soft piano", "analog texture"), 0.3, 60, 84,
+    ),
+    (
+        ("discover", "mountain", "journey", "climb", "explor", "expedition", "ocean", "space",
+         "voyage", "landscape", "frontier"),
+        "open wonder", "ambient atmospheric cinematic",
+        ("airy pads", "slow strings", "soft bells"), 0.34, 58, 80,
+    ),
+    (
+        ("legacy", "remember", "memory", "later years", "childhood", "born", "family", "home",
+         "village", "school", "retire", "resolution", "diplomacy", "today"),
+        "warm reflection", "calm piano reflective",
+        ("felt piano", "soft strings", "gentle guitar"), 0.26, 56, 78,
+    ),
+)  # fmt: skip
+_MOOD_ORDER = [row[1] for row in MUSIC_MOODS if row[1]]
 
-    version = "phase6-music-cue-planner-v1"
+
+def music_plan(text: str, *, index: int, count: int, previous: str | None) -> dict[str, Any] | None:
+    """The music one chapter asks for, or ``None`` when it should play without any.
+
+    The chapter's own words choose the mood. A chapter about loss plays in silence, a
+    plain middle chapter with nothing to underline lets the narration breathe, and no
+    two neighbouring chapters carry the same mood.
+    """
+    lowered = f" {text.casefold()} "
+    scored = [
+        (sum(lowered.count(word) for word in row[0]), -position, row)
+        for position, row in enumerate(MUSIC_MOODS)
+    ]
+    hits, _, row = max(scored)
+    edge = index == 0 or index == count - 1
+    if hits == 0:
+        if not edge and index % 2 == 0:
+            return None
+        row = next(
+            r
+            for r in MUSIC_MOODS
+            if r[1]
+            == ("quiet curiosity" if index == 0 else "warm reflection" if edge else "open wonder")
+        )
+    if row[1] is None:
+        return None
+    if row[1] == previous:
+        # Same mood twice running: take the next strongest, or the next in the list.
+        others = [s for s in sorted(scored, reverse=True) if s[2][1] not in {None, previous}]
+        if others and others[0][0] > 0:
+            row = others[0][2]
+        else:
+            at = (_MOOD_ORDER.index(previous) + 1 + index) % len(_MOOD_ORDER)
+            name = _MOOD_ORDER[at] if _MOOD_ORDER[at] != previous else _MOOD_ORDER[at - 1]
+            row = next(r for r in MUSIC_MOODS if r[1] == name)
+    _, mood, query, instruments, intensity, tempo_min, tempo_max = row
+    return {
+        "mood": mood,
+        "query": query,
+        "instrumentation": list(instruments),
+        "intensity": intensity,
+        "tempo_min": tempo_min,
+        "tempo_max": tempo_max,
+    }
+
+
+class MusicCompositionAndLibraryAgent:
+    """Creates restrained original cue briefs; it never requests artist or score imitation.
+
+    Music is a decision per chapter, not a blanket: each chapter gets the mood its own
+    words ask for, some chapters get none, and neighbours never share a mood.
+    """
+
+    version = "phase6-music-cue-planner-v2"
 
     def plan(
         self, chapters: list[dict[str, Any]], scenes: list[dict[str, Any]]
@@ -481,71 +573,57 @@ class MusicCompositionAndLibraryAgent:
             scene_by_chapter.setdefault(str(scene.get("chapter_id", "")), []).append(scene)
         cues: list[dict[str, Any]] = []
         cursor = 0.0
+        previous: str | None = None
         for index, chapter in enumerate(chapters):
             duration = max(0.0, float(chapter.get("estimated_duration_seconds", 0)))
             chapter_scenes = scene_by_chapter.get(str(chapter.get("id", "")), [])
             text = " ".join(
                 [str(chapter.get("title", "")), str(chapter.get("purpose", ""))]
-                + [str(scene.get("purpose", "")) for scene in chapter_scenes]
-            ).casefold()
-            relevant = (
-                index == 0
-                or index == len(chapters) - 1
-                or any(
-                    word in text
-                    for word in (
-                        "reveal",
-                        "conflict",
-                        "turning point",
-                        "tension",
-                        "resolution",
-                        "diplomacy",
-                    )
-                )
+                + [
+                    f"{scene.get('title', '')} {scene.get('purpose', '')} "
+                    f"{scene.get('visual_intention', '')}"
+                    for scene in chapter_scenes
+                ]
             )
-            if relevant and duration > 0:
-                mood = (
-                    "quietly curious"
-                    if index == 0
-                    else (
-                        "measured resolution"
-                        if index == len(chapters) - 1
-                        else "restrained tension"
-                    )
-                )
-                cue_key = f"chapter-{chapter.get('order_index', index):02d}-music"
-                cues.append(
-                    {
-                        "cue_key": cue_key,
-                        "chapter_id": str(chapter["id"]),
-                        "scene_id": str(chapter_scenes[0]["id"]) if chapter_scenes else None,
-                        "order_index": index,
-                        "cue_type": "music",
-                        "purpose": (
-                            f"Original, optional cue for {chapter.get('title', 'chapter')}; "
-                            "leave room for narration and source detail."
-                        ),
-                        "mood": mood,
-                        "intensity": 0.28 if index in {0, len(chapters) - 1} else 0.42,
-                        "tempo_min": 58 if index in {0, len(chapters) - 1} else 66,
-                        "tempo_max": 82 if index in {0, len(chapters) - 1} else 96,
-                        "instrumentation": [
-                            "soft low strings",
-                            "subtle analog texture",
-                            "sparse percussion",
-                        ],
-                        "generation_prompt": (
-                            f"Create original instrumental documentary underscore for {mood}. "
-                            "Sparse, warm low strings and a restrained analog texture; "
-                            "slow evolving "
-                            "arrangement, no lyrics, no famous melodies, no imitation "
-                            "of named artists "
-                            "or existing scores, leave dynamic space for clear spoken narration."
-                        ),
-                        "start_seconds": cursor,
-                        "end_seconds": cursor + duration,
-                    }
-                )
+            choice = (
+                music_plan(text, index=index, count=len(chapters), previous=previous)
+                if duration > 0
+                else None
+            )
+            if choice is None:
+                previous = None
+                cursor += duration
+                continue
+            mood = previous = str(choice["mood"])
+            instruments = ", ".join(choice["instrumentation"])
+            cue_key = f"chapter-{chapter.get('order_index', index):02d}-music"
+            cues.append(
+                {
+                    "cue_key": cue_key,
+                    "chapter_id": str(chapter["id"]),
+                    "scene_id": str(chapter_scenes[0]["id"]) if chapter_scenes else None,
+                    "order_index": index,
+                    "cue_type": "music",
+                    "purpose": (
+                        f"Original, optional cue for {chapter.get('title', 'chapter')}; "
+                        "leave room for narration and source detail. "
+                        f"[mood: {mood}; search: {choice['query']}]"
+                    ),
+                    "mood": mood,
+                    "intensity": choice["intensity"],
+                    "tempo_min": choice["tempo_min"],
+                    "tempo_max": choice["tempo_max"],
+                    "instrumentation": choice["instrumentation"],
+                    "generation_prompt": (
+                        f"Create original instrumental documentary underscore for {mood}. "
+                        f"{instruments.capitalize()}; slow evolving arrangement, no lyrics, "
+                        "no famous melodies, no imitation of named artists or existing "
+                        "scores, leave dynamic space for clear spoken narration."
+                    ),
+                    "start_seconds": cursor,
+                    "end_seconds": cursor + duration,
+                }
+            )
             cursor += duration
         return cues
 

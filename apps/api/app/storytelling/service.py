@@ -12,6 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
+from app.core.spoken_text import spoken_text
 from app.database.engine import Database
 from app.models import (
     AudioAsset,
@@ -2065,13 +2066,16 @@ class DocumentaryScriptService:
                         raise ScriptConflict(
                             "A narration block references a claim outside the linked dossier."
                         )
-                    count = word_count(block.text)
+                    # Notes to the editor are never narration; a block that was only a
+                    # note is kept empty and skipped by audio, pictures and captions.
+                    spoken = spoken_text(block.text)
+                    count = word_count(spoken)
                     total_words += count
                     block_row = NarrationBlock(
                         chapter_id=chapter_row.id,
                         block_key=block.block_key,
                         order_index=block_index,
-                        text=block.text.strip(),
+                        text=spoken,
                         delivery_notes=block.delivery_notes.strip()[:500],
                         scene_ids=[],
                         word_count=count,
