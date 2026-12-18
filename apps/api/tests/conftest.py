@@ -7,6 +7,8 @@ from typing import Any
 # Postgres enforces foreign keys in production; make the SQLite test databases do the
 # same so an insert in the wrong order fails here instead of after a deploy.
 os.environ.setdefault("SQLITE_FOREIGN_KEYS", "1")
+# The picture check downloads a CLIP model; tests use the archive-record fallback.
+os.environ.setdefault("VISUAL_CLIP_CHECK", "false")
 
 import httpx
 import pytest

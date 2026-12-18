@@ -10,9 +10,11 @@ Everything lands as a draft for the reviewer to approve in bulk or one by one.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import re
 import uuid
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -30,9 +32,10 @@ from app.models import (
 )
 from app.reference.service import ReferenceService
 from app.schemas.visual import AssetReviewIn
+from app.visual import footage, relevance
 from app.visual.direction import CreativeBrief, build_brief
 from app.visual.look import Look
-from app.visual.origins import MAX_SCENE_SECONDS, music_mood, plan_beats
+from app.visual.origins import MAX_SCENE_SECONDS, _sentences, music_mood, plan_beats
 from app.visual.providers import ImageProviderError
 
 if TYPE_CHECKING:
@@ -60,6 +63,11 @@ def _keywords(*texts: str, limit: int = 5) -> str:
             if len(words) >= limit:
                 return " ".join(words)
     return " ".join(words)
+
+
+def _model_cache(service: VisualProductionService) -> str:
+    """Model weights live on the volume, so a restart does not download them again."""
+    return str(Path(service.settings.visual_storage_root).expanduser() / "models")
 
 
 def _first_sentence(text: str, max_chars: int = 140) -> str:
@@ -237,19 +245,23 @@ async def _download_still(
     query: str,
     unavailable_sources: set[str] | None = None,
     exclude: set[str] | None = None,
+    stats: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     usable, unavailable = await service.free_archive.search(query, limit=6)
     if unavailable_sources is not None:
         unavailable_sources.update(unavailable)
-    # A picture has to share a word with the search, or it is decoration, not evidence.
-    words = {w.casefold() for w in query.split() if len(w) > 3}
-    usable = [
-        c for c in usable if not words or words & set(re.findall(r"[a-z]+", c.title.casefold()))
-    ]
+    checking = relevance.enabled()
+    if not checking:
+        # Without the picture check, a picture has to share a word with the search.
+        words = {w.casefold() for w in query.split() if len(w) > 3}
+        usable = [
+            c for c in usable if not words or words & set(re.findall(r"[a-z]+", c.title.casefold()))
+        ]
     usable.sort(key=lambda c: service._candidate_score(c, query), reverse=True)
     if exclude is not None:
         usable = [c for c in usable if str(c.file_url) not in exclude]
-    for candidate in usable[:3]:
+    fetched: list[tuple[Any, bytes, str]] = []
+    for candidate in usable[:4]:
         if exclude is not None:
             exclude.add(str(candidate.file_url))
         try:
@@ -266,6 +278,29 @@ async def _download_still(
         content_type = response.headers.get("content-type", "").split(";")[0].strip()
         if not data or len(data) > _MAX_ARCHIVAL_BYTES or not content_type.startswith("image/"):
             continue
+        fetched.append((candidate, data, content_type))
+    if not fetched:
+        return None
+    # Look at the pictures: keep the one that best shows what the narration says.
+    sentences = _sentences(scene.get("narration") or "") or [scene.get("visual_intention") or query]
+    verdicts = await asyncio.to_thread(
+        relevance.judge,
+        [item[1] for item in fetched],
+        [f"{item[0].title} {getattr(item[0], 'description', '') or ''}" for item in fetched],
+        sentences,
+        cache_dir=_model_cache(service),
+    )
+    ranked = sorted(
+        (v | {"i": i} for i, v in enumerate(verdicts) if v["match"]),
+        key=lambda v: v["score"],
+        reverse=True,
+    )
+    if stats is not None:
+        stats["checked"] = stats.get("checked", 0) + len(verdicts)
+        stats["rejected"] = stats.get("rejected", 0) + len(verdicts) - len(ranked)
+        stats["method"] = verdicts[0]["method"] if verdicts else stats.get("method")
+    for verdict in ranked[:1]:
+        candidate, data, content_type = fetched[verdict.pop("i")]
         extension = {"image/png": "png", "image/webp": "webp"}.get(content_type, "jpg")
         async with service.database.session_factory() as session:
             project = await service._project(session, project_id)
@@ -306,6 +341,10 @@ async def _download_still(
                         "note": f"Licence read from the {candidate.provider} record.",
                     },
                     "suggested_motion": "zoom_in",
+                    "relevance": {
+                        **verdict,
+                        "sentence_text": sentences[verdict["sentence"]][:300],
+                    },
                 },
             )
             session.add(asset)
@@ -328,8 +367,134 @@ async def _download_still(
             )
             await session.commit()
             label = re.sub(r"^File:|\.\w{3,4}$|\(\d+\)", "", candidate.title).strip(" ,-")
-            return {"id": str(asset.id), "key": storage_key, "title": label[:44]}
+            return {
+                "id": str(asset.id),
+                "key": storage_key,
+                "title": label[:44],
+                "sentence": verdict["sentence"],
+                "score": verdict["score"],
+            }
     return None
+
+
+FOOTAGE_TIMEOUT_SECONDS = 75.0
+
+
+def _clip_label(title: str) -> str:
+    """An archive title as an on-screen label: no file numbering or "video by" tails."""
+    text = re.sub(r"\s+", " ", title).strip()
+    text = re.split(r"\s+(?:video|footage|film)\s+by\b", text, flags=re.IGNORECASE)[0]
+    text = re.sub(r"^\d{1,4}[\s_.-]+", "", text)
+    return text[:64].rstrip(" ,;:-")
+
+
+async def _scene_footage(
+    search: footage.FootageSearch,
+    scene: dict[str, Any],
+    query: str,
+    taken: set[str],
+    cache_dir: str,
+) -> tuple[dict[str, Any] | None, list[str], int]:
+    """The archive film that best shows one of this scene's sentences, if any does."""
+    candidates, down = await search.search(query, limit=3)
+    candidates = [c for c in candidates if c.external_id not in taken and c.thumb_url]
+    if not candidates:
+        return None, down, 0
+    thumbs: list[bytes] = []
+    kept: list[footage.ClipCandidate] = []
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(12),
+        follow_redirects=True,
+        headers={"User-Agent": footage.USER_AGENT},
+    ) as client:
+        for candidate in candidates[:6]:
+            try:
+                response = await client.get(candidate.thumb_url)
+                response.raise_for_status()
+            except httpx.HTTPError:
+                continue
+            if response.content and len(response.content) < 8_000_000:
+                thumbs.append(response.content)
+                kept.append(candidate)
+    if not kept:
+        return None, down, 0
+    sentences = _sentences(scene.get("narration") or "") or [query]
+    verdicts = await asyncio.to_thread(
+        relevance.judge,
+        thumbs,
+        [f"{c.title} {c.description}" for c in kept],
+        sentences,
+        cache_dir=cache_dir,
+    )
+    best = max(
+        (i for i, v in enumerate(verdicts) if v["match"]),
+        key=lambda i: verdicts[i]["score"],
+        default=None,
+    )
+    if best is None:
+        return None, down, len(kept)
+    clip, verdict = kept[best], verdicts[best]
+    taken.add(clip.external_id)
+    start = min(clip.duration * 0.25, 30.0) if clip.duration else 4.0
+    return (
+        {
+            "url": clip.video_url,
+            "start": round(start, 2),
+            "sentence": verdict["sentence"],
+            "label": _clip_label(clip.title),
+            "credit": f"{clip.credit} \u00b7 {clip.license_name}"[:90],
+            "provider": clip.provider,
+            "external_id": clip.external_id,
+            "source_url": clip.source_url,
+            "license_name": clip.license_name,
+            "rights_status": clip.rights_status,
+            "title": clip.title,
+            "reason": verdict["reason"],
+        },
+        down,
+        len(kept) - 1,
+    )
+
+
+async def _find_footage(
+    service: VisualProductionService, scenes: list[dict[str, Any]], subject: str
+) -> tuple[dict[Any, dict[str, Any]], list[str], int]:
+    """Real film for as many scenes as the free archives can honestly cover.
+
+    Searches run side by side under one time limit, so a slow archive never holds up
+    the scene films; a scene without a matching clip simply uses pictures and graphics.
+    """
+    search = getattr(service, "footage_search", None)
+    if search is None:
+        return {}, [], 0
+    wanted = [scene for scene in scenes if not scene["has_film"]]
+    taken: set[str] = set()
+    down: set[str] = set()
+    found: dict[Any, dict[str, Any]] = {}
+    rejected = 0
+    gate = asyncio.Semaphore(3)
+    cache_dir = _model_cache(service)
+
+    async def one(scene: dict[str, Any]) -> None:
+        nonlocal rejected
+        terms = _keywords(scene["visual_intention"], scene["title"], limit=3) or subject
+        async with gate:
+            try:
+                clip, failed, misses = await _scene_footage(search, scene, terms, taken, cache_dir)
+            except Exception as exc:  # noqa: BLE001 - footage is a bonus, never a blocker
+                down.add(type(exc).__name__)
+                return
+        down.update(failed)
+        rejected += misses
+        if clip:
+            found[scene["id"]] = clip
+
+    tasks = [asyncio.create_task(one(scene)) for scene in wanted]
+    if tasks:
+        _, pending = await asyncio.wait(tasks, timeout=FOOTAGE_TIMEOUT_SECONDS)
+        for task in pending:
+            task.cancel()
+    return found, sorted(down), rejected
 
 
 def _image_prompt(
@@ -483,6 +648,13 @@ async def auto_produce(
     down: set[str] = set()
     gemini_refusal: str | None = None
     bare = 0
+    checks: dict[str, Any] = {}
+    clips: dict[Any, dict[str, Any]] = {}
+    clip_misses = 0
+    if include_archival:
+        clips, clip_down, clip_misses = await _find_footage(service, scenes, subject)
+        if clip_down:
+            notes.append("Film archives that did not answer: " + ", ".join(clip_down) + ".")
     for scene in scenes:
         pictures = list(scene["stills"])
         seen_files: set[str] = set()
@@ -496,7 +668,7 @@ async def auto_produce(
                     break
                 try:
                     found = await _download_still(
-                        service, project_id, scene, query, down, exclude=seen_files
+                        service, project_id, scene, query, down, exclude=seen_files, stats=checks
                     )
                 except Exception as exc:  # archive search is a bonus, never a blocker
                     notes.append(f"{scene['title']}: archive search failed ({type(exc).__name__})")
@@ -520,8 +692,10 @@ async def auto_produce(
                 gemini_refusal = str(exc)
             except Exception as exc:  # noqa: BLE001 - a failed picture never blocks the scene
                 gemini_refusal = f"Gemini image generation failed ({type(exc).__name__})."
-        if not pictures:
+        if not pictures and scene["id"] not in clips:
             bare += 1
+        # Pictures follow the narration: each one goes where the sentence it shows is said.
+        pictures.sort(key=lambda p: int(p.get("sentence", 99)))
         if not scene["has_film"]:
             # Length follows the words actually spoken, so the film fits its narration
             # without being stretched or left holding on its last frame.
@@ -539,6 +713,7 @@ async def auto_produce(
                 sources=scene.get("sources") or [],
                 look=look,
                 brief=brief.to_dict(),
+                clips=[clips[scene["id"]]] if scene["id"] in clips else None,
             )
             job = await service.enqueue_origins_scene(
                 project_id=project_id,
@@ -555,6 +730,16 @@ async def auto_produce(
         notes.append("Did not answer this time: " + ", ".join(sorted(down)) + ".")
     if gemini_refusal:
         notes.append(gemini_refusal)
+    if checks.get("checked"):
+        how = (
+            "looked at each picture against the narration"
+            if checks.get("method") == "clip"
+            else "compared each archive record's words with the narration (no picture model)"
+        )
+        notes.append(
+            f"Picture check {how}: kept the best match per search, turned down "
+            f"{checks.get('rejected', 0)} of {checks['checked']} that did not fit."
+        )
     if bare:
         notes.append(
             f"{bare} scene(s) have no free picture, so they use text, numbers and timelines only."
@@ -568,7 +753,8 @@ async def auto_produce(
                 checkpoint="autopilot",
                 action="generated",
                 note=(
-                    f"Autopilot queued {len(queued)} scene film(s), pulled {len(stills)} free "
+                    f"Autopilot queued {len(queued)} scene film(s), cut in {len(clips)} archive "
+                    f"film clip(s), pulled {len(stills)} free "
                     f"archive picture(s) and made {len(generated)} with an image generator for "
                     f"{len(scenes)} scene(s)."
                 ),
@@ -580,6 +766,10 @@ async def auto_produce(
         "scene_count": len(scenes),
         "render_jobs_queued": len(queued),
         "archival_stills_added": len(stills),
+        "archive_clips_added": len(clips),
+        "archive_clips_rejected": clip_misses,
+        "pictures_checked": int(checks.get("checked", 0)),
+        "pictures_rejected": int(checks.get("rejected", 0)),
         "generated_images": len(generated),
         "style_auto_approved": style_auto_approved,
         "creative_brief": brief.to_dict(),

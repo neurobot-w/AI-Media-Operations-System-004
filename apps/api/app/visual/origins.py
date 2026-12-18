@@ -523,6 +523,30 @@ def _draw_parallax(scene: _Scene, frame: Image.Image, beat: dict[str, Any], t: f
         pen.text((left + 8, top + h + 16), text, font=_font(_MONO, 14), fill=WHITE)
 
 
+def _draw_footage(scene: _Scene, frame: Image.Image, beat: dict[str, Any], t: float) -> None:
+    """Real archive film, full frame, graded like the stills, with its credit pinned."""
+    from app.visual import footage
+
+    path = str(beat.get("clip") or "")
+    key = ("clip", path)
+    if key not in scene.cache:
+        scene.cache[key] = footage.ClipReader(path, WIDTH, HEIGHT) if path else None
+    reader = scene.cache[key]
+    shot = reader.frame(int(t * FPS)) if reader is not None else None
+    if shot is not None:
+        frame.paste(footage.grade(shot), (0, 0))
+    pen = _Pen(frame)
+    label = str(beat.get("label") or "").strip()
+    credit = str(beat.get("credit") or "Archive film").strip()
+    y = LOGICAL_H - 92
+    pen.rectangle((40, y, 43, y + 12), fill=accent())
+    pen.text((50, y - 2), _spaced("archive footage")[:40], font=_font(_MONO, 12), fill=DIM)
+    if label:
+        text, _ = _typed(label[:64], t - 0.3, cps=38)
+        pen.text((50, y + 16), text, font=_font(_MONO, 14), fill=WHITE)
+    pen.text((50, y + 36), credit[:70], font=_font(_MONO, 11), fill=DIM)
+
+
 def _draw_number(scene: _Scene, frame: Image.Image, beat: dict[str, Any], t: float) -> None:
     pen = _Pen(frame)
     value = str(beat.get("value") or "")
@@ -1074,6 +1098,7 @@ _DRAW = {
 # The globe turns itself and the date card is type: a camera move on top only pushes
 # their edge labels off the frame.
 _OWN_CAMERA = {
+    "footage": "none",
     "document": "none",
     "parallax": "none",
     "map": "push",
@@ -1161,9 +1186,11 @@ def render_frame(
     kind = str(beat.get("kind"))
     number = int(beat.get("_index") or 0)
     frame = scene.base.copy()
-    if kind not in {"map", "parallax", "globe", "terrain"}:
+    if kind not in {"map", "parallax", "globe", "terrain", "footage"}:
         _dust(_Pen(frame), 3, t + index * 0.01)
-    if kind in {"globe", "dateflip"}:
+    if kind == "footage":
+        _draw_footage(scene, frame, beat, t)
+    elif kind in {"globe", "dateflip"}:
         from app.visual import motion
 
         (motion.draw_globe if kind == "globe" else motion.draw_dateflip)(scene, frame, beat, t)
@@ -1292,6 +1319,9 @@ class OriginsRenderer:
                     process.stdin.write(frame.tobytes())
                     frames += 1
                 previous = frame
+                for key, value in scene.cache.items():
+                    if key[0] == "clip" and value is not None:
+                        value.close()
                 scene.cache = {k: v for k, v in scene.cache.items() if k[0] == "photo"}
             process.stdin.close()
             stderr = process.stderr.read() if process.stderr else b""
@@ -1481,6 +1511,7 @@ def plan_beats(
     sources: list[dict[str, Any]] | None = None,
     look: Look | None = None,
     brief: Any = None,
+    clips: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Cut a scene into three-to-five second beats that follow the narration in order.
 
@@ -1507,6 +1538,16 @@ def plan_beats(
     labels = list(image_labels or [])
     records = [s for s in (sources or []) if isinstance(s, dict) and s.get("title")]
     sentences = _sentences(narration)
+    # Archive film goes on the sentence it was matched to (``sentence`` index).
+    film: dict[int, dict[str, Any]] = {}
+    for clip in clips or []:
+        if not isinstance(clip, dict) or not clip.get("url"):
+            continue
+        at = int(clip.get("sentence") or 0)
+        at = min(max(at, 0), max(len(sentences) - 1, 0))
+        while at in film and at + 1 < len(sentences):
+            at += 1
+        film.setdefault(at, clip)
     budget = min(max(float(seconds), min_beat), MAX_SCENE_SECONDS)
     beats: list[dict[str, Any]] = []
     if opens_chapter and chapter_title:
@@ -1529,7 +1570,21 @@ def plan_beats(
         if date:
             dated.append({"date": date.group(0), "label": _date_label(sentence, date)})
         beat: dict[str, Any]
-        if quote:
+        if position in film and not quote:
+            clip = film[position]
+            beat = {
+                "kind": "footage",
+                "url": str(clip["url"]),
+                "start": float(clip.get("start") or 0),
+                "label": str(clip.get("label") or "")[:64],
+                "credit": str(clip.get("credit") or "")[:90],
+                "source": {
+                    k: clip.get(k)
+                    for k in ("provider", "external_id", "source_url", "license_name",
+                              "rights_status", "title", "reason")
+                },
+            }  # fmt: skip
+        elif quote:
             text = quote.group(1)
             tail = " ".join(text.split()[-3:]).rstrip(".,!?")
             record = next(

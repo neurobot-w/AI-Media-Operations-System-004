@@ -125,6 +125,14 @@ def create_app(
                 visual_worker.run_forever(), name="phase5-visual-worker"
             )
             logger.info("visual_worker_started_in_process")
+        if runtime_settings.environment != "test":
+            # Load the picture-check model in the background, so the first autopilot
+            # run does not wait for the download.
+            from app.visual import relevance
+
+            if relevance.enabled():
+                cache = f"{runtime_settings.visual_storage_root.rstrip('/')}/models"
+                asyncio.get_running_loop().run_in_executor(None, relevance.warm, cache)
         video_worker_task: asyncio.Task[None] | None = None
         if runtime_settings.video_worker_enabled:
             video_worker_task = asyncio.create_task(
