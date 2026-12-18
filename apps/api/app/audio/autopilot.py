@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import re
 import shutil
 import subprocess
@@ -76,6 +77,11 @@ class AutopilotError(RuntimeError):
 
 def _music_query(*texts: str) -> str:
     joined = " ".join(texts).casefold()
+    # The cue planner already chose this chapter's mood: search for that, not for the
+    # same "cinematic documentary" track every chapter and every video.
+    planned = re.search(r"\[mood: [^;\]]+; search: ([^\]]+)\]", joined)
+    if planned:
+        return f"{planned.group(1).strip()} instrumental"
     for needle, query in _MOOD_WORDS.items():
         if needle in joined:
             return f"{query} instrumental"
@@ -843,11 +849,23 @@ async def auto_configure(
                 if cue.cue_type == "music"
                 else _sfx_query(cue.prompt or cue.description)
             )
+            # Which of the matches to take is fixed per video and per cue, so two
+            # videos, and two chapters of one video, do not share a recording.
+            pick = (
+                int(
+                    hashlib.sha256(f"{project.id}:{cue.cue_key}:{retakes}".encode()).hexdigest()[
+                        :6
+                    ],
+                    16,
+                )
+                % 8
+            )
+            cue.prompt = f"{cue.prompt} #{pick}"
             if retake:
                 # A different search term brings back a different track.
                 cue.prompt = (
                     f"{MUSIC_VARIATIONS[retakes % len(MUSIC_VARIATIONS)]} "
-                    f"{cue.prompt.split()[0] if cue.prompt else 'documentary'}"
+                    f"{cue.prompt.split()[0] if cue.prompt else 'documentary'} #{pick}"
                 )
         if retake:
             cue.status = "draft"

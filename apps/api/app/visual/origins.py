@@ -60,6 +60,8 @@ def set_accent(colour: Any = None) -> None:
 
 TARGET_BEAT_SECONDS = 4.0
 MAX_BEAT_SECONDS = 5.5
+# The longest one picture, clip or moving graphic stays up under continuing narration.
+MAX_HOLD_SECONDS = 9.0
 MAX_SCENE_SECONDS = 90.0
 TRANSITION_SECONDS = 0.3
 DISSOLVE_SECONDS = 0.6
@@ -523,6 +525,57 @@ def _draw_parallax(scene: _Scene, frame: Image.Image, beat: dict[str, Any], t: f
         pen.text((left + 8, top + h + 16), text, font=_font(_MONO, 14), fill=WHITE)
 
 
+def _draw_still(scene: _Scene, frame: Image.Image, beat: dict[str, Any], t: float) -> None:
+    """One picture filling the frame while the camera travels across it.
+
+    No print border, no label: the picture is the shot. The move (push, pull or a slow
+    pan) alternates from one still to the next so consecutive pictures never move alike.
+    """
+    images = [str(item) for item in beat.get("images") or []]
+    seconds = float(beat.get("seconds") or 4.0)
+    p = _ease_io(t / max(seconds, 0.1))
+    number = int(beat.get("_index") or 0)
+    over = 1.14
+    key = ("still", images[0] if images else "")
+    if key not in scene.cache:
+        scene.cache[key] = (
+            prepare_photo(images[0], (int(WIDTH * over), int(HEIGHT * over))) if images else None
+        )
+    plate = scene.cache[key]
+    if plate is None:
+        return
+    move = ("push", "pan_right", "pull", "pan_left")[number % 4]
+    zoom = {"push": 1.0 + (over - 1.0) * p, "pull": over - (over - 1.0) * p}.get(move, 1.06)
+    # The window on the plate: the whole plate before a push, smaller as the camera closes.
+    scale = 1 / zoom
+    w, h = plate.width * scale, plate.height * scale
+    slack_x, slack_y = plate.width - w, plate.height - h
+    fx = {"pan_right": 0.15 + 0.7 * p, "pan_left": 0.85 - 0.7 * p}.get(move, 0.5)
+    left, top = slack_x * fx, slack_y * 0.45
+    shot = plate.resize(
+        (WIDTH, HEIGHT), Image.BILINEAR, box=(left, top, left + w, top + h), reducing_gap=None
+    )
+    appear = _ease(t / 0.4)
+    if appear < 1:
+        shot = Image.blend(frame, shot, appear)
+    frame.paste(shot, (0, 0))
+    # A soft shade low in the frame, so captions stay readable over any picture.
+    frame.paste(_caption_shade(), (0, 0), _caption_shade_mask())
+
+
+@lru_cache(maxsize=1)
+def _caption_shade() -> Image.Image:
+    return Image.new("RGB", (WIDTH, HEIGHT), (6, 8, 11))
+
+
+@lru_cache(maxsize=1)
+def _caption_shade_mask() -> Image.Image:
+    ramp = np.zeros((HEIGHT, 1), dtype=np.float32)
+    start = int(HEIGHT * 0.72)
+    ramp[start:, 0] = np.linspace(0.0, 0.62, HEIGHT - start) ** 1.3
+    return Image.fromarray((np.repeat(ramp, WIDTH, axis=1) * 255).astype(np.uint8), "L")
+
+
 def _draw_footage(scene: _Scene, frame: Image.Image, beat: dict[str, Any], t: float) -> None:
     """Real archive film, full frame, graded like the stills, with its credit pinned."""
     from app.visual import footage
@@ -536,15 +589,17 @@ def _draw_footage(scene: _Scene, frame: Image.Image, beat: dict[str, Any], t: fl
     if shot is not None:
         frame.paste(footage.grade(shot), (0, 0))
     pen = _Pen(frame)
-    label = str(beat.get("label") or "").strip()
-    credit = str(beat.get("credit") or "Archive film").strip()
-    y = LOGICAL_H - 92
-    pen.rectangle((40, y, 43, y + 12), fill=accent())
-    pen.text((50, y - 2), _spaced("archive footage")[:40], font=_font(_MONO, 12), fill=DIM)
-    if label:
-        text, _ = _typed(label[:64], t - 0.3, cps=38)
-        pen.text((50, y + 16), text, font=_font(_MONO, 14), fill=WHITE)
-    pen.text((50, y + 36), credit[:70], font=_font(_MONO, 11), fill=DIM)
+    # Only the credit a licence asks for, small and out of the caption's way. The
+    # archive's own title is a catalogue entry, not something to read on screen.
+    credit = str(beat.get("credit") or "").strip()
+    if credit and t < 3.0:
+        pen.text(
+            (LOGICAL_W - 40, 30),
+            credit[:70],
+            font=_font(_MONO, 11),
+            fill=_mix(DIM, _ease(t / 0.4)),
+            anchor="ra",
+        )
 
 
 def _draw_number(scene: _Scene, frame: Image.Image, beat: dict[str, Any], t: float) -> None:
@@ -1084,6 +1139,7 @@ _DRAW = {
     "quote": _draw_quote,
     "photo": _draw_photo,
     "parallax": _draw_parallax,
+    "still": _draw_still,
     "number": _draw_number,
     "year": _draw_year,
     "timeline": _draw_timeline,
@@ -1101,6 +1157,7 @@ _OWN_CAMERA = {
     "footage": "none",
     "document": "none",
     "parallax": "none",
+    "still": "none",
     "map": "push",
     "chapter": "pull",
     "globe": "none",
@@ -1186,7 +1243,7 @@ def render_frame(
     kind = str(beat.get("kind"))
     number = int(beat.get("_index") or 0)
     frame = scene.base.copy()
-    if kind not in {"map", "parallax", "globe", "terrain", "footage"}:
+    if kind not in {"map", "parallax", "still", "globe", "terrain", "footage"}:
         _dust(_Pen(frame), 3, t + index * 0.01)
     if kind == "footage":
         _draw_footage(scene, frame, beat, t)
@@ -1460,11 +1517,36 @@ def _sentences(text: str) -> list[str]:
     ]
 
 
+_GRIEF = re.compile(
+    r"\b(died|dies|death|dead|funeral|grief|griev\w*|mourn\w*|buried|burial|killed|"
+    r"massacre\w*|executed|tragedy|coffin|grave)\b",
+    re.IGNORECASE,
+)
+_TRIUMPH = re.compile(
+    r"\b(victory|independen\w*|freedom|free|celebrat\w*|triumph\w*|summit|won|"
+    r"champion\w*|cheer\w*|proud\w*|hero\w*|liberat\w*|hoist\w*|raised)\b",
+    re.IGNORECASE,
+)
+_LONG_QUOTE = re.compile(r"[\u201c\"]([^\u201d\"]{70,})[\u201d\"]")
+
+
 def music_mood(narration: str, *, opens_chapter: bool = False) -> str:
-    """The bed a scene asks for: tension under a turn, a pulse under facts, air otherwise."""
+    """What a scene asks of the music, including nothing at all.
+
+    A scene about loss, or one that hands the floor to a long quotation, plays with no
+    bed (``"none"``): silence under the voice is a choice, not a gap. Otherwise tension
+    under a turn, warmth under a win, a pulse under facts, and air for the rest.
+    """
+    grief = len(_GRIEF.findall(narration))
+    if grief >= 2 or _LONG_QUOTE.search(narration):
+        return "none"
+    if grief:
+        return "solemn"
     hits = len(_TENSION.findall(narration))
     if hits >= 2:
         return "tension"
+    if len(_TRIUMPH.findall(narration)) >= 2:
+        return "warm"
     if _FIGURE.search(narration) or len(_DATE.findall(narration)) >= 2:
         return "pulse"
     return "reveal" if opens_chapter else "ambient"
@@ -1512,8 +1594,16 @@ def plan_beats(
     look: Look | None = None,
     brief: Any = None,
     clips: list[dict[str, Any]] | None = None,
+    chapter_cards: bool = False,
+    shown: dict[str, int] | None = None,
 ) -> list[dict[str, Any]]:
     """Cut a scene into three-to-five second beats that follow the narration in order.
+
+    The film is pictures first. A picture or clip is shown once and fills the frame; a
+    sentence with nothing of its own to show stays on the picture before it instead of
+    being typed onto a black screen. ``shown`` is the video's memory across scenes
+    (dates, names and graphics already used), so the same card never comes round again.
+    Chapter titles organise the script and are not shown unless ``chapter_cards`` is set.
 
     Each sentence gets the visual that proves it: a quote becomes a marked document, a
     dated fact a source card, a sum of money a counter, named places a map with a route,
@@ -1527,9 +1617,22 @@ def plan_beats(
 
         brief = CreativeBrief.from_dict(brief)
     signature_count: dict[str, int] = {}
+    shown = shown if shown is not None else {}
 
     def wants(kind: str) -> bool:
-        return bool(brief and brief.wants(kind) and signature_count.get(kind, 0) < 2)
+        # A signature graphic at most once a scene and three times a video.
+        return bool(
+            brief
+            and brief.wants(kind)
+            and signature_count.get(kind, 0) < 1
+            and shown.get(f"kind:{kind}", 0) < 3
+        )
+
+    def first_time(key: str) -> bool:
+        if shown.get(key):
+            return False
+        shown[key] = 1
+        return True
 
     min_beat, max_beat = (
         (MIN_BEAT_SECONDS, MAX_BEAT_SECONDS) if look.is_house else (look.min_beat, look.max_beat)
@@ -1550,12 +1653,15 @@ def plan_beats(
         film.setdefault(at, clip)
     budget = min(max(float(seconds), min_beat), MAX_SCENE_SECONDS)
     beats: list[dict[str, Any]] = []
-    if opens_chapter and chapter_title:
+    if chapter_cards and opens_chapter and chapter_title:
         beats.append(
             {"kind": "chapter", "number": chapter_number or 1, "text": chapter_title, "_w": 9}
         )
     dated: list[dict[str, str]] = []
     names_seen: list[str] = []
+    total_words = max(sum(len(x.split()) for x in sentences), 1)
+    hold_words = total_words * MAX_HOLD_SECONDS / budget
+    held = {"still", "parallax", "photo", "footage", "map", "terrain", "crowd"}
     used_images = 0
     mapped: set[str] = set()
     documents = 0
@@ -1627,6 +1733,7 @@ def plan_beats(
                 "label": " ".join(sentence.split()[:7]).strip(" ,."),
             }
             signature_count["crowd"] = signature_count.get("crowd", 0) + 1
+            shown["kind:crowd"] = shown.get("kind:crowd", 0) + 1
         elif wants("terrain") and _LAND.search(sentence) and not figure:
             beat = {
                 "kind": "terrain",
@@ -1637,6 +1744,7 @@ def plan_beats(
             if places:
                 mapped.update(p["name"] for p in places[:1])
             signature_count["terrain"] = signature_count.get("terrain", 0) + 1
+            shown["kind:terrain"] = shown.get("kind:terrain", 0) + 1
         elif wants("blocks") and figure and not date:
             found = [m.group(0).strip() for m in _FIGURE.finditer(sentence)][:4]
             after = sentence.split(figure.group(0), 1)[-1].strip(" ,.")
@@ -1647,6 +1755,7 @@ def plan_beats(
                 "caption": " ".join(after.split()[:8]) if len(found) == 1 else "",
             }
             signature_count["blocks"] = signature_count.get("blocks", 0) + 1
+            shown["kind:blocks"] = shown.get("kind:blocks", 0) + 1
         elif figure and date and len(sentence) <= 130:
             beat = {
                 "kind": "evidence",
@@ -1666,44 +1775,47 @@ def plan_beats(
         elif places:
             mapped.update(p["name"] for p in places[:1])
             beat = {"kind": "map", "places": places[:1], "label": places[0]["name"]}
-        elif date and len(dated) >= 3 and not any(b["kind"] == "timeline" for b in beats):
+        elif (
+            date
+            and len(dated) >= 3
+            and not any(b["kind"] == "timeline" for b in beats)
+            and first_time("timeline:" + "|".join(d["date"] for d in dated[-5:]))
+        ):
             beat = {"kind": "timeline", "events": dated[-5:]}
-        elif date:
+        elif date and first_time(f"year:{date.group(0)[-4:]}"):
             year = _YEAR.search(date.group(0))
             beat = {
                 "kind": "year",
                 "value": year.group(1) if year else date.group(0)[-4:],
                 "label": dated[-1]["label"],
             }
-        elif images and used_images < len(images) * 2:
-            at = used_images % len(images)
-            fallback = (names + names_seen + [title])[0]
+        elif used_images < len(images):
+            # Every picture is shown once, full frame. Every third one is a framed
+            # print in the video's own treatment, so the pictures do not all sit alike.
+            at = used_images
+            label = labels[at] if at < len(labels) else ""
             treatment = brief.treatment(used_images) if brief else "parallax"
-            if treatment == "photo" and len(images) >= 2:
-                picked = [images[(at + k) % len(images)] for k in range(min(3, len(images)))]
+            if at % 3 == 2 and treatment == "photo" and len(images) - at >= 2:
+                picked = images[at : at + 2]
                 beat = {
                     "kind": "photo",
                     "images": picked,
-                    "labels": [
-                        (
-                            labels[(at + k) % len(images)]
-                            if (at + k) % len(images) < len(labels)
-                            else ""
-                        )
-                        or fallback
-                        for k in range(len(picked))
-                    ],
+                    "labels": [labels[at + k] if at + k < len(labels) else "" for k in range(2)],
                 }
+                used_images += 1
+            elif at % 3 == 2:
+                beat = {"kind": "parallax", "images": [images[at]], "labels": [label]}
+                if treatment == "callout" and label:
+                    beat["callout"] = " ".join(label.split()[:4])
             else:
-                beat = {
-                    "kind": "parallax",
-                    "images": [images[at]],
-                    "labels": [labels[at] if at < len(labels) and labels[at] else fallback],
-                }
-                if treatment == "callout":
-                    beat["callout"] = " ".join(str(beat["labels"][0]).split()[:4])
+                beat = {"kind": "still", "images": [images[at]], "labels": [label]}
             used_images += 1
-        elif names and not any(b.get("text") == names[0] for b in beats):
+        elif beats and beats[-1]["kind"] in held and beats[-1]["_w"] + words <= hold_words:
+            # Nothing new to show: the narration carries on over the picture already up.
+            beats[-1]["_w"] += words
+            beats[-1]["_s"] = f"{beats[-1].get('_s', '')} {sentence}".strip()
+            continue
+        elif names and first_time(f"name:{names[0]}"):
             beat = {"kind": "name", "text": names[0], "label": title[:60]}
         elif len(sentence) <= 170:
             beat = {"kind": "statement", "text": sentence, "highlight": _keyword(sentence)}
@@ -1728,26 +1840,19 @@ def plan_beats(
             },
         )
     # Pictures that no sentence claimed still get shown: two or three as dealt prints.
-    if images and used_images == 0:
-        fallback = names_seen + [title]
-        if len(images) == 1:
-            beats.append(
-                {
-                    "kind": "parallax",
-                    "images": images[:1],
-                    "labels": [(labels + fallback)[0]],
-                    "_w": 10,
-                }
-            )
-        else:
-            beats.append(
-                {
-                    "kind": "photo",
-                    "images": images[:3],
-                    "labels": (labels + fallback)[: len(images[:3])],
-                    "_w": 12,
-                }
-            )
+    # Pictures no sentence claimed take the place of text-only beats, in order.
+    for index, beat in enumerate(beats):
+        if used_images >= len(images):
+            break
+        if beat["kind"] in {"statement", "name"}:
+            beats[index] = {
+                "kind": "still",
+                "images": [images[used_images]],
+                "labels": [labels[used_images] if used_images < len(labels) else ""],
+                "_w": beat["_w"],
+                "_s": beat.get("_s", ""),
+            }
+            used_images += 1
     if not beats:
         beats.append({"kind": "statement", "text": title or chapter_title or "\u2026", "_w": 10})
     # Too many beats for the time: fold the lightest ones into their neighbours.
@@ -1768,13 +1873,20 @@ def plan_beats(
         if share > max_beat and beat["kind"] not in {"chapter"}:
             half = beat["_w"] / 2
             beat["_w"] = half
-            if images:
-                at = (used_images + index) % len(images)
+            if used_images < len(images):
+                at = used_images
+                used_images += 1
                 extra: dict[str, Any] = {
-                    "kind": "parallax",
+                    "kind": "still",
                     "images": [images[at]],
-                    "labels": [labels[at] if at < len(labels) and labels[at] else title],
+                    "labels": [labels[at] if at < len(labels) else ""],
                 }
+            elif beat["kind"] in held or share <= MAX_HOLD_SECONDS:
+                # A picture, clip or moving graphic holds under the narration; it is
+                # never broken up by the same sentence typed onto a black screen.
+                beat["_w"] = half * 2
+                index += 1
+                continue
             else:
                 # No picture to cut to: say the next thing a new way. A document is
                 # followed by its quote typed out, a figure or date by the sentence it
@@ -1815,6 +1927,10 @@ def plan_beats(
             beat["transition"] = "whip_left" if number % 2 else "whip_right"
         elif kind == "map":
             beat["transition"] = "zoom"
+        elif kind == "still":
+            # Picture to picture is a dissolve or a straight cut, the way an editor
+            # joins stills; whips are kept for a change of subject.
+            beat["transition"] = "dissolve" if number % 3 else "cut"
         elif kind in {"photo", "parallax"}:
             beat["transition"] = "leak" if number % 2 else "whip_left"
         elif kind == "number":

@@ -36,7 +36,18 @@ def test_plan_beats_reads_quotes_dates_and_figures_from_the_narration() -> None:
         seconds=30,
     )
     kinds = [beat["kind"] for beat in beats]
-    assert kinds[0] == "chapter"
+    # Chapter titles organise the script; they are not shown unless asked for.
+    assert "chapter" not in kinds
+    carded = plan_beats(
+        narration=NARRATION,
+        title="Who is Satoshi",
+        chapter_title="The crash",
+        chapter_number=1,
+        opens_chapter=True,
+        seconds=30,
+        chapter_cards=True,
+    )
+    assert carded[0]["kind"] == "chapter"
     # Beats follow the narration in order: the dates, the quote as a document, the sum.
     assert kinds.index("year") < kinds.index("document") < kinds.index("number")
     document = next(beat for beat in beats if beat["kind"] == "document")
@@ -47,7 +58,7 @@ def test_plan_beats_reads_quotes_dates_and_figures_from_the_narration() -> None:
     assert (number["value"], number["label"]) == ("$70 billion", "sits untouched")
     assert sum(beat["seconds"] for beat in beats) == pytest.approx(30, abs=0.1)
     # Something new reaches the screen every few seconds, each with a planned transition.
-    assert all(beat["seconds"] <= 5.6 for beat in beats)
+    assert all(beat["seconds"] <= 9.1 for beat in beats)
     assert all(beat["transition"] for beat in beats)
 
 
@@ -72,7 +83,7 @@ def test_plan_beats_uses_pictures_and_never_returns_an_empty_scene() -> None:
         narration="The file stays shut.", title="Cold case", images=["a/b.jpg"], seconds=8
     )
     assert any(
-        beat["kind"] in {"photo", "parallax"} and beat["images"] == ["a/b.jpg"]
+        beat["kind"] in {"still", "photo", "parallax"} and beat["images"] == ["a/b.jpg"]
         for beat in with_picture
     )
     empty = plan_beats(narration="", title="Cold case", seconds=6)

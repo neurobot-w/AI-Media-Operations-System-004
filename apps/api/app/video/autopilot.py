@@ -9,6 +9,7 @@ and cues are placed exactly where the audio timeline put them.
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from typing import TYPE_CHECKING, Any
 
@@ -266,6 +267,9 @@ async def auto_assemble(service: VideoEditingService, project_id: uuid.UUID) -> 
                     if at < seg_end - 0.05:
                         sound_events.append({"t": round(at, 3), "sfx": str(event.get("sfx"))})
                 mood = str((meta.get("render_spec") or {}).get("music_mood") or "ambient")
+                # Three scenes running on the same bed is wallpaper: the third rests.
+                if len(sound_moods) >= 2 and all(m["mood"] == mood for m in sound_moods[-2:]):
+                    mood = "none"
                 sound_moods.append(
                     {"start": round(seg_start, 3), "end": round(seg_end, 3), "mood": mood}
                 )
@@ -386,6 +390,8 @@ async def auto_assemble(service: VideoEditingService, project_id: uuid.UUID) -> 
             "narration": [[round(w[0], 3), round(w[1], 3)] for w in narration_windows.values()],
             "drops": chapter_drops,
             "with_bed": not has_music,
+            # The video's own number: its keys and effect takes differ from other videos'.
+            "seed": int(hashlib.sha256(str(project.id).encode()).hexdigest()[:6], 16) % 997,
         }
         design = TrackSpec(
             track_key="a-design", kind="sfx", label="Sound design", order_index=len(tracks) + 1

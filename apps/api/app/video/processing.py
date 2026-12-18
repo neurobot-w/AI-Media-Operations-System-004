@@ -24,8 +24,8 @@ from pathlib import Path
 from typing import Any
 
 from app.core.config import Settings
+from app.reference.captions import PHRASE_CHARS, PHRASE_WORDS, rechunk_srt, sentence_srt
 from app.reference.captions import force_style as caption_force_style
-from app.reference.captions import rechunk_srt, sentence_srt
 from app.video.timeline import (
     ClipSpec,
     CompiledRenderPlan,
@@ -621,16 +621,17 @@ class FFmpegVideoProcessor:
         if subtitle_path is not None and burn:
             if not self._has_filter("subtitles"):
                 raise VideoProcessingError("FFmpeg subtitles filter is unavailable.")
-            # Documentary captions: one sentence at a time, centred, medium-small. A
-            # profile may still ask for short phrases (``mode: phrase``) instead.
+            # Captions are short phrases low in the frame, a few words at a time. A
+            # profile may still ask for whole sentences (``mode: sentence``).
             caption_style = dict(profile.settings.get("caption_style") or {})
             if subtitle_path.is_file():
                 source = subtitle_path.read_text(encoding="utf-8")
-                if str(caption_style.get("mode") or "sentence") == "phrase":
+                if str(caption_style.get("mode") or "phrase") != "sentence":
                     recut = rechunk_srt(
                         source,
-                        int(caption_style.get("max_words") or 7),
+                        min(max(int(caption_style.get("max_words") or PHRASE_WORDS), 2), 6),
                         str(caption_style.get("case") or "sentence"),
+                        max_chars=PHRASE_CHARS,
                     )
                 else:
                     recut = sentence_srt(source, int(caption_style.get("sentence_max_words") or 14))

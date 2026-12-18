@@ -1277,6 +1277,13 @@ class OpenverseMediaProvider:
                 "AUDIO_OPENVERSE_BASE_URL."
             )
         clean_prompt = " ".join(prompt.split())
+        # A trailing "#n" picks the n-th match instead of the first, so two cues with
+        # the same search words do not come back as the same recording.
+        pick = 0
+        marker = re.search(r"\s#(\d{1,4})$", clean_prompt)
+        if marker:
+            pick = int(marker.group(1))
+            clean_prompt = clean_prompt[: marker.start()].strip()
         if not clean_prompt:
             raise ValueError("An audio search prompt is required.")
         try:
@@ -1287,7 +1294,7 @@ class OpenverseMediaProvider:
                         "Openverse found no openly licensed matches for this cue.",
                         category="provider_request_failed",
                     )
-                item = candidates[0]
+                item = candidates[pick % len(candidates)]
                 media_url = str(item["url"]).strip()
                 response, content = await _read_limited_response(
                     client,

@@ -14,11 +14,13 @@ import asyncio
 import hashlib
 import re
 import uuid
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import httpx
 from sqlalchemy import select
 
+from app.core.spoken_text import spoken_text
 from app.models import (
     NarrationBlock,
     ScriptChapter,
@@ -173,7 +175,7 @@ async def _scene_rows(
                         )
                     ).all()
                 )
-                narration = " ".join(block.text for block in blocks)
+                narration = spoken_text(" ".join(block.text for block in blocks))
             if not narration:
                 blocks = list(
                     (
@@ -184,7 +186,7 @@ async def _scene_rows(
                         )
                     ).all()
                 )
-                narration = " ".join(block.text for block in blocks[:2])
+                narration = spoken_text(" ".join(block.text for block in blocks[:2]))
             assets = list(
                 (
                     await session.scalars(
@@ -214,7 +216,12 @@ async def _scene_rows(
                         for a in assets
                     ),
                     "stills": [
-                        {"id": str(a.id), "key": a.storage_key, "title": a.title}
+                        {
+                            "id": str(a.id),
+                            "key": a.storage_key,
+                            "title": a.title,
+                            "sha": a.file_sha256 or a.storage_key,
+                        }
                         for a in assets
                         if a.asset_type == "image"
                         and a.storage_key
@@ -237,6 +244,48 @@ async def _scene_rows(
         return output
 
 
+_LABEL_NOISE = re.compile(
+    r"\d{3,}|[_/\\#@]|\.(?:jpe?g|png|webp|tiff?|gif|svg)\b|https?:|\b(?:img|dsc|pixabay|"
+    r"unsplash|pexels|flickr|illustration|generated|render|stock|photo by)\b",
+    re.IGNORECASE,
+)
+
+
+def screen_label(title: str, provider: str = "") -> str:
+    """An archive title as an on-screen caption, or nothing.
+
+    Only a title a person wrote as a caption is shown. File names, catalogue numbers,
+    tag lists from stock sites and anything from a generator would put clutter on the
+    picture, so they are left off: a picture needs no label to be in the film.
+    """
+    if provider.casefold() in {"pixabay", "pexels", "ai_generated"}:
+        return ""
+    text = re.sub(r"^File:|\.\w{3,4}$|\(\d+\)", "", title or "")
+    text = re.sub(r"\s+", " ", text).strip(" ,-")
+    words = text.split()
+    if not 2 <= len(words) <= 8 or len(text) > 44 or "," in text or _LABEL_NOISE.search(text):
+        return ""
+    return text
+
+
+def shares_subject(record: str, *texts: str) -> bool:
+    """Whether an archive record names anything the narration or the subject does."""
+    # Compared on the first five letters, so "mount" meets "mountain" and "climbs" "climbed".
+    words = {w[:5] for w in re.findall(r"[a-z]{4,}", record.casefold()) if w not in _STOPWORDS}
+    wanted = {
+        w[:5]
+        for text in texts
+        for w in re.findall(r"[a-z]{4,}", (text or "").casefold())
+        if w not in _STOPWORDS
+    }
+    return bool(words & wanted)
+
+
+def pictures_wanted(narration: str, base: int = 3) -> int:
+    """How many pictures a scene should look for: about one for every two sentences."""
+    return min(max(base, (len(_sentences(narration)) + 1) // 2), 6)
+
+
 async def _download_still(
     service: VisualProductionService,
     project_id: uuid.UUID,
@@ -245,8 +294,14 @@ async def _download_still(
     unavailable_sources: set[str] | None = None,
     exclude: set[str] | None = None,
     stats: dict[str, Any] | None = None,
-) -> dict[str, Any] | None:
-    usable, unavailable = await service.free_archive.search(query, limit=6)
+    keep: int = 1,
+) -> list[dict[str, Any]]:
+    """Up to ``keep`` pictures from the free archives that show what the scene says.
+
+    ``exclude`` is the whole video's memory of files already looked at or used (by
+    address and by content), so no picture is ever shown twice in one film.
+    """
+    usable, unavailable = await service.free_archive.search(query, limit=max(6, keep * 3))
     if unavailable_sources is not None:
         unavailable_sources.update(unavailable)
     checking = relevance.enabled()
@@ -260,7 +315,7 @@ async def _download_still(
     if exclude is not None:
         usable = [c for c in usable if str(c.file_url) not in exclude]
     fetched: list[tuple[Any, bytes, str]] = []
-    for candidate in usable[:4]:
+    for candidate in usable[: max(4, keep * 2)]:
         if exclude is not None:
             exclude.add(str(candidate.file_url))
         try:
@@ -277,9 +332,14 @@ async def _download_still(
         content_type = response.headers.get("content-type", "").split(";")[0].strip()
         if not data or len(data) > _MAX_ARCHIVAL_BYTES or not content_type.startswith("image/"):
             continue
+        digest = "sha256:" + hashlib.sha256(data).hexdigest()
+        if exclude is not None:
+            if digest in exclude:
+                continue
+            exclude.add(digest)
         fetched.append((candidate, data, content_type))
     if not fetched:
-        return None
+        return []
     # Look at the pictures: keep the one that best shows what the narration says.
     sentences = _sentences(scene.get("narration") or "") or [scene.get("visual_intention") or query]
     verdicts = await asyncio.to_thread(
@@ -298,7 +358,15 @@ async def _download_still(
         stats["checked"] = stats.get("checked", 0) + len(verdicts)
         stats["rejected"] = stats.get("rejected", 0) + len(verdicts) - len(ranked)
         stats["method"] = verdicts[0]["method"] if verdicts else stats.get("method")
-    for verdict in ranked[:1]:
+    kept: list[dict[str, Any]] = []
+    claimed: set[int] = set()
+    for verdict in ranked:
+        if len(kept) >= keep:
+            break
+        # One picture per sentence from a search: two of the same moment read as a repeat.
+        if verdict["sentence"] in claimed and len(sentences) > 1:
+            continue
+        claimed.add(verdict["sentence"])
         candidate, data, content_type = fetched[verdict.pop("i")]
         extension = {"image/png": "png", "image/webp": "webp"}.get(content_type, "jpg")
         async with service.database.session_factory() as session:
@@ -365,26 +433,19 @@ async def _download_still(
                 )
             )
             await session.commit()
-            label = re.sub(r"^File:|\.\w{3,4}$|\(\d+\)", "", candidate.title).strip(" ,-")
-            return {
-                "id": str(asset.id),
-                "key": storage_key,
-                "title": label[:44],
-                "sentence": verdict["sentence"],
-                "score": verdict["score"],
-            }
-    return None
+            kept.append(
+                {
+                    "id": str(asset.id),
+                    "key": storage_key,
+                    "title": screen_label(candidate.title, candidate.provider),
+                    "sentence": verdict["sentence"],
+                    "score": verdict["score"],
+                }
+            )
+    return kept
 
 
 FOOTAGE_TIMEOUT_SECONDS = 75.0
-
-
-def _clip_label(title: str) -> str:
-    """An archive title as an on-screen label: no file numbering or "video by" tails."""
-    text = re.sub(r"\s+", " ", title).strip()
-    text = re.split(r"\s+(?:video|footage|film)\s+by\b", text, flags=re.IGNORECASE)[0]
-    text = re.sub(r"^\d{1,4}[\s_.-]+", "", text)
-    return text[:64].rstrip(" ,;:-")
 
 
 async def _scene_footage(
@@ -393,10 +454,20 @@ async def _scene_footage(
     query: str,
     taken: set[str],
     cache_dir: str,
+    subject: str = "",
 ) -> tuple[dict[str, Any] | None, list[str], int]:
     """The archive film that best shows one of this scene's sentences, if any does."""
     candidates, down = await search.search(query, limit=3)
-    candidates = [c for c in candidates if c.external_id not in taken and c.thumb_url]
+    # A clip has to be about this story: its record must name something the narration
+    # or the subject names. A good-looking frame from an unrelated film is not a match.
+    about = (scene.get("narration") or "", scene.get("visual_intention") or "", subject, query)
+    candidates = [
+        c
+        for c in candidates
+        if c.external_id not in taken
+        and c.thumb_url
+        and shares_subject(f"{c.title} {c.description}", *about)
+    ]
     if not candidates:
         return None, down, 0
     thumbs: list[bytes] = []
@@ -440,7 +511,6 @@ async def _scene_footage(
             "url": clip.video_url,
             "start": round(start, 2),
             "sentence": verdict["sentence"],
-            "label": _clip_label(clip.title),
             "credit": f"{clip.credit} \u00b7 {clip.license_name}"[:90],
             "provider": clip.provider,
             "external_id": clip.external_id,
@@ -479,7 +549,9 @@ async def _find_footage(
         terms = _keywords(scene["visual_intention"], scene["title"], limit=3) or subject
         async with gate:
             try:
-                clip, failed, misses = await _scene_footage(search, scene, terms, taken, cache_dir)
+                clip, failed, misses = await _scene_footage(
+                    search, scene, terms, taken, cache_dir, subject
+                )
             except Exception as exc:  # noqa: BLE001 - footage is a bonus, never a blocker
                 down.add(type(exc).__name__)
                 return
@@ -506,19 +578,78 @@ def _image_prompt(
     look like that video and not like every other one.
     """
     subject = _keywords(scene["title"], scene["visual_intention"], limit=6) or project_title
+    # A generated face must never stand in for a real person. When the scene is about
+    # someone by name, the picture is of the place and the objects, with no one in it.
+    named = _names_people(f"{project_title}. {scene.get('narration') or ''}")
+    if named:
+        for name in named:
+            subject = re.sub(re.escape(name), "", subject, flags=re.IGNORECASE)
+            for part in name.split():
+                subject = re.sub(rf"\b{re.escape(part)}\b", "", subject, flags=re.IGNORECASE)
+        subject = re.sub(r"\s+", " ", subject).strip() or "the setting of the story"
+        people = (
+            "No people and no faces at all: show only the place, the landscape, the "
+            "building or the objects of the moment"
+        )
+        about = "a documentary"
+    else:
+        people = "Anonymous figures only, seen from behind or far away, no recognisable real people"
+        about = f"a documentary about {project_title}"
     if brief is not None:
         return brief.ai_prompt(
-            f"Documentary illustration about {project_title}: {subject}. "
-            "Anonymous figures only, no recognisable real people, no letters, no logos, "
-            "no watermarks"
+            f"Documentary illustration for {about}: {subject}. "
+            f"{people}, no letters, no captions, no logos, no watermarks"
         )
     return (
-        f"A single photorealistic 3D render for a documentary about {project_title}: "
+        f"A single photorealistic 3D render for {about}: "
         f"{subject}. One clear object or place on a dark matte table or in a dark room, "
         "black background, soft single light from the side, shallow depth of field, "
-        "monochrome with a faint warm highlight. No text, no letters, no logos, no "
-        "watermarks, no recognisable real people."
+        f"monochrome with a faint warm highlight. {people}. No text, no letters, no "
+        "logos, no watermarks, no recognisable real people."
     )
+
+
+_PERSON = re.compile(r"\b([A-Z][a-z]+(?:\s[A-Z][a-z]+){1,2})\b")
+_NOT_PEOPLE = {
+    "The", "This", "That", "These", "Those", "When", "After", "Before", "Mount", "Lake",
+    "River", "New", "North", "South", "East", "West", "United", "Republic", "Union", "Great",
+    "World", "Independence", "National", "Royal", "Saint", "San", "Los", "Las", "Cape", "Port",
+    "January", "February", "March", "April", "May", "June", "July", "August", "September",
+    "October", "November", "December", "Monday", "Tuesday", "Wednesday", "Thursday",
+    "Friday", "Saturday", "Sunday", "In", "On", "At", "By", "For", "But", "And", "Who",
+    "What", "Why", "How", "Where", "It", "He", "She", "They", "We", "His", "Her",
+}  # fmt: skip
+
+
+def _names_people(text: str) -> list[str]:
+    """Likely personal names in the text (two or three capitalised words in a row)."""
+    return list(
+        dict.fromkeys(
+            name for name in _PERSON.findall(text or "") if not set(name.split()) & _NOT_PEOPLE
+        )
+    )
+
+
+def _without_watermark(content: bytes, content_type: str, provider: str) -> tuple[bytes, str]:
+    """Free generators stamp their name in the bottom corner: trim that strip off."""
+    if provider not in {"pollinations", "ai_horde"}:
+        return content, content_type
+    import io
+
+    from PIL import Image
+
+    try:
+        with Image.open(io.BytesIO(content)) as image:
+            image = image.convert("RGB")
+            width, height = image.size
+            cut = int(height * 0.08)
+            side = int(cut * 16 / 9 / 2)
+            image = image.crop((side, 0, width - side, height - cut))
+            out = io.BytesIO()
+            image.save(out, "PNG")
+    except (OSError, ValueError):
+        return content, content_type
+    return out.getvalue(), "image/png"
 
 
 async def _generate_still(
@@ -533,6 +664,10 @@ async def _generate_still(
     generated = await service.image_provider.generate(
         prompt=prompt, size="1280x720", quality="low", output_format="png"
     )
+    content, content_type = _without_watermark(
+        generated.content, generated.content_type, generated.provider
+    )
+    generated = replace(generated, content=content, content_type=content_type)
     width, height = service._validate_image_bytes(generated.content)
     extension = generated.content_type.split("/", 1)[-1]
     async with service.database.session_factory() as session:
@@ -586,7 +721,8 @@ async def _generate_still(
             )
         )
         await session.commit()
-    return {"id": str(asset_id), "key": storage_key, "title": "Illustration"}
+    # No label: a generated picture is never captioned as if it were a record.
+    return {"id": str(asset_id), "key": storage_key, "title": ""}
 
 
 async def _creative_brief(
@@ -654,32 +790,49 @@ async def auto_produce(
         clips, clip_down, clip_misses = await _find_footage(service, scenes, subject)
         if clip_down:
             notes.append("Film archives that did not answer: " + ", ".join(clip_down) + ".")
+    # The whole video's memory: files already used, and cards already shown.
+    seen_files: set[str] = set()
+    shown: dict[str, int] = {}
+    used_keys: set[str] = set()
     for scene in scenes:
-        pictures = list(scene["stills"])
-        seen_files: set[str] = set()
-        if include_archival and len(pictures) < brief.pictures_per_scene:
+        pictures = []
+        for picture in scene["stills"]:
+            mark = "sha256:" + str(picture.get("sha") or picture["key"])
+            if picture["key"] in used_keys or mark in seen_files:
+                continue
+            seen_files.add(mark)
+            pictures.append(picture | {"title": screen_label(str(picture.get("title") or ""))})
+        target = pictures_wanted(scene["narration"], brief.pictures_per_scene)
+        if include_archival and len(pictures) < target:
             scene_terms = _keywords(scene["title"], scene["visual_intention"], limit=3)
             intention = _keywords(scene["visual_intention"], limit=4)
             short = " ".join(intention.split()[:2])
             wanted = (intention, short, f"{subject} {scene_terms}".strip(), subject)
             for query in [q for q in dict.fromkeys(wanted) if q]:
-                if len(pictures) >= brief.pictures_per_scene:
+                if len(pictures) >= target:
                     break
                 try:
                     found = await _download_still(
-                        service, project_id, scene, query, down, exclude=seen_files, stats=checks
+                        service,
+                        project_id,
+                        scene,
+                        query,
+                        down,
+                        exclude=seen_files,
+                        stats=checks,
+                        keep=min(3, target - len(pictures)),
                     )
                 except Exception as exc:  # archive search is a bonus, never a blocker
                     notes.append(f"{scene['title']}: archive search failed ({type(exc).__name__})")
                     break
-                if found:
-                    pictures.append(found)
-                    stills.append(found["id"])
-        # Every scene also gets an illustration in this video's own style (2D/3D people,
-        # places or objects), so a scene is never only one archive photo and text.
+                pictures.extend(found)
+                stills.extend(item["id"] for item in found)
+        # Real pictures and film come first. A generated picture is made only where the
+        # archives had too little for the scene, and motion graphics cover the rest.
+        real = len(pictures) + (1 if scene["id"] in clips else 0)
         if (
             brief.ai_per_scene
-            and len(pictures) < brief.pictures_per_scene + brief.ai_per_scene
+            and real < 2
             and service.image_provider.configured
             and gemini_refusal is None
         ):
@@ -691,6 +844,7 @@ async def auto_produce(
                 gemini_refusal = str(exc)
             except Exception as exc:  # noqa: BLE001 - a failed picture never blocks the scene
                 gemini_refusal = f"Gemini image generation failed ({type(exc).__name__})."
+        used_keys.update(p["key"] for p in pictures)
         if not pictures and scene["id"] not in clips:
             bare += 1
         # Pictures follow the narration: each one goes where the sentence it shows is said.
@@ -713,12 +867,15 @@ async def auto_produce(
                 look=look,
                 brief=brief.to_dict(),
                 clips=[clips[scene["id"]]] if scene["id"] in clips else None,
+                shown=shown,
             )
             job = await service.enqueue_origins_scene(
                 project_id=project_id,
                 scene_id=scene["id"],
                 beats=beats,
-                tag=(scene["chapter_title"] or project_title or "")[:40],
+                # The corner mark is the film's title, never a chapter heading: chapters
+                # organise the script and are not shown to the viewer.
+                tag=(project_title or "")[:40],
                 source_asset_ids=[p["id"] for p in pictures],
                 music_mood=music_mood(scene["narration"], opens_chapter=scene["opens_chapter"]),
                 look=look.to_dict() if look else None,
@@ -736,13 +893,11 @@ async def auto_produce(
             else "compared each archive record's words with the narration (no picture model)"
         )
         notes.append(
-            f"Picture check {how}: kept the best match per search, turned down "
+            f"Picture check {how}: kept the best matches per search, turned down "
             f"{checks.get('rejected', 0)} of {checks['checked']} that did not fit."
         )
     if bare:
-        notes.append(
-            f"{bare} scene(s) have no free picture, so they use text, numbers and timelines only."
-        )
+        notes.append(f"{bare} scene(s) have no picture or film, so they use motion graphics only.")
     async with service.database.session_factory() as session:
         project = await service._project(session, project_id)
         project.status = "in_production"

@@ -229,6 +229,31 @@ def _extract_word_timing(item: dict[str, Any]) -> tuple[float, float] | None:
     return start, end
 
 
+_PHRASE_END = {".", ",", "?", "!", ";", ":", "\u2014"}
+
+
+def _phrases(text: str, max_words: int, max_chars: int) -> list[str]:
+    """Narration as short caption phrases: a few words each, broken at punctuation."""
+    lines: list[list[str]] = []
+    current: list[str] = []
+    for word in text.split():
+        if current and len(" ".join([*current, word])) > max_chars:
+            lines.append(current)
+            current = []
+        current.append(word)
+        ends = word.rstrip("\"'\u201d)")[-1:] in _PHRASE_END
+        if len(current) >= max_words or (ends and len(current) >= max(2, max_words // 2)):
+            lines.append(current)
+            current = []
+    if current:
+        joined = " ".join([*(lines[-1] if lines else []), *current])
+        if lines and len(current) == 1 and len(joined) <= max_chars:
+            lines[-1].extend(current)
+        else:
+            lines.append(current)
+    return [" ".join(line) for line in lines]
+
+
 def segments_from_word_alignments(
     *,
     word_alignments: list[dict[str, Any]],
@@ -239,11 +264,13 @@ def segments_from_word_alignments(
     fps_den: int,
     max_chars: int = 84,
     max_seconds: float = 6.0,
+    max_words: int | None = None,
 ) -> list[SubtitleSegmentSpec]:
     """Build subtitle segments from real word-level alignment timestamps.
 
-    Words are grouped into readable lines capped by character count and
-    duration; timing comes 1:1 from the alignment record — never interpolated.
+    Words are grouped into readable lines capped by character count, word count and
+    duration, and a line ends at punctuation once it holds a few words, so captions
+    are short phrases. Timing comes 1:1 from the alignment record — never interpolated.
     """
     timed: list[tuple[str, float, float]] = []
     for item in word_alignments:
@@ -293,7 +320,13 @@ def segments_from_word_alignments(
         candidate = (" ".join([*line_words, word])).strip()
         too_long = len(candidate) > max_chars and line_words
         too_slow = line_start is not None and (word_end - line_start) > max_seconds and line_words
-        if too_long or too_slow:
+        too_many = bool(max_words) and len(line_words) >= int(max_words or 0)
+        phrase_end = (
+            bool(max_words)
+            and len(line_words) >= max(2, int(max_words or 0) // 2)
+            and line_words[-1].rstrip("\"'\u201d)")[-1:] in _PHRASE_END
+        )
+        if too_long or too_slow or too_many or phrase_end:
             _flush()
             line_start = word_start
         if line_start is None:
@@ -317,8 +350,11 @@ def segments_from_narration_span(
     fps_num: int,
     fps_den: int,
     max_chars: int = 84,
+    max_words: int | None = None,
 ) -> list[SubtitleSegmentSpec]:
     """Sentence-split approved narration text across its real placement span.
+
+    With ``max_words`` the text is cut into short phrases instead of sentences.
 
     Used only when word-level alignment is unavailable; timing still comes from
     the actual timeline placement of the narration audio (never invented).
@@ -337,6 +373,8 @@ def segments_from_narration_span(
             merged[-1] = f"{merged[-1]} {sentence}"
         else:
             merged.append(sentence)
+    if max_words:
+        merged = _phrases(text, int(max_words), max_chars)
     total_chars = sum(len(s) for s in merged) or 1
     span = end_seconds - start_seconds
     segments: list[SubtitleSegmentSpec] = []

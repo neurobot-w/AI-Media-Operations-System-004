@@ -26,9 +26,9 @@ def _ass_colour(rgb: Any, alpha: int = 0) -> str:
 def force_style(captions: dict[str, Any] | None) -> str:
     """ASS overrides for the subtitles filter.
 
-    Captions sit in the middle of the frame, medium-small, so they read without covering
-    the picture's subject or pulling the eye off it. A profile can still ask for the old
-    lower-third placement with ``layout: bottom``.
+    Captions sit low in the frame, in the lower third, medium-small, so they read
+    without covering the picture's subject. A profile can ask for the middle of the frame
+    with ``layout: center``.
     """
     c = dict(captions or {})
     size = float(c.get("size") or 0.034)  # line height as a share of frame height
@@ -42,9 +42,10 @@ def force_style(captions: dict[str, Any] | None) -> str:
         border = "BorderStyle=1,Outline=0.8,Shadow=0.8,BackColour=&H96000000"
     else:
         border = "BorderStyle=1,Outline=1.2,Shadow=0.8,BackColour=&H96000000"
-    if str(c.get("layout") or "center") == "bottom":
+    if str(c.get("layout") or "bottom") != "center":
         bottom = float(c.get("position_y") or 0.9)  # bottom edge of the caption
-        margin_v = max(4, round((1.0 - min(max(bottom, 0.5), 0.99)) * _ASS_HEIGHT))
+        # Never higher than the lower fifth, whatever a reference video measured.
+        margin_v = max(4, round((1.0 - min(max(bottom, 0.84), 0.96)) * _ASS_HEIGHT))
         placement = f"Alignment=2,MarginV={margin_v}"
     else:
         # SRT styles use the legacy SSA numbering, where 10 is the middle of the frame.
@@ -74,26 +75,39 @@ def _stamp(value: float) -> str:
     return f"{int(h):02d}:{int(m):02d}:{s:06.3f}".replace(".", ",")
 
 
-def chunk_words(words: list[str], max_words: int) -> list[list[str]]:
-    """Split into chunks of at most ``max_words``, breaking after punctuation first."""
+PHRASE_WORDS = 5
+PHRASE_CHARS = 34
+
+
+def chunk_words(words: list[str], max_words: int, max_chars: int | None = None) -> list[list[str]]:
+    """Split into chunks of at most ``max_words``, breaking after punctuation first.
+
+    With ``max_chars`` a chunk also never runs longer than one short line.
+    """
     max_words = max(1, int(max_words))
     chunks: list[list[str]] = []
     current: list[str] = []
     for word in words:
+        if max_chars and current and len(" ".join([*current, word])) > max_chars:
+            chunks.append(current)
+            current = []
         current.append(word)
-        ends = word[-1:] in {".", ",", "?", "!", ";", ":"}
+        ends = word.rstrip("\"'\u201d)")[-1:] in {".", ",", "?", "!", ";", ":", "\u2014"}
         if len(current) >= max_words or (ends and len(current) >= max(2, max_words // 2)):
             chunks.append(current)
             current = []
     if current:
-        if chunks and len(current) == 1 and len(chunks[-1]) < max_words + 1:
+        fits = not max_chars or (chunks and len(" ".join([*chunks[-1], current[0]])) <= max_chars)
+        if chunks and len(current) == 1 and len(chunks[-1]) < max_words + 1 and fits:
             chunks[-1].append(current[0])
         else:
             chunks.append(current)
     return chunks
 
 
-def rechunk_srt(text: str, max_words: int, case: str = "sentence") -> str:
+def rechunk_srt(
+    text: str, max_words: int, case: str = "sentence", max_chars: int | None = None
+) -> str:
     """Re-cut every cue into short chunks timed by word share."""
     out: list[str] = []
     number = 0
@@ -102,7 +116,7 @@ def rechunk_srt(text: str, max_words: int, case: str = "sentence") -> str:
         words = match.group(4).split()
         if not words:
             continue
-        chunks = chunk_words(words, max_words)
+        chunks = chunk_words(words, max_words, max_chars)
         total = sum(len(" ".join(c)) for c in chunks) or 1
         t = start
         for chunk in chunks:
