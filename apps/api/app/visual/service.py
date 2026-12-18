@@ -235,15 +235,19 @@ class VisualProductionService:
         self.free_archive = FreeArchiveSearch(
             wikimedia=self.wikimedia,
             smithsonian_api_key=settings.smithsonian_api_key,
+            pixabay_api_key=settings.pixabay_api_key,
             timeout_seconds=settings.research_connector_timeout_seconds,
         )
         self.origins_renderer = OriginsRenderer()
-        # Archive film for scenes (NASA, Internet Archive, Wikimedia Commons). Off in tests,
+        # Archive film for scenes (NASA, Internet Archive, Wikimedia Commons, and Pixabay
+        # when its key is set). Off in tests,
         # which never reach the network.
         from app.visual.footage import FootageSearch
 
         self.footage_search: FootageSearch | None = (
-            FootageSearch() if settings.environment != "test" else None
+            FootageSearch(pixabay_api_key=settings.pixabay_api_key.get_secret_value())
+            if settings.environment != "test"
+            else None
         )
         self.style_agent = VisualDirectorAgent()
         self.planner_agent = SceneToAssetPlanningAgent()

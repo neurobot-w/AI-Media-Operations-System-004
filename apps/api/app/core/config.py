@@ -92,6 +92,9 @@ class Settings(BaseSettings):
     # are never included in connector status, persisted query parameters, or application logs.
     openalex_api_key: SecretStr = Field(default_factory=lambda: SecretStr(""))
     smithsonian_api_key: SecretStr = Field(default_factory=lambda: SecretStr(""))
+    # Pixabay photos and stock film for the visual autopilot (free key, Pixabay Content
+    # License). Blank leaves Pixabay off.
+    pixabay_api_key: SecretStr = Field(default_factory=lambda: SecretStr(""))
     research_connector_timeout_seconds: float = Field(default=12, gt=0, le=60)
     research_results_per_query: int = Field(default=5, ge=1, le=10)
     research_max_queries: int = Field(default=12, ge=1, le=30)

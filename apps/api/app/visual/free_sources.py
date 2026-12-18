@@ -21,12 +21,15 @@ from app.visual.connectors import (
 )
 
 USER_AGENT = "NeuroDocumentaryAI/0.1 (visual asset research)"
-FREE_RIGHTS = {"public_domain", "cc0", "cc_by", "cc_by_sa"}
+# provider_terms_reviewed: a provider licence we reviewed that allows commercial reuse
+# (Pixabay Content License).
+FREE_RIGHTS = {"public_domain", "cc0", "cc_by", "cc_by_sa", "provider_terms_reviewed"}
 SOURCE_LABELS = {
     "wikimedia_commons": "Wikimedia Commons",
     "smithsonian_open_access": "Smithsonian Open Access",
     "nasa_images": "NASA Image Library",
     "openverse": "Openverse (public domain and CC0)",
+    "pixabay": "Pixabay",
 }
 
 
@@ -254,6 +257,7 @@ class FreeArchiveSearch:
         *,
         wikimedia: WikimediaCommonsVisualConnector,
         smithsonian_api_key: SecretStr,
+        pixabay_api_key: SecretStr | None = None,
         timeout_seconds: float = 15,
         connectors: list[tuple[str, Any]] | None = None,
     ) -> None:
@@ -272,6 +276,17 @@ class FreeArchiveSearch:
             ("nasa_images", NasaImagesConnector(timeout_seconds=timeout_seconds)),
             ("openverse", OpenverseImagesConnector(timeout_seconds=timeout_seconds)),
         ]
+        pixabay_key = pixabay_api_key.get_secret_value().strip() if pixabay_api_key else ""
+        if pixabay_key:
+            # Last: archive pictures read as documentary; stock photos fill the gaps.
+            from app.visual.pixabay import PixabayImagesConnector
+
+            self.connectors.append(
+                (
+                    "pixabay",
+                    PixabayImagesConnector(api_key=pixabay_key, timeout_seconds=timeout_seconds),
+                )
+            )
 
     async def search(
         self, query: str, *, limit: int = 6, enough: int = 3

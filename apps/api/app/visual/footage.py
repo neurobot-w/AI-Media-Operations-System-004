@@ -5,6 +5,8 @@ Sources, each with its licence kept beside the clip:
 * NASA Image and Video Library (public domain under NASA's media guidelines).
 * Internet Archive films marked CC0 or Public Domain Mark by their uploader.
 * Wikimedia Commons video files under public-domain or CC licences.
+* Pixabay stock film under the Pixabay Content License, when PIXABAY_API_KEY is set
+  (``app/visual/pixabay.py``).
 
 The autopilot picks clips (search plus a relevance check against the sentence). The
 visual worker fetches only the few seconds it needs, straight from the archive with
@@ -260,10 +262,14 @@ class CommonsVideoSearch:
 class FootageSearch:
     """Asks every free video archive and keeps what answers."""
 
-    def __init__(self, sources: list[Any] | None = None) -> None:
+    def __init__(self, sources: list[Any] | None = None, *, pixabay_api_key: str = "") -> None:
         self.sources = sources if sources is not None else [
             NasaVideoSearch(), ArchiveOrgVideoSearch(), CommonsVideoSearch()
         ]  # fmt: skip
+        if sources is None and pixabay_api_key.strip():
+            from app.visual.pixabay import PixabayVideoSearch
+
+            self.sources.append(PixabayVideoSearch(api_key=pixabay_api_key))
 
     async def search(self, query: str, limit: int = 4) -> tuple[list[ClipCandidate], list[str]]:
         found: list[ClipCandidate] = []
@@ -271,7 +277,7 @@ class FootageSearch:
         for source in self.sources:
             try:
                 found.extend(await source.search(query, limit=limit))
-            except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            except (httpx.HTTPError, ValueError, KeyError, TypeError, RuntimeError):
                 down.append(source.name)
         return found, down
 
