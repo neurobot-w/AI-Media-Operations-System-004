@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import threading
 from datetime import UTC, datetime
 from io import BytesIO
@@ -69,12 +70,19 @@ def analyse_video(
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     say = progress or (lambda stage, value: None)
+    say("probe", 0.0)
     info = az.probe(source)
     end = min(end, info["duration_seconds"] or end)
-    fps = float(info["video"]["fps"] or 30)
     say("probe", 1.0)
+    say("validate", 0.0)
+    if not info.get("video"):
+        raise ValueError("The reference has no video stream.")
+    fps = float(info["video"]["fps"] or 30)
+    if end - start <= 0:
+        raise ValueError("The interval to analyse is empty.")
     stamps = az.frame_timestamps(source, start, end)
     expected = len(stamps) or int((end - start) * fps)
+    say("validate", 1.0)
     manifest: dict[str, Any] = {
         "analyzer_version": ANALYZER_VERSION,
         "input_kind": "video",
@@ -113,6 +121,7 @@ def analyse_video(
         cancel=cancel,
     )
     say("frames", 1.0)
+    say("shots", 0.0)
     transitions = az.detect_transitions(stream, fps)
     shots = az.build_shots(stream, transitions, fps, frames_path)
     az.annotate_frames(frames_path, shots, transitions)
@@ -121,34 +130,73 @@ def analyse_video(
     (out / "transitions.json").write_text(json.dumps(transitions, indent=1))
     say("shots", 1.0)
 
+    say("captions", 0.0)
     texts = _screen_text_from_video(source, stream, fps, run_ocr=run_ocr, cancel=cancel)
     az.write_jsonl(texts, out / "screen_text.jsonl")
     say("captions", 1.0)
 
-    audio: dict[str, Any] = {"events": [], "series": {}}
-    meter: dict[str, Any] = {}
-    if info.get("audio"):
-        samples = az.decode_audio(source, start, end)
-        audio = az.audio_features(samples, offset=start)
-        del samples
-        meter = az.loudness(source, start, end)
-    az.write_jsonl(audio["events"], out / "audio_events.jsonl")
-    say("audio", 1.0)
-
+    say("transcript", 0.0)
     transcript = (
-        az.transcribe(source, start, end)
+        az.transcribe(source, start, end, progress=say)
         if run_transcript and info.get("audio")
-        else {"status": "skipped", "words": []}
+        else {
+            "status": "skipped",
+            "reason": "no audio stream" if not info.get("audio") else "switched off",
+            "words": [],
+        }
     )
+    if cancel is not None and cancel.is_set():
+        raise az.AnalysisCancelled("cancelled")
     if transcript.get("status") != "ok":
         transcript = _subtitle_transcript(texts, transcript)
     (out / "transcript_words.json").write_text(json.dumps(transcript, indent=1))
     say("transcript", 1.0)
 
+    say("audio", 0.0)
+    audio: dict[str, Any] = {"events": [], "series": {}}
+    meter: dict[str, Any] = {}
+    if info.get("audio"):
+        samples = az.decode_audio(source, start, end)
+        say("audio", 0.3)
+        audio = az.audio_features(samples, offset=start)
+        del samples
+        say("audio", 0.7)
+        meter = az.loudness(source, start, end)
+    az.write_jsonl(audio["events"], out / "audio_events.jsonl")
+    say("audio", 1.0)
+
+    say("sync", 0.0)
     sync = synchronise(shots, transitions, texts, audio, transcript)
     (out / "av_synchronization.json").write_text(json.dumps(sync, indent=1))
+    say("sync", 0.5)
     sheets = contact_sheets_from_video(source, shots, out / "contact_sheets")
+    # The same records under their documented names.
+    for source, alias in (
+        ("shots.json", "reference_shots.json"),
+        ("transcript_words.json", "reference_transcript.json"),
+        ("av_synchronization.json", "reference_av_timeline.json"),
+    ):
+        if (out / source).is_file():
+            shutil.copyfile(out / source, out / alias)
+    (out / "reference_audio_events.json").write_text(json.dumps(audio["events"], indent=1))
     timeline_png(shots, texts, audio, out / "timeline.png", start, end)
+    say("sync", 1.0)
+    # Analyses that could not be performed are recorded, never filled in.
+    missing: list[str] = []
+    if manifest["processing"]["ocr"] == "unavailable":
+        missing.append("On-screen text was not read: no OCR engine was available.")
+    if transcript.get("status") != "ok":
+        missing.append(
+            "Narration was not transcribed by speech recognition "
+            f"({transcript.get('reason') or transcript.get('status')})."
+        )
+    if not info.get("audio"):
+        missing.append("The file has no audio stream; music and sound were not analysed.")
+    missing.append(
+        "Music, voice and effects were not separated into stems: no source-separation "
+        "model is installed. Music and effects are detected from the mixed track."
+    )
+    manifest["missing_analyses"] = missing
     manifest.update(
         {
             "status": "completed",

@@ -23,6 +23,7 @@ from app.api.routes import (
     publishing,
     reference,
     research,
+    sections,
     shorts,
     storage,
     storytelling,
@@ -38,6 +39,9 @@ from app.database.engine import Database
 from app.intelligence.service import IntelligenceService
 from app.orchestration.foundation import FoundationWorkflow
 from app.reference.service import ReferenceService
+from app.reference.worker import ReferenceWorker
+from app.sections.service import SectionService
+from app.sections.worker import SectionWorker
 from app.services.activity import ActivityService
 from app.services.analytics.worker import AnalyticsWorkerLoop
 from app.services.idempotency import IdempotencyGuard
@@ -99,12 +103,25 @@ def create_app(
     )
     visual_service = VisualProductionService(db, runtime_settings)
     reference_service = ReferenceService(db, runtime_settings)
+    reference_worker = ReferenceWorker(reference_service)
+    sections_service = SectionService(db, runtime_settings)
+    sections_worker = SectionWorker(sections_service)
+    sections_worker_embedded = (
+        runtime_settings.sections_worker_enabled
+        if runtime_settings.sections_worker_enabled is not None
+        else runtime_settings.environment != "test"
+    )
     visual_workflow = VisualProductionPlanningWorkflow(visual_service)
     visual_worker = VisualRenderWorker(visual_service)
     visual_worker_embedded = (
         runtime_settings.visual_worker_embedded
         if runtime_settings.visual_worker_embedded is not None
         else runtime_settings.environment == "production"
+    )
+    reference_worker_embedded = (
+        runtime_settings.reference_worker_enabled
+        if runtime_settings.reference_worker_enabled is not None
+        else runtime_settings.environment != "test"
     )
     audio_worker = AudioBackgroundWorker(db, runtime_settings)
     video_worker = VideoRenderWorkerLoop(db, runtime_settings)
@@ -150,6 +167,18 @@ def create_app(
             publishing_worker_task = asyncio.create_task(
                 publishing_worker.run_forever(), name="phase9-publishing-worker"
             )
+        reference_worker_task: asyncio.Task[None] | None = None
+        if reference_worker_embedded:
+            # Without this nothing ever claims a reference analysis and uploads sit
+            # at "queued 0%" for ever.
+            reference_worker_task = asyncio.create_task(
+                reference_worker.run_forever(), name="reference-analysis-worker"
+            )
+        sections_worker_task: asyncio.Task[None] | None = None
+        if sections_worker_embedded:
+            sections_worker_task = asyncio.create_task(
+                sections_worker.run_forever(), name="section-production-worker"
+            )
         analytics_worker_task: asyncio.Task[None] | None = None
         if runtime_settings.analytics_worker_enabled:
             analytics_worker_task = asyncio.create_task(
@@ -164,6 +193,16 @@ def create_app(
             shorts_worker.stop()
             publishing_worker.stop()
             analytics_worker.stop()
+            reference_worker.stop()
+            sections_worker.stop()
+            if sections_worker_task is not None:
+                # A render in a thread cannot be interrupted; its lease expires and the
+                # section is claimed again after the restart.
+                with suppress(asyncio.CancelledError, Exception, TimeoutError):
+                    await asyncio.wait_for(sections_worker_task, timeout=5)
+            if reference_worker_task is not None:
+                with suppress(asyncio.CancelledError, Exception):
+                    await asyncio.wait_for(reference_worker_task, timeout=10)
             if audio_worker_task is not None:
                 with suppress(asyncio.CancelledError):
                     await audio_worker_task
@@ -214,6 +253,7 @@ def create_app(
     app.state.intelligence_service = intelligence_service
     app.state.visual_service = visual_service
     app.state.reference_service = reference_service
+    app.state.sections_service = sections_service
     app.state.visual_workflow = visual_workflow
     app.state.audio_worker = audio_worker
     app.state.video_worker = video_worker
@@ -365,6 +405,7 @@ def create_app(
     api_router.include_router(storytelling.router)
     api_router.include_router(visual.router)
     api_router.include_router(reference.router)
+    api_router.include_router(sections.router)
     api_router.include_router(audio.router)
     api_router.include_router(video.router)
     api_router.include_router(shorts.router)

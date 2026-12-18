@@ -10,6 +10,7 @@ import {
   type Artifacts,
   type ProfileComparison,
   type ProjectAssignment,
+  type ReferenceDiagnostics,
   type Shot,
   type StyleProfileSummary,
   type TextEvent,
@@ -26,6 +27,27 @@ function clock(seconds: number): string {
 }
 
 const ACTIVE = new Set(["queued", "running"]);
+
+const STATE_LABEL: Record<string, string> = {
+  analysis_queued: "Queued for analysis",
+  analysis_running: "Analysing",
+  completed: "Completed",
+  analysis_failed: "Analysis failed",
+  cancelled: "Cancelled",
+  retry_pending: "Waiting to retry",
+};
+
+function ago(iso: string | null): string {
+  if (!iso) return "never";
+  const seconds = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
+  if (seconds < 90) return `${seconds} s ago`;
+  if (seconds < 5400) return `${Math.round(seconds / 60)} min ago`;
+  return new Date(iso).toLocaleString();
+}
+
+function gigabytes(bytes: number): string {
+  return `${(bytes / 1e9).toFixed(1)} GB`;
+}
 
 /**
  * Reference Studio: upload a reference documentary, analyse an interval frame by frame,
@@ -47,6 +69,11 @@ export function ReferenceStudio() {
   const [urlOffset, setUrlOffset] = useState(0);
   const [start, setStart] = useState(0);
   const [end, setEnd] = useState(300);
+  const [whole, setWhole] = useState(true);
+  const [upload, setUpload] = useState<{ state: string; fraction: number } | null>(null);
+  const [diagnostics, setDiagnostics] = useState<ReferenceDiagnostics | null>(null);
+  const [bibleParts, setBibleParts] = useState<string[]>([]);
+  const [bibleText, setBibleText] = useState<string | null>(null);
   const [compareA, setCompareA] = useState("");
   const [compareB, setCompareB] = useState("");
   const [comparison, setComparison] = useState<ProfileComparison | null>(null);
@@ -60,14 +87,21 @@ export function ReferenceStudio() {
 
   const load = useCallback(async () => {
     try {
-      const [nextJobs, nextVideos, nextProfiles] = await Promise.all([
+      // Each list loads on its own: one slow or failed call must not blank the others.
+      const [nextJobs, nextVideos, nextProfiles, nextDiagnostics] = await Promise.allSettled([
         referenceApi.jobs(),
         referenceApi.videos(),
         referenceApi.profiles(),
+        referenceApi.diagnostics(),
       ]);
-      setJobs(nextJobs.items);
-      setVideos(Object.fromEntries(nextVideos.items.map((video) => [video.id, video.title])));
-      setProfiles(nextProfiles.items);
+      if (nextDiagnostics.status === "fulfilled") setDiagnostics(nextDiagnostics.value);
+      if (nextJobs.status === "fulfilled") setJobs(nextJobs.value.items);
+      if (nextVideos.status === "fulfilled") {
+        setVideos(Object.fromEntries(nextVideos.value.items.map((video) => [video.id, video.title])));
+      }
+      if (nextProfiles.status === "fulfilled") setProfiles(nextProfiles.value.items);
+      const failed = [nextJobs, nextVideos, nextProfiles].find((result) => result.status === "rejected");
+      if (failed && failed.status === "rejected") setError(message(failed.reason));
     } catch (reason) {
       setError(message(reason));
     }
@@ -122,15 +156,31 @@ export function ReferenceStudio() {
 
   async function uploadAndAnalyse() {
     if (!file) return;
-    await act(
-      "Uploading",
-      async () => {
-        const video = await referenceApi.upload(file, { title, sourceUrl, urlOffset });
-        await referenceApi.analyse(video.id, { start_seconds: start, end_seconds: end, ocr: true, transcript: true });
-        setFile(null);
-      },
-      "Uploaded. The analysis is queued and runs in the background.",
-    );
+    setBusy("Uploading");
+    setError(null);
+    setDone(null);
+    setUpload({ state: "uploading", fraction: 0 });
+    try {
+      const video = await referenceApi.upload(file, { title, sourceUrl, urlOffset }, (fraction) =>
+        setUpload({ state: fraction >= 1 ? "validating" : "uploading", fraction }),
+      );
+      setUpload({ state: "uploaded", fraction: 1 });
+      await referenceApi.analyse(video.id, {
+        start_seconds: whole ? 0 : start,
+        end_seconds: whole ? null : end,
+        ocr: true,
+        transcript: true,
+      });
+      setFile(null);
+      setUpload(null);
+      setDone("Uploaded and checked. The analysis is queued.");
+      await load();
+    } catch (reason) {
+      setUpload({ state: "upload_failed", fraction: 0 });
+      setError(message(reason));
+    } finally {
+      setBusy(null);
+    }
   }
 
   async function runCompare() {
@@ -208,6 +258,12 @@ export function ReferenceStudio() {
               <span>URL offset s</span>
               <input min={0} onChange={(event) => setUrlOffset(Number(event.target.value))} type="number" value={urlOffset} />
             </label>
+            <label className="audio-field ref-check">
+              <input checked={whole} onChange={(event) => setWhole(event.target.checked)} type="checkbox" />
+              <span>Whole video</span>
+            </label>
+          </div>
+          <div className="ref-row" hidden={whole}>
             <label className="audio-field">
               <span>From s</span>
               <input min={0} onChange={(event) => setStart(Number(event.target.value))} type="number" value={start} />
@@ -219,13 +275,27 @@ export function ReferenceStudio() {
           </div>
           <button
             className="audio-primary-button"
-            disabled={!file || busy !== null || end <= start}
+            disabled={!file || busy !== null || (!whole && end <= start)}
             onClick={() => void uploadAndAnalyse()}
             type="button"
           >
             {busy === "Uploading" ? <LoaderCircle className="spin" size={14} /> : <Upload size={14} />}
             {busy === "Uploading" ? "Uploading" : "Upload and analyse"}
           </button>
+          {upload ? (
+            <div className="ref-upload" role="status">
+              <span>
+                {upload.state === "uploading"
+                  ? `Uploading ${Math.round(upload.fraction * 100)}%`
+                  : upload.state === "validating"
+                    ? "Sent. The server is checking the file"
+                    : upload.state === "uploaded"
+                      ? "Uploaded. Queuing the analysis"
+                      : "Upload failed"}
+              </span>
+              <progress max={1} value={upload.fraction} />
+            </div>
+          ) : null}
         </div>
 
         <div className="pq-step">
@@ -237,13 +307,28 @@ export function ReferenceStudio() {
               {jobs.map((entry) => (
                 <div className={`pq-option ref-job ${selectedJob === entry.id ? "is-on" : ""}`} key={entry.id}>
                   <button className="ref-link" onClick={() => void openJob(entry.id)} type="button">
-                    {videos[entry.reference_video_id] ?? "Reference"} · {clock(entry.start_seconds)}–
-                    {clock(entry.end_seconds ?? 0)}
+                    {videos[entry.reference_video_id] ?? "Reference"} ·{" "}
+                    {entry.end_seconds == null
+                      ? "whole video"
+                      : `${clock(entry.start_seconds)}–${clock(entry.end_seconds)}`}
                   </button>
                   <span className={`pq-state ref-state-${entry.status}`}>
-                    {entry.status}
-                    {ACTIVE.has(entry.status) ? ` ${Math.round(entry.progress * 100)}% ${entry.stage}` : ""}
+                    {entry.status === "queued" && diagnostics && !diagnostics.worker.online
+                      ? "Waiting for a worker"
+                      : (STATE_LABEL[entry.state] ?? entry.status)}
+                    {entry.status === "running" ? ` ${Math.round(entry.progress * 100)}%` : ""}
                   </span>
+                  {entry.status === "running" ? (
+                    <span className="ref-progress">
+                      <progress max={1} value={entry.progress} />
+                      <span className="audio-muted">{entry.stage}</span>
+                    </span>
+                  ) : null}
+                  {entry.state === "retry_pending" ? (
+                    <span className="audio-muted">
+                      Attempt {entry.attempt_count} of {entry.max_attempts} failed; next try {ago(entry.next_attempt_at).replace(" ago", "")}.
+                    </span>
+                  ) : null}
                   {entry.error_message ? <span className="pq-warn">{entry.error_message}</span> : null}
                   <span className="pq-row-actions">
                     {ACTIVE.has(entry.status) ? (
@@ -254,6 +339,19 @@ export function ReferenceStudio() {
                       >
                         <Square size={12} /> Cancel
                       </button>
+                    ) : null}
+                    {entry.status === "succeeded" && typeof entry.summary.profile_id === "string" ? (
+                      <label className="ref-check">
+                        <input
+                          checked={bibleParts.includes(entry.summary.profile_id)}
+                          onChange={(event) => {
+                            const id = entry.summary.profile_id as string;
+                            setBibleParts((now) => (event.target.checked ? [...now, id] : now.filter((x) => x !== id)));
+                          }}
+                          type="checkbox"
+                        />
+                        <span>Use in Style Bible</span>
+                      </label>
                     ) : null}
                     {entry.status === "failed" || entry.status === "cancelled" ? (
                       <button
@@ -269,6 +367,82 @@ export function ReferenceStudio() {
               ))}
             </div>
           )}
+        </div>
+
+        <div className="pq-step">
+          <h3>Diagnostics</h3>
+          {diagnostics ? (
+            <dl className="ref-diag">
+              <dt>Worker</dt>
+              <dd className={diagnostics.worker.online ? "ref-ok" : "ref-bad"}>
+                {diagnostics.worker.online ? "Online" : "Offline"} · last heartbeat {ago(diagnostics.worker.last_heartbeat)}
+              </dd>
+              <dt>Queue</dt>
+              <dd>
+                {diagnostics.queue.queued} waiting, {diagnostics.queue.running} running, {diagnostics.queue.failed} failed
+                {diagnostics.queue.waiting_for_worker ? " — waiting for a worker" : ""}
+              </dd>
+              <dt>Current job</dt>
+              <dd>
+                {diagnostics.queue.current
+                  ? `${videos[diagnostics.queue.current.reference_video_id] ?? "Reference"} · ${Math.round(diagnostics.queue.current.progress * 100)}% · ${diagnostics.queue.current.stage}`
+                  : "None"}
+              </dd>
+              <dt>Last success</dt>
+              <dd>{diagnostics.last_success ? ago(diagnostics.last_success.completed_at) : "None yet"}</dd>
+              <dt>Last failure</dt>
+              <dd>
+                {diagnostics.last_failure
+                  ? `${ago(diagnostics.last_failure.completed_at ?? diagnostics.last_failure.created_at)} — ${diagnostics.last_failure.error_message ?? "no message"}`
+                  : "None"}
+              </dd>
+              <dt>Storage</dt>
+              <dd className={diagnostics.storage.writable && !diagnostics.storage.low_space ? "" : "ref-bad"}>
+                {diagnostics.storage.kind}, {diagnostics.storage.writable ? "writable" : "not writable"},{" "}
+                {gigabytes(diagnostics.storage.free_bytes)} free of {gigabytes(diagnostics.storage.total_bytes)}
+              </dd>
+              {Object.entries(diagnostics.tools).map(([name, tool]) => {
+                const available = tool.available;
+                const detail = tool.version || tool.engine || "";
+                return (
+                  <div className="ref-diag-row" key={name}>
+                    <dt>{name}</dt>
+                    <dd className={available ? "ref-ok" : "ref-bad"}>
+                      {available ? "Available" : "Missing"}
+                      {detail ? ` · ${detail}` : ""}
+                    </dd>
+                  </div>
+                );
+              })}
+            </dl>
+          ) : (
+            <p className="audio-muted">Diagnostics are not available.</p>
+          )}
+          <h3>Style Bible</h3>
+          <p className="audio-muted">
+            Tick two or more completed analyses, then combine them. Rules the references agree on become global
+            style; where they differ stays a per-documentary choice.
+          </p>
+          <button
+            className="audio-primary-button"
+            disabled={bibleParts.length === 0 || busy !== null}
+            onClick={() =>
+              void act(
+                "Combining",
+                async () => {
+                  const made = await referenceApi.buildBible(bibleParts, "neuro-documentary");
+                  setBibleText((await referenceApi.bible(made.id)).markdown);
+                  setBibleParts([]);
+                },
+                "Style Bible built as a draft. Approve it to direct production.",
+              )
+            }
+            type="button"
+          >
+            <Clapperboard size={14} /> Build Style Bible from {bibleParts.length || "selected"} reference
+            {bibleParts.length === 1 ? "" : "s"}
+          </button>
+          {bibleText ? <pre className="ref-bible">{bibleText}</pre> : null}
         </div>
 
         <div className="pq-step">
@@ -303,6 +477,13 @@ export function ReferenceStudio() {
                   >
                     View
                   </a>
+                  <button
+                    className="audio-secondary-button"
+                    onClick={() => void act("Loading", async () => setBibleText((await referenceApi.bible(profile.id)).markdown))}
+                    type="button"
+                  >
+                    Bible
+                  </button>
                   {profile.status === "draft" ? (
                     <button
                       className="audio-secondary-button"

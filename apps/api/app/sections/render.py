@@ -1,0 +1,203 @@
+"""Picture for one section: render the shots, burn captions, mux the mix."""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+import threading
+from pathlib import Path
+from typing import Any
+
+from app.visual import origins
+
+
+class RenderFailed(RuntimeError):
+    pass
+
+
+def _ffmpeg() -> str:
+    return shutil.which("ffmpeg") or "ffmpeg"
+
+
+def _run(command: list[str], timeout: float = 900) -> None:
+    done = subprocess.run(command, capture_output=True, text=True, timeout=timeout, check=False)  # noqa: S603
+    if done.returncode != 0:
+        raise RenderFailed(f"ffmpeg failed: {done.stderr[-400:]}")
+
+
+def caption_chunks(
+    shots: list[dict[str, Any]], max_words: int = 5, max_chars: int = 32
+) -> list[dict[str, Any]]:
+    """Short caption phrases timed from the word alignment."""
+    words = [w for shot in shots for w in shot["word_alignment"]]
+    chunks: list[dict[str, Any]] = []
+    current: list[dict[str, Any]] = []
+
+    def flush() -> None:
+        if current:
+            chunks.append(
+                {
+                    "text": " ".join(w["word"] for w in current),
+                    "start": current[0]["start"],
+                    "end": current[-1]["end"],
+                }
+            )
+            current.clear()
+
+    for word in words:
+        text = " ".join(w["word"] for w in current + [word])
+        gap = current and word["start"] - current[-1]["end"] > 0.45
+        if current and (len(current) >= max_words or len(text) > max_chars or gap):
+            flush()
+        current.append(word)
+        if word["word"].rstrip("\"'”’)")[-1:] in ".!?":
+            flush()
+    flush()
+    for number, chunk in enumerate(chunks):
+        following = chunks[number + 1]["start"] if number + 1 < len(chunks) else None
+        chunk["end"] = round(
+            min(chunk["end"] + 0.12, following) if following else chunk["end"] + 0.12, 3
+        )
+    return chunks
+
+
+def _stamp(seconds: float) -> str:
+    cs = int(round(max(seconds, 0.0) * 100))
+    return f"{cs // 360000}:{cs // 6000 % 60:02d}:{cs // 100 % 60:02d}.{cs % 100:02d}"
+
+
+def write_ass(chunks: list[dict[str, Any]], path: Path, style: dict[str, Any] | None) -> Path:
+    style = style or {}
+    height, width = origins.HEIGHT, origins.WIDTH
+    size = int(height * float(style.get("size") or 0.036) * 1.25)
+    margin = int(height * (1.0 - float(style.get("position_y") or 0.9)))
+    upper = str(style.get("case") or "sentence") == "upper"
+    lines = [
+        "[Script Info]", "ScriptType: v4.00+", f"PlayResX: {width}", f"PlayResY: {height}",
+        "WrapStyle: 2", "", "[V4+ Styles]",
+        "Format: Name, Fontname, Fontsize, PrimaryColour, OutlineColour, BackColour, Bold, "
+        "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV",
+        f"Style: Cap,DejaVu Sans,{size},&H00F0F4F4,&H00101010,&H80000000,1,1,2.2,0.6,2,60,60,"
+        f"{margin}",
+        "", "[Events]", "Format: Layer, Start, End, Style, Text",
+    ]  # fmt: skip
+    for chunk in chunks:
+        text = chunk["text"].upper() if upper else chunk["text"]
+        text = text.replace("{", "(").replace("}", ")").replace("\n", " ")
+        lines.append(f"Dialogue: 0,{_stamp(chunk['start'])},{_stamp(chunk['end'])},Cap,{text}")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def render_picture(
+    *,
+    shots: list[dict[str, Any]],
+    folder: Path,
+    frames: int,
+    fps: int,
+    tag: str,
+    look: dict[str, Any] | None,
+    brief: dict[str, Any] | None,
+    previous_frame: str | None,
+    captions: bool,
+    caption_style: dict[str, Any] | None,
+    cancel: threading.Event | None = None,
+) -> dict[str, Any]:
+    """Render the shots to ``picture.mp4`` (exactly ``frames`` frames, no audio)."""
+    folder.mkdir(parents=True, exist_ok=True)
+    raw = folder / "raw.mp4"
+    spec = {
+        "beats": [dict(shot["beat"]) for shot in shots],
+        "tag": tag,
+        "look": look,
+        "brief": brief,
+        "previous_frame": previous_frame,
+    }
+    result = origins.OriginsRenderer().render_mp4(spec, output_path=raw, cancel_event=cancel)
+    if int(result["frame_count"]) != frames:
+        raise RenderFailed(
+            f"The renderer produced {result['frame_count']} frames; the section needs {frames}."
+        )
+    picture = folder / "picture.mp4"
+    chunks = caption_chunks(shots) if captions else []
+    if chunks:
+        ass = write_ass(chunks, folder / "captions.ass", caption_style)
+        escaped = str(ass).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
+        _run(
+            [
+                _ffmpeg(), "-y", "-loglevel", "error", "-i", str(raw),
+                "-vf", f"subtitles='{escaped}'", "-r", str(fps), "-frames:v", str(frames),
+                "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                "-pix_fmt", "yuv420p", "-video_track_timescale", "15360", str(picture),
+            ]
+        )  # fmt: skip
+        raw.unlink(missing_ok=True)
+    else:
+        raw.replace(picture)
+    return {
+        "events": result["events"],
+        "frame_count": frames,
+        "width": result["width"],
+        "height": result["height"],
+        "captions": chunks,
+        "renderer": {
+            "engine": "origins",
+            "look": result.get("look"),
+            "encoder": "libx264 veryfast crf 20/21",
+            "fps": fps,
+        },
+    }
+
+
+def mux(picture: Path, audio: Path, output: Path) -> Path:
+    _run(
+        [
+            _ffmpeg(), "-y", "-loglevel", "error", "-i", str(picture), "-i", str(audio),
+            "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+            "-ar", "48000", "-ac", "2", "-movflags", "+faststart", str(output),
+        ]
+    )  # fmt: skip
+    return output
+
+
+def last_frames(picture: Path, folder: Path, frames: int, count: int = 3) -> list[str]:
+    """The final frames of the section as JPEGs, for continuity into the next one."""
+    folder.mkdir(parents=True, exist_ok=True)
+    pattern = folder / "last-%02d.jpg"
+    _run(
+        [
+            _ffmpeg(), "-y", "-loglevel", "error", "-i", str(picture),
+            "-vf", f"select='gte(n\\,{max(frames - count, 0)})'", "-vsync", "0",
+            "-q:v", "3", str(pattern),
+        ]
+    )  # fmt: skip
+    return [str(p) for p in sorted(folder.glob("last-*.jpg"))]
+
+
+def concat(pictures: list[Path], audio: Path, output: Path, folder: Path) -> Path:
+    """Join section pictures without re-encoding and lay the finished audio under them."""
+    listing = folder / "concat.txt"
+    listing.write_text("".join(f"file '{p.resolve()}'\n" for p in pictures), encoding="utf-8")
+    _run(
+        [
+            _ffmpeg(), "-y", "-loglevel", "error", "-f", "concat", "-safe", "0",
+            "-i", str(listing), "-i", str(audio), "-map", "0:v:0", "-map", "1:a:0",
+            "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+            "-movflags", "+faststart", str(output),
+        ],
+        timeout=3600,
+    )  # fmt: skip
+    return output
+
+
+def master_audio(source: Path, output: Path, lufs: float, peak: float) -> dict[str, Any]:
+    """One loudness pass over the whole film, so every section sits at the same level."""
+    _run(
+        [
+            _ffmpeg(), "-y", "-loglevel", "error", "-i", str(source),
+            "-af", f"loudnorm=I={lufs}:TP={peak}:LRA=11:linear=true", "-ar", "48000",
+            "-c:a", "pcm_s16le", str(output),
+        ],
+        timeout=1800,
+    )  # fmt: skip
+    return {"target_lufs": lufs, "target_true_peak_dbtp": peak, "method": "ffmpeg loudnorm"}

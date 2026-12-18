@@ -5,7 +5,9 @@ or redeployed worker's job becomes claimable again once the lease expires (up
 to ``max_attempts``). Cancellation is a flag the heartbeat reads; the analysis
 checks it between frames and stops cleanly.
 
-Run: ``python -m app.reference.worker`` (started next to the API).
+The API process starts this worker itself (``reference_worker_enabled``), so it
+shares the API's storage volume. ``python -m app.reference.worker`` runs the same
+loop as a separate service; that needs shared object storage for the sources.
 """
 
 from __future__ import annotations
@@ -24,7 +26,7 @@ from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging
 from app.database.engine import Database
 from app.reference import analyzer as az
-from app.reference.service import ReferenceService
+from app.reference.service import ReferenceService, overall_progress
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +36,8 @@ class ReferenceWorker:
         self.service = service
         self.worker_id = (worker_id or f"reference-{os.getpid()}-{uuid.uuid4().hex[:8]}")[:120]
         self._stopping = asyncio.Event()
+        self.beat_seconds = 5.0
+        self.info: dict[str, Any] = {"pid": os.getpid(), "tools": az.capabilities()}
 
     def stop(self) -> None:
         self._stopping.set()
@@ -46,11 +50,15 @@ class ReferenceWorker:
         state: dict[str, Any] = {"stage": "starting", "progress": 0.0}
 
         def progress(stage: str, value: float) -> None:
-            state["stage"], state["progress"] = stage, value
+            # Weighted over the ten stages; never moves backwards within a run.
+            label, overall = overall_progress(stage, value)
+            state["stage"] = label
+            state["progress"] = max(state["progress"], overall)
 
         async def beat() -> None:
             while True:
-                await asyncio.sleep(10)
+                await asyncio.sleep(self.beat_seconds)
+                await self.service.worker_beat(self.worker_id, job_id=job.id)
                 if await self.service.heartbeat(job.id, state["stage"], state["progress"]):
                     cancel.set()
 
@@ -62,6 +70,8 @@ class ReferenceWorker:
             manifest = await asyncio.to_thread(
                 self.service.run_analysis, job, source, progress=progress, cancel=cancel
             )
+            progress("profile", 0.0)
+            await self.service.heartbeat(job.id, state["stage"], state["progress"])
             await self.service.finish(job.id, manifest)
             logger.info("reference_analysis_completed", extra={"job_id": str(job.id)})
         except az.AnalysisCancelled:
@@ -88,10 +98,12 @@ class ReferenceWorker:
             await self.service.fail(
                 job.id,
                 category="worker_error",
-                message=f"The analysis failed ({type(exc).__name__}).",
+                message=f"The analysis failed ({type(exc).__name__}: {str(exc)[:300]}).",
                 retryable=True,
             )
-            logger.exception("reference_analysis_unexpected", extra={"job_id": str(job.id)})
+            logger.exception(
+                "reference_analysis_unexpected %s: %s", type(exc).__name__, str(exc)[:300]
+            )
         finally:
             heartbeat.cancel()
             with suppress(asyncio.CancelledError):
@@ -100,8 +112,10 @@ class ReferenceWorker:
 
     async def run_forever(self) -> None:
         poll = self.service.settings.reference_worker_poll_seconds
+        logger.info("reference_worker_started worker=%s", self.worker_id)
         while not self._stopping.is_set():
             try:
+                await self.service.worker_beat(self.worker_id, info=self.info)
                 worked = await self.run_once()
             except Exception:  # noqa: BLE001 - a database blip must not kill the loop
                 logger.exception("reference_worker_loop_error")
@@ -109,6 +123,8 @@ class ReferenceWorker:
             if not worked:
                 with suppress(TimeoutError):
                     await asyncio.wait_for(self._stopping.wait(), timeout=poll)
+        with suppress(Exception):
+            await self.service.worker_gone(self.worker_id)
 
 
 async def _main(settings: Settings, once: bool) -> None:

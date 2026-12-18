@@ -73,11 +73,16 @@ async function proxy(request: NextRequest, context: RouteContext): Promise<Respo
     const value = request.headers.get(name);
     if (value) headers.set(name, value);
   }
+  // Players seek with Range requests; without this a preview cannot be scrubbed.
+  const range = request.headers.get("range");
+  if (range && request.method === "GET") headers.set("range", range);
   if (process.env.ADMIN_API_TOKEN) headers.set("x-admin-token", process.env.ADMIN_API_TOKEN);
 
   // Reference videos can be hundreds of megabytes: stream them through instead of
   // buffering, and give the upload time to finish.
   const streamed = request.method === "POST" && path.join("/") === "api/v1/reference/videos";
+  // Rendered previews, stems and films are read for as long as they play.
+  const media = request.method === "GET" && path.includes("files");
   try {
     const upstreamResponse = await fetch(upstream, {
       method: request.method,
@@ -93,7 +98,9 @@ async function proxy(request: NextRequest, context: RouteContext): Promise<Respo
       redirect: "manual",
       // Autopilot calls plan a whole phase (search, download, queue renders) before they
       // answer; cutting them at 20 s left half-built visual projects behind.
-      signal: AbortSignal.timeout(streamed ? 900_000 : path.at(-1) === "autopilot" ? 180_000 : 20_000),
+      signal: AbortSignal.timeout(
+        streamed || media ? 900_000 : path.at(-1) === "autopilot" ? 180_000 : 20_000,
+      ),
     } as RequestInit);
     const responseHeaders = new Headers();
     for (const name of [
@@ -101,6 +108,8 @@ async function proxy(request: NextRequest, context: RouteContext): Promise<Respo
       "cache-control",
       "content-disposition",
       "content-length",
+      "content-range",
+      "accept-ranges",
       "x-request-id",
       "retry-after",
     ]) {

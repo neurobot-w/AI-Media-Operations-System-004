@@ -1032,7 +1032,9 @@ def audio_features(samples: np.ndarray, *, offset: float = 0.0) -> dict[str, Any
     }
 
 
-def transcribe(path: str | Path, start: float, end: float) -> dict[str, Any]:
+def transcribe(
+    path: str | Path, start: float, end: float, progress: ProgressFn | None = None
+) -> dict[str, Any]:
     """Word-level transcript with faster-whisper when installed; otherwise unavailable."""
     try:
         from faster_whisper import WhisperModel  # type: ignore[import-not-found]
@@ -1046,13 +1048,17 @@ def transcribe(path: str | Path, start: float, end: float) -> dict[str, Any]:
     segments, info = model.transcribe(audio16, word_timestamps=True, vad_filter=True)
     words = []
     sentences = []
+    span = max(len(audio16) / 16000.0, 0.001)
     for seg in segments:
+        if progress is not None:
+            # Real progress: how much of the audio has been transcribed so far.
+            progress("transcript", min(float(seg.end) / span, 1.0))
         sentences.append(
             {
                 "start": round(start + seg.start, 3),
                 "end": round(start + seg.end, 3),
                 "text": seg.text.strip(),
-                "confidence": round(math.exp(seg.avg_logprob), 3),
+                "confidence": round(math.exp(float(seg.avg_logprob)), 3),
             }
         )
         for word in seg.words or []:
@@ -1061,18 +1067,52 @@ def transcribe(path: str | Path, start: float, end: float) -> dict[str, Any]:
                     "word": word.word.strip(),
                     "start": round(start + word.start, 3),
                     "end": round(start + word.end, 3),
-                    "confidence": round(word.probability, 3),
+                    # Plain Python numbers: the engine returns NumPy scalars, which
+                    # the JSON artifacts cannot hold.
+                    "confidence": round(float(word.probability), 3),
                     "speaker": "narrator",
-                    "review": word.probability < 0.5,
+                    "review": bool(float(word.probability) < 0.5),
                 }
             )
     return {
         "status": "ok",
         "engine": "faster-whisper base.en",
-        "language": info.language,
+        "language": str(info.language),
         "words": words,
         "sentences": sentences,
         "speaker_note": "single-speaker assumption; no diarization model is installed",
+    }
+
+
+def capabilities() -> dict[str, Any]:
+    """Which analysis tools this machine really has. Nothing here is assumed."""
+    import importlib.util
+
+    def has(module: str) -> bool:
+        return importlib.util.find_spec(module) is not None
+
+    def tool(name: str) -> dict[str, Any]:
+        try:
+            path = _bin(name)
+            out = subprocess.run(  # noqa: S603
+                [path, "-version"], capture_output=True, text=True, timeout=10, check=False
+            )
+            first = (out.stdout or out.stderr).splitlines()[0] if out.returncode == 0 else ""
+            return {"available": out.returncode == 0, "version": first[:80]}
+        except Exception as exc:  # noqa: BLE001
+            return {"available": False, "version": "", "error": type(exc).__name__}
+
+    return {
+        "ffmpeg": tool("ffmpeg"),
+        "ffprobe": tool("ffprobe"),
+        "ocr": {"available": tesseract_available(), "engine": "tesseract"},
+        "transcription": {
+            "available": has("faster_whisper"),
+            "engine": "faster-whisper base.en",
+        },
+        "numpy": {"available": has("numpy")},
+        "scipy": {"available": has("scipy")},
+        "blender": {"available": shutil.which("blender") is not None},
     }
 
 

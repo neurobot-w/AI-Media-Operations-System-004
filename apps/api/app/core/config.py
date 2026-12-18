@@ -240,6 +240,26 @@ class Settings(BaseSettings):
     reference_max_upload_bytes: int = Field(default=2_000_000_000, ge=1_000_000)
     reference_worker_poll_seconds: float = Field(default=3.0, ge=0.2, le=60)
     reference_lease_seconds: int = Field(default=120, ge=30, le=3600)
+    # The analysis worker runs inside the API process (it shares the API's volume).
+    # Set to false only when a separate `python -m app.reference.worker` service runs
+    # with shared object storage configured below.
+    reference_worker_enabled: bool | None = None  # None: on everywhere except tests
+    reference_max_attempts: int = Field(default=3, ge=1, le=10)
+    reference_worker_stale_seconds: int = Field(default=45, ge=10, le=600)
+    # Optional S3-compatible storage for reference sources; falls back to visual_s3_*.
+    reference_s3_endpoint_url: str = ""
+    reference_s3_bucket: str = ""
+    reference_s3_region: str = "us-east-1"
+    reference_s3_access_key_id: SecretStr = Field(default_factory=lambda: SecretStr(""))
+    reference_s3_secret_access_key: SecretStr = Field(default_factory=lambda: SecretStr(""))
+    reference_s3_mirror_max_bytes: int = Field(default=600_000_000, ge=1_000_000)
+
+    # Section production — the documentary built in approved sections
+    sections_storage_root: str = ".data/sections"
+    sections_worker_enabled: bool | None = None  # None: on everywhere except tests
+    sections_blender_samples: int = Field(default=12, ge=1, le=512)
+    sections_blender_scale: float = Field(default=0.5, ge=0.2, le=1.0)
+    sections_blender_frame_step: int = Field(default=2, ge=1, le=6)
 
     # Phase 7 — video editing, documentary assembly and rendering
     video_storage_root: str = ".data/video-outputs"

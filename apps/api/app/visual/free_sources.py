@@ -30,6 +30,9 @@ SOURCE_LABELS = {
     "nasa_images": "NASA Image Library",
     "openverse": "Openverse (public domain and CC0)",
     "pixabay": "Pixabay",
+    "library_of_congress": "Library of Congress",
+    "met_museum": "The Met Open Access",
+    "art_institute_chicago": "Art Institute of Chicago",
 }
 
 
@@ -276,6 +279,9 @@ class FreeArchiveSearch:
             ("nasa_images", NasaImagesConnector(timeout_seconds=timeout_seconds)),
             ("openverse", OpenverseImagesConnector(timeout_seconds=timeout_seconds)),
         ]
+        from app.visual.museum_sources import keyless_connectors
+
+        self.connectors += keyless_connectors(timeout_seconds)
         pixabay_key = pixabay_api_key.get_secret_value().strip() if pixabay_api_key else ""
         if pixabay_key:
             # Last: archive pictures read as documentary; stock photos fill the gaps.

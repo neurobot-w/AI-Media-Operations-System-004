@@ -24,6 +24,10 @@ export interface AnalysisJob {
   id: string;
   reference_video_id: string;
   status: JobStatus;
+  /** analysis_queued | analysis_running | completed | analysis_failed | cancelled | retry_pending */
+  state: string;
+  locked_by: string | null;
+  next_attempt_at: string | null;
   stage: string;
   progress: number;
   start_seconds: number;
@@ -102,6 +106,22 @@ export interface ProjectAssignment {
   effective: string;
 }
 
+export interface ReferenceDiagnostics {
+  worker: {
+    online: boolean;
+    enabled_in_api: boolean;
+    last_heartbeat: string | null;
+    workers: { worker_id: string; online: boolean; last_heartbeat: string | null; current_job_id: string | null }[];
+    message: string;
+  };
+  queue: { queued: number; running: number; failed: number; waiting_for_worker: boolean; current: AnalysisJob | null };
+  last_success: AnalysisJob | null;
+  last_failure: AnalysisJob | null;
+  storage: { kind: string; root: string; writable: boolean; free_bytes: number; total_bytes: number; low_space: boolean };
+  tools: Record<string, { available: boolean; version?: string; engine?: string }>;
+  stages: { key: string; label: string; weight: number }[];
+}
+
 const BASE = "/api/backend/api/v1/reference";
 
 function makeKey(): string {
@@ -149,29 +169,48 @@ export function referenceFileUrl(jobId: string, name: string): string {
 }
 
 export const referenceApi = {
-  async upload(file: File, meta: { title: string; sourceUrl: string; urlOffset: number }): Promise<ReferenceVideo> {
-    let response: Response;
-    try {
-      response = await fetch(`${BASE}/videos`, {
-        method: "POST",
-        cache: "no-store",
-        headers: {
-          "Content-Type": file.type || "video/mp4",
-          "X-Reference-Filename": encodeURIComponent(file.name),
-          "X-Reference-Title": encodeURIComponent(meta.title || file.name),
-          ...(meta.sourceUrl ? { "X-Reference-Source-Url": meta.sourceUrl } : {}),
-          "X-Reference-Url-Offset": String(meta.urlOffset || 0),
-          "Idempotency-Key": makeKey(),
-        },
-        body: file,
-      });
-    } catch {
-      throw new ApiError("The dashboard could not reach the reference API.", 0, {});
-    }
-    return parse<ReferenceVideo>(response, "The reference upload could not be completed.");
+  /** Upload with real byte progress (fetch cannot report it), finalised once by its idempotency key. */
+  upload(
+    file: File,
+    meta: { title: string; sourceUrl: string; urlOffset: number },
+    onProgress?: (fraction: number) => void,
+  ): Promise<ReferenceVideo> {
+    return new Promise((resolve, reject) => {
+      const request = new XMLHttpRequest();
+      request.open("POST", `${BASE}/videos`);
+      request.setRequestHeader("Content-Type", file.type || "video/mp4");
+      request.setRequestHeader("X-Reference-Filename", encodeURIComponent(file.name));
+      request.setRequestHeader("X-Reference-Title", encodeURIComponent(meta.title || file.name));
+      if (meta.sourceUrl) request.setRequestHeader("X-Reference-Source-Url", meta.sourceUrl);
+      request.setRequestHeader("X-Reference-Url-Offset", String(meta.urlOffset || 0));
+      request.setRequestHeader("Idempotency-Key", makeKey());
+      request.upload.onprogress = (event) => {
+        if (event.lengthComputable && onProgress) onProgress(event.loaded / event.total);
+      };
+      request.onerror = () => reject(new ApiError("The upload did not reach the reference API.", 0, {}));
+      request.onload = () => {
+        let payload: { detail?: string | { message?: string }; error?: { message?: string } } = {};
+        try {
+          payload = JSON.parse(request.responseText || "{}");
+        } catch {
+          payload = {};
+        }
+        if (request.status >= 200 && request.status < 300) {
+          resolve(payload as unknown as ReferenceVideo);
+          return;
+        }
+        const detail = typeof payload.detail === "string" ? payload.detail : payload.detail?.message;
+        reject(new ApiError(payload.error?.message ?? detail ?? "The reference upload failed.", request.status, {}));
+      };
+      request.send(file);
+    });
   },
+  diagnostics: () => call<ReferenceDiagnostics>("/diagnostics"),
+  buildBible: (profileIds: string[], name: string) =>
+    call<StyleProfileSummary>("/style-bible", { method: "POST", body: JSON.stringify({ profile_ids: profileIds, name }) }),
+  bible: (id: string) => call<{ markdown: string }>(`/profiles/${encodeURIComponent(id)}/bible`),
   videos: () => call<{ items: ReferenceVideo[] }>("/videos"),
-  analyse: (videoId: string, body: { start_seconds: number; end_seconds: number; ocr: boolean; transcript: boolean }) =>
+  analyse: (videoId: string, body: { start_seconds: number; end_seconds: number | null; ocr: boolean; transcript: boolean }) =>
     call<AnalysisJob>(`/videos/${encodeURIComponent(videoId)}/analyses`, {
       method: "POST",
       body: JSON.stringify(body),

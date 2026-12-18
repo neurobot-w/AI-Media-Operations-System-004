@@ -88,6 +88,7 @@ from app.models.reference import (
     ReferenceAnalysisJob,
     ReferenceVideo,
     StyleProfile,
+    WorkerHeartbeat,
 )
 from app.models.research import (
     ResearchAgentRun,
@@ -99,6 +100,13 @@ from app.models.research import (
     ResearchReview,
     ResearchRun,
     ResearchSource,
+)
+from app.models.sections import (
+    MediaAssetRecord,
+    ProductionSection,
+    SectionEvent,
+    SectionProduction,
+    SectionVersion,
 )
 from app.models.shorts import (
     ShortApproval,
@@ -164,7 +172,13 @@ __all__ = [
     "ProjectStyleAssignment",
     "ReferenceAnalysisJob",
     "ReferenceVideo",
+    "MediaAssetRecord",
+    "ProductionSection",
+    "SectionEvent",
+    "SectionProduction",
+    "SectionVersion",
     "StyleProfile",
+    "WorkerHeartbeat",
     "AnalyticsAccountPerformance",
     "AnalyticsAlertConfig",
     "AnalyticsAlertHistory",

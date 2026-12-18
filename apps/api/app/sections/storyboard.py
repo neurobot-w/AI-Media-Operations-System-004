@@ -1,0 +1,681 @@
+"""The storyboard for one section: what is said, what is shown, frame by frame.
+
+A section is a fixed window on the narration timeline. The narration inside the
+window is cut into segments (one per sentence, or the part of a sentence that falls
+inside), each segment gets the shots that prove it, and the shots are quantised so
+the section is exactly ``frames`` long.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from app.sections.script import entities
+from app.visual import origins
+from app.visual.look import Look
+
+MIN_SEGMENT_SECONDS = 2.6
+MIN_SHOT_FRAMES = 36
+
+_THREE_D = (
+    ("factory", re.compile(r"\b(factor(?:y|ies)|industr\w+|refiner\w+|smokestacks?|mills?|"
+                           r"assembly lines?|manufactur\w+|steelworks|shipyards?)\b", re.I)),
+    ("city", re.compile(r"\b(cit(?:y|ies)|skyline|skyscrapers?|metropolis|downtown|urban|"
+                        r"capital)\b", re.I)),
+    ("terrain", re.compile(r"\b(mountains?|valleys?|deserts?|volcano\w*|canyons?|glaciers?|"
+                           r"highlands?|ridges?|plateau|isthmus|terrain|landscape)\b", re.I)),
+    ("crowd", re.compile(r"\b(crowds?|protest\w*|marche[sd]|rall(?:y|ies)|thousands of "
+                         r"(?:people|workers|men|women|soldiers)|labou?rers|workers)\b", re.I)),
+    ("historical_environment", re.compile(r"\b(temples?|ruins|ancient|empires?|pharaohs?|"
+                                          r"colonnades?|forum|palaces?|antiquity)\b", re.I)),
+)  # fmt: skip
+
+KIND_NOTES: dict[str, dict[str, str]] = {
+    "footage": {
+        "concept": "Archive film that shows the subject itself",
+        "composition": "Full frame, subject centred, credit pinned bottom-left",
+        "camera": "As filmed",
+        "graphics": "Credit line only",
+        "type": "footage",
+    },
+    "still": {
+        "concept": "A real picture held full frame under the narration",
+        "composition": "Full frame, crop favouring the upper third",
+        "camera": "Slow push-in (Ken Burns), 4-7% over the shot",
+        "graphics": "Short label only when the record names the subject",
+        "type": "image",
+    },
+    "photo": {
+        "concept": "A real picture presented as a print",
+        "composition": "Print on a dark ground with a soft shadow",
+        "camera": "Slight drift",
+        "graphics": "Caption label",
+        "type": "image",
+    },
+    "parallax": {
+        "concept": "A real picture separated into planes for depth",
+        "composition": "Foreground and background planes, subject on the left third",
+        "camera": "2.5D parallax move",
+        "graphics": "Label",
+        "type": "image",
+    },
+    "map": {
+        "concept": "Where this happens, drawn from the atlas",
+        "composition": "Region framed on the named places, route drawn between them",
+        "camera": "Push-in to the route",
+        "graphics": "Animated route, place labels, pings on arrival",
+        "type": "map",
+    },
+    "globe": {
+        "concept": "The distance between the places, on a turning globe",
+        "composition": "Globe centred, places facing camera",
+        "camera": "Orbit and push-in",
+        "graphics": "Pins and arc between places",
+        "type": "map",
+    },
+    "document": {
+        "concept": "The source itself, with the quoted words marked",
+        "composition": "Document page angled, highlight on the quotation",
+        "camera": "Slide in, settle",
+        "graphics": "Marker highlight drawn across the quote",
+        "type": "document",
+    },
+    "evidence": {
+        "concept": "The record behind the claim as an evidence card",
+        "composition": "Card centre-left with publisher and date",
+        "camera": "Slide in, settle",
+        "graphics": "Marker underline",
+        "type": "document",
+    },
+    "quote": {
+        "concept": "The exact words, on screen as said",
+        "composition": "Quotation centred, attribution under it",
+        "camera": "Static",
+        "graphics": "Typed-on text",
+        "type": "typography",
+    },
+    "number": {
+        "concept": "The figure the narration states",
+        "composition": "Large numeral centred with its unit",
+        "camera": "Static",
+        "graphics": "Counter runs up to the value",
+        "type": "data",
+    },
+    "year": {
+        "concept": "The year the narration names",
+        "composition": "Year centred",
+        "camera": "Static",
+        "graphics": "Counter to the year",
+        "type": "data",
+    },
+    "dateflip": {
+        "concept": "The date as a split-flap board",
+        "composition": "Board centred",
+        "camera": "Static",
+        "graphics": "Flaps turn to the date",
+        "type": "data",
+    },
+    "timeline": {
+        "concept": "The dated events in order",
+        "composition": "Horizontal line, events left to right",
+        "camera": "Static, playhead travels",
+        "graphics": "Events tick on one at a time",
+        "type": "data",
+    },
+    "crowd": {
+        "concept": "How many people, as a pictogram field",
+        "composition": "Grid of figures filling the frame",
+        "camera": "Static",
+        "graphics": "Figures fill in rows",
+        "type": "pictogram",
+    },
+    "terrain": {
+        "concept": "The land itself as a relief model",
+        "composition": "Relief in three-quarter view",
+        "camera": "Slow orbit",
+        "graphics": "Marker on the location",
+        "type": "2d_graphic",
+    },
+    "blocks": {
+        "concept": "Scale, as stacked blocks",
+        "composition": "Blocks rising from the baseline",
+        "camera": "Static",
+        "graphics": "Blocks stack to the value",
+        "type": "data",
+    },
+    "name": {
+        "concept": "The person or organisation named, as a title card",
+        "composition": "Name lower-left, role under it",
+        "camera": "Static",
+        "graphics": "Typed-on name",
+        "type": "typography",
+    },
+    "statement": {
+        "concept": "The key phrase as kinetic type (no picture was available)",
+        "composition": "Phrase centred, key word in the accent colour",
+        "camera": "Static",
+        "graphics": "Words land in time with the voice",
+        "type": "typography",
+    },
+    "chapter": {
+        "concept": "Chapter title",
+        "composition": "Title centred",
+        "camera": "Static",
+        "graphics": "Title reveal",
+        "type": "typography",
+    },
+}
+
+
+def window_segments(
+    timeline: list[dict[str, Any]],
+    script: list[dict[str, Any]],
+    start: float,
+    end: float,
+) -> list[dict[str, Any]]:
+    """The narration inside ``start``..``end``, one segment per sentence, tiling the window."""
+    by_index = {s["index"]: s for s in script}
+    raw: list[dict[str, Any]] = []
+    for entry in timeline:
+        if entry["end"] <= start or entry["start"] >= end:
+            continue
+        words = [w for w in entry.get("words") or [] if start <= w["start"] < end]
+        if not words and entry.get("words"):
+            continue
+        sentence = by_index.get(entry["index"], {})
+        text = " ".join(w["word"] for w in words) if words else entry["text"]
+        raw.append(
+            {
+                "sentence": entry["index"],
+                "text": text,
+                "full_text": entry["text"],
+                "spoken_from": round(max(entry["start"], start) - start, 3),
+                "spoken_to": round(min(entry["end"], end) - start, 3),
+                "continues_from_previous": entry["start"] < start - 0.02,
+                "continues_into_next": entry["end"] > end + 0.02,
+                "chapter": sentence.get("chapter", ""),
+                "chapter_index": sentence.get("chapter_index", 0),
+                "scene": sentence.get("scene", ""),
+                "scene_purpose": sentence.get("scene_purpose", ""),
+                "visual_intention": sentence.get("visual_intention", ""),
+                "claims": sentence.get("claims", []),
+                "words": [
+                    {
+                        "word": w["word"],
+                        "start": round(w["start"] - start, 3),
+                        "end": round(min(w["end"], end) - start, 3),
+                    }
+                    for w in words
+                ],
+                "word_timing": entry.get("word_timing", "estimated"),
+            }
+        )
+    length = end - start
+    if not raw:
+        return [
+            {
+                "sentence": None, "text": "", "full_text": "", "start": 0.0,
+                "end": round(length, 3), "spoken_from": 0.0, "spoken_to": 0.0,
+                "continues_from_previous": False,
+                "continues_into_next": False, "chapter": "", "chapter_index": 0, "scene": "",
+                "scene_purpose": "", "visual_intention": "", "claims": [], "words": [],
+                "word_timing": "none", "merged": [],
+            }
+        ]  # fmt: skip
+    # Each segment's picture runs from where it starts speaking to where the next starts.
+    for number, segment in enumerate(raw):
+        segment["start"] = 0.0 if number == 0 else segment["spoken_from"]
+        segment["merged"] = [segment["sentence"]]
+    for number, segment in enumerate(raw):
+        segment["end"] = raw[number + 1]["start"] if number + 1 < len(raw) else round(length, 3)
+    merged: list[dict[str, Any]] = []
+    for segment in raw:
+        short = segment["end"] - segment["start"] < MIN_SEGMENT_SECONDS
+        if merged and (short or merged[-1]["end"] - merged[-1]["start"] < MIN_SEGMENT_SECONDS):
+            last = merged[-1]
+            last["end"] = segment["end"]
+            last["text"] = f"{last['text']} {segment['text']}".strip()
+            last["full_text"] = f"{last['full_text']} {segment['full_text']}".strip()
+            last["words"] += segment["words"]
+            last["spoken_to"] = segment["spoken_to"]
+            last["continues_into_next"] = segment["continues_into_next"]
+            last["merged"] += segment["merged"]
+            last["claims"] = list(last["claims"]) + list(segment["claims"])
+        else:
+            merged.append(segment)
+    return merged
+
+
+def three_d_template(text: str, places: list[dict[str, Any]]) -> tuple[str, str] | None:
+    """The 3D template a sentence is better explained by, and why; else ``None``."""
+    if len(places) >= 2:
+        lons = [float(p["lon"]) for p in places]
+        if max(lons) - min(lons) > 25:
+            names = " and ".join(p["name"] for p in places[:2])
+            return "globe", f"{names} are far apart: a globe shows the distance a flat map hides."
+    for template, pattern in _THREE_D:
+        found = pattern.search(text)
+        if found:
+            return (
+                template,
+                f"The narration describes “{found.group(0)}”: a built space reads "
+                "better as a 3D environment than as a flat card.",
+            )
+    return None
+
+
+def requirements(
+    segments: list[dict[str, Any]],
+    *,
+    title: str,
+    directives: dict[str, Any],
+    memory: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """What each segment needs on screen and how it will be searched for."""
+    from app.visual.autopilot import _keywords
+
+    out: list[dict[str, Any]] = []
+    # At most one globe and one built scene per section: 3D is expensive and loses force.
+    three_d_used: set[str] = set()
+    last_template = str(memory.get("last_3d_template") or "")
+    for number, segment in enumerate(segments):
+        text = segment["full_text"] or segment["text"]
+        found = entities(text)
+        places = origins.find_places(text)
+        seconds = segment["end"] - segment["start"]
+        queries: list[str] = []
+        subject = " ".join(found["people_or_organisations"][:1] + found["places"][:1])
+        year = found["years"][0] if found["years"] else ""
+        keywords = _keywords(text, limit=4)
+        title_words = _keywords(title, limit=3)
+        for query in (
+            f"{subject} {year}".strip(),
+            subject,
+            keywords,
+            f"{title_words} {_keywords(text, limit=2)}".strip(),
+            title_words,
+        ):
+            query = " ".join(query.split())
+            if len(query) > 3 and query.casefold() not in (q.casefold() for q in queries):
+                queries.append(query)
+        choice = None
+        forced_3d = bool(directives.get("force_3d"))
+        if directives.get("allow_3d", True) and seconds >= 3.0:
+            choice = three_d_template(text, places)
+            if choice and ("globe" if choice[0] == "globe" else "scene") in three_d_used:
+                choice = None
+            if choice and choice[0] == last_template and not directives.get("force_3d"):
+                choice = None
+        if directives.get("force_3d") and not three_d_used and choice is None and seconds >= 3.0:
+            choice = (
+                str(directives.get("force_3d_template") or "terrain"),
+                "Requested in the revision instructions.",
+            )
+            forced_3d = True
+        if choice:
+            three_d_used.add("globe" if choice[0] == "globe" else "scene")
+        named = found["people_or_organisations"]
+        out.append(
+            {
+                "segment": number,
+                "sentence": segment["sentence"],
+                "need": text,
+                "subject": title_words,
+                "seconds": round(seconds, 3),
+                "entities": found,
+                "places": places,
+                "identity_required": named[:2],
+                "queries": queries[:4],
+                "wanted": (
+                    ["archival_footage", "archival_photograph"]
+                    if seconds >= 4.5
+                    else ["archival_photograph"]
+                ),
+                "wants_footage": seconds >= 4.5 and directives.get("allow_footage", True),
+                "pictures": 2 if seconds >= 7.0 else 1,
+                "three_d": (
+                    {"template": choice[0], "reason": choice[1], "forced": forced_3d}
+                    if choice
+                    else None
+                ),
+            }
+        )
+    return out
+
+
+def _allocate(total: int, weights: list[float]) -> list[int]:
+    """Whole frames for each weight, summing exactly to ``total``."""
+    scale = sum(weights) or 1.0
+    edges = [0]
+    running = 0.0
+    for weight in weights:
+        running += weight
+        edges.append(round(total * running / scale))
+    return [b - a for a, b in zip(edges, edges[1:], strict=False)]
+
+
+# Graphics that decorate a sentence rather than explain it. A verified real picture of the
+# subject replaces one of these; maps, footage, quotes and documents are kept.
+_DECORATIVE = {"crowd", "terrain", "blocks", "number", "year", "name", "statement"}
+
+
+def _prefer_real_pictures(
+    planned: list[dict[str, Any]], pictures: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Show the sourced pictures: they were researched, licensed and verified for this."""
+    shown = {path for beat in planned for path in beat.get("images") or []}
+    waiting = [a for a in pictures if a["path"] not in shown]
+    out = []
+    for beat in planned:
+        if waiting and beat.get("kind") in _DECORATIVE:
+            asset = waiting.pop(0)
+            kept = {k: v for k, v in beat.items() if k.startswith("_") or k == "seconds"}
+            beat = {
+                **kept,
+                "kind": "still",
+                "images": [asset["path"]],
+                "labels": [asset.get("label", "")],
+                "replaced_graphic": beat.get("kind"),
+            }
+        out.append(beat)
+    return out
+
+
+def build(
+    *,
+    segments: list[dict[str, Any]],
+    needs: list[dict[str, Any]],
+    assets: dict[int, list[dict[str, Any]]],
+    section_index: int,
+    start_frame: int,
+    frames: int,
+    fps: int,
+    title: str,
+    look: Look,
+    brief: dict[str, Any] | None,
+    memory: dict[str, Any],
+    directives: dict[str, Any],
+    voice: dict[str, Any],
+    previous: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Shots for the section. ``assets`` maps a segment number to its selected assets."""
+    shown = memory.setdefault("shown", {})
+    seconds_total = frames / fps
+    edges = [round(s["start"] * fps) for s in segments] + [frames]
+    beats: list[dict[str, Any]] = []
+    for number, segment in enumerate(segments):
+        need = needs[number]
+        span = edges[number + 1] - edges[number]
+        if span <= 0:
+            continue
+        chosen = assets.get(number, [])
+        pictures = [a for a in chosen if a["media_kind"] == "image"]
+        clips = [a for a in chosen if a["media_kind"] == "video"]
+        planned = origins.plan_beats(
+            narration=segment["text"] or title,
+            title=title,
+            chapter_title=segment["chapter"],
+            images=[a["path"] for a in pictures],
+            image_labels=[a.get("label", "") for a in pictures],
+            seconds=span / fps,
+            look=look,
+            brief=brief,
+            clips=[
+                {
+                    "url": a["path"],
+                    "sentence": 0,
+                    "start": 0.0,
+                    "label": a.get("label", ""),
+                    "credit": a.get("credit", ""),
+                    "provider": a.get("provider"),
+                    "external_id": a.get("asset_id"),
+                    "source_url": a.get("source_url"),
+                    "license_name": a.get("licence_name"),
+                    "rights_status": a.get("rights_status"),
+                    "title": a.get("title"),
+                }
+                for a in clips[:1]
+            ],
+            shown=shown,
+        )
+        planned = _prefer_real_pictures(planned, pictures)
+        if directives.get("pace") == "slower" and len(planned) > 1:
+            planned = planned[: max(1, len(planned) - 1)]
+        counts = _allocate(span, [float(b["seconds"]) for b in planned])
+        kept: list[tuple[dict[str, Any], int]] = []
+        for beat, count in zip(planned, counts, strict=True):
+            if kept and count < MIN_SHOT_FRAMES:
+                kept[-1] = (kept[-1][0], kept[-1][1] + count)
+            else:
+                kept.append((beat, count))
+        if len(kept) > 1 and kept[0][1] < MIN_SHOT_FRAMES:
+            kept[1] = (kept[1][0], kept[1][1] + kept[0][1])
+            kept.pop(0)
+        by_path = {a["path"]: a for a in chosen}
+        for beat, count in kept:
+            beat["seconds"] = count / fps
+            beat["_frames"] = count
+            beat["_segment"] = number
+            used: list[dict[str, Any]] = []
+            if beat["kind"] == "footage":
+                beat["clip"] = beat["url"]
+                used = [by_path[beat["url"]]] if beat["url"] in by_path else []
+            for path in beat.get("images") or []:
+                if path in by_path:
+                    used.append(by_path[path])
+            beat["_assets"] = used
+            beats.append(beat)
+    if not beats:
+        beats = [{"kind": "statement", "text": title, "seconds": seconds_total, "_frames": frames,
+                  "_segment": 0, "_assets": [], "transition": "cut"}]  # fmt: skip
+    # The first cut of a section continues the sentence in progress: no flourish there.
+    if segments and segments[0]["continues_from_previous"]:
+        beats[0]["transition"] = "cut"
+    elif previous:
+        beats[0]["transition"] = "dissolve"
+    else:
+        beats[0]["transition"] = "cut"
+    if directives.get("transitions") == "cuts_only":
+        for beat in beats:
+            beat["transition"] = "cut"
+
+    shots: list[dict[str, Any]] = []
+    cursor = 0
+    for number, beat in enumerate(beats):
+        count = int(beat.pop("_frames"))
+        segment_number = int(beat.pop("_segment"))
+        used = beat.pop("_assets")
+        segment = segments[segment_number]
+        need = needs[segment_number]
+        a, b = cursor / fps, (cursor + count) / fps
+        words = [w for w in segment["words"] if a <= w["start"] < b]
+        kind = str(beat["kind"])
+        is_3d = any(u.get("asset_type") == "3d_generated" for u in used)
+        notes = KIND_NOTES.get(kind, KIND_NOTES["statement"])
+        events = origins.beat_events(beat)
+        nxt = beats[number + 1] if number + 1 < len(beats) else None
+        shots.append(
+            {
+                "shot_id": f"S{section_index + 1:03d}-{number + 1:02d}",
+                "number": number + 1,
+                "kind": kind,
+                "start_frame": cursor,
+                "end_frame": cursor + count,
+                "frames": count,
+                "absolute_start_frame": start_frame + cursor,
+                "absolute_end_frame": start_frame + cursor + count,
+                "start_seconds": round(a, 4),
+                "end_seconds": round(b, 4),
+                "script_context": {
+                    "chapter": segment["chapter"],
+                    "scene": segment["scene"],
+                    "purpose": segment["scene_purpose"],
+                    "sentence_indexes": segment["merged"],
+                },
+                "narration": " ".join(w["word"] for w in words) or segment["text"],
+                "word_alignment": words,
+                "word_timing": segment["word_timing"],
+                "visual_concept": (
+                    f"Procedural 3D environment ({used[0].get('title')})"
+                    if is_3d
+                    else notes["concept"]
+                ),
+                "asset_requirement": {
+                    "need": need["need"],
+                    "wanted": need["wanted"],
+                    "identity_required": need["identity_required"],
+                },
+                "search_plan": need["queries"],
+                "assets": [
+                    {
+                        "asset_id": u.get("asset_id"),
+                        "asset_type": u.get("asset_type"),
+                        "provider": u.get("provider"),
+                        "title": u.get("title"),
+                        "licence": u.get("licence_name"),
+                        "verification_status": u.get("verification_status"),
+                    }
+                    for u in used
+                ],
+                "generated_asset": (
+                    {"type": "3d", "detail": used[0].get("render")}
+                    if is_3d
+                    else {"type": "2d_motion_graphic", "template": kind}
+                    if notes["type"] not in {"image", "footage"}
+                    else None
+                ),
+                "composition": notes["composition"],
+                "camera": "Animated 3D camera move" if is_3d else notes["camera"],
+                "motion_graphics": notes["graphics"],
+                "lighting": (
+                    "Key sun with cool area fill (Cycles)"
+                    if is_3d
+                    else "Graded to the profile; vignette draws the eye to centre"
+                ),
+                "colour_grade": {
+                    "profile": look.profile,
+                    "saturation": look.saturation,
+                    "contrast": look.contrast,
+                    "grain": look.grain,
+                    "accent": list(look.accent),
+                },
+                "sound_effects": events,
+                "voiceover": {
+                    "voice": voice.get("voice_id"),
+                    "provider": voice.get("provider"),
+                    "text": " ".join(w["word"] for w in words) or segment["text"],
+                },
+                "transition_in": beat.get("transition", "cut"),
+                "transition_out": nxt.get("transition", "cut") if nxt else "to_next_section",
+                "evidence": {"claims": segment["claims"]},
+                "rights": [
+                    {
+                        "asset_id": u.get("asset_id"),
+                        "licence": u.get("licence_name"),
+                        "attribution": u.get("attribution"),
+                        "commercial_use": u.get("commercial_use"),
+                    }
+                    for u in used
+                ],
+                "three_d_requested": need.get("three_d"),
+                "three_d_skipped": need.get("three_d_skipped"),
+                "beat": beat,
+            }
+        )
+        cursor += count
+    if cursor != frames:  # arithmetic guard: the last shot absorbs any difference
+        shots[-1]["frames"] += frames - cursor
+        shots[-1]["end_frame"] = frames
+        shots[-1]["absolute_end_frame"] = start_frame + frames
+        shots[-1]["end_seconds"] = round(frames / fps, 4)
+    for shot in shots:
+        shot["beat"]["seconds"] = shot["frames"] / fps
+    kinds: dict[str, int] = {}
+    for shot in shots:
+        kinds[shot["kind"]] = kinds.get(shot["kind"], 0) + 1
+    return {
+        "section": section_index + 1,
+        "start_frame": start_frame,
+        "end_frame": start_frame + frames,
+        "frames": frames,
+        "fps": fps,
+        "seconds": round(frames / fps, 4),
+        "segments": [
+            {k: v for k, v in s.items() if k != "words"} | {"word_count": len(s["words"])}
+            for s in segments
+        ],
+        "shots": shots,
+        "shot_count": len(shots),
+        "kinds": kinds,
+        "continues_from_previous": bool(segments and segments[0]["continues_from_previous"]),
+        "continues_into_next": bool(segments and segments[-1]["continues_into_next"]),
+    }
+
+
+_DIRECTIVES: tuple[tuple[str, re.Pattern[str], dict[str, Any]], ...] = (
+    ("No music in this section", re.compile(r"\b(no|remove|without|drop|cut the) music\b", re.I),
+     {"music": "none"}),
+    ("No sound effects", re.compile(r"\b(no|remove|without) (sound effects|sfx)\b", re.I),
+     {"sfx": "none"}),
+    ("Fewer sound effects", re.compile(r"\b(fewer|less|reduce) (sound effects|sfx)\b", re.I),
+     {"sfx": "fewer"}),
+    ("No 3D shot", re.compile(r"\b(no|remove|without) 3-?d\b", re.I), {"allow_3d": False}),
+    ("Add a 3D shot", re.compile(r"\b(add|use|include|more) (a )?3-?d\b", re.I),
+     {"force_3d": True}),
+    ("Replace the pictures", re.compile(r"\b(different|replace|change|new|other|better) "
+                                        r"(the )?(pictures?|images?|photos?|footage|clips?|"
+                                        r"visuals?)\b", re.I), {"replace_assets": True}),
+    ("No archive film", re.compile(r"\b(no|remove|without) (footage|video clips?|film)\b", re.I),
+     {"allow_footage": False}),
+    ("Slower pace", re.compile(r"\b(slower|slow down|fewer cuts|hold longer)\b", re.I),
+     {"pace": "slower"}),
+    ("Straight cuts only", re.compile(r"\b(cuts only|no transitions|straight cuts)\b", re.I),
+     {"transitions": "cuts_only"}),
+    ("Quieter music", re.compile(r"\b(quieter|lower|softer) music\b|music (is )?too loud", re.I),
+     {"music_gain_db": -5.0}),
+    ("Louder music", re.compile(r"\b(louder|raise the) music\b|music (is )?too quiet", re.I),
+     {"music_gain_db": 4.0}),
+)  # fmt: skip
+_MOOD = re.compile(
+    r"\bmusic\b[^.]*?\b(tension|tense|warm|solemn|pulse|reveal|ambient)\b|"
+    r"\b(tension|tense|warm|solemn|pulse|reveal|ambient)\b[^.]*?\bmusic\b",
+    re.I,
+)
+_TEMPLATE = re.compile(r"\b(globe|terrain|city|factory|crowd|historical)\b", re.I)
+
+
+def interpret(instructions: str, overrides: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Revision instructions as concrete directives, and what could not be applied.
+
+    Only stated, recognisable requests are acted on. Anything else is kept verbatim
+    under ``not_interpreted`` so the reviewer can see it was not silently dropped.
+    """
+    directives: dict[str, Any] = {}
+    understood: list[str] = []
+    remaining = instructions or ""
+    for label, pattern, effect in _DIRECTIVES:
+        if pattern.search(instructions or ""):
+            directives.update(effect)
+            understood.append(label)
+            remaining = pattern.sub("", remaining)
+    mood = _MOOD.search(instructions or "")
+    if mood and "music" not in directives:
+        value = (mood.group(1) or mood.group(2)).lower()
+        directives["music"] = "tension" if value == "tense" else value
+        understood.append(f"Music mood: {directives['music']}")
+        remaining = _MOOD.sub("", remaining)
+    if directives.get("force_3d"):
+        template = _TEMPLATE.search(instructions or "")
+        if template:
+            name = template.group(1).lower()
+            directives["force_3d_template"] = (
+                "historical_environment" if name == "historical" else name
+            )
+    for key, value in (overrides or {}).items():
+        directives[key] = value
+        understood.append(f"{key} = {value}")
+    leftover = re.sub(r"[\s,.;:]+", " ", remaining).strip()
+    directives["understood"] = understood
+    directives["not_interpreted"] = leftover if len(leftover) > 3 else ""
+    return directives

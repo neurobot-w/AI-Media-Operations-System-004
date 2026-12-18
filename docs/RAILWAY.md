@@ -87,6 +87,17 @@ Set these in each service's Variables tab (no `.env` file on Railway).
 | `VISUAL_WORKER_ENABLED` | `true` (the visual worker runs inside this container) |
 | `AUDIO_WORKER_ENABLED` / `VIDEO_WORKER_ENABLED` / `SHORTS_WORKER_ENABLED` | `true` when testing those stages |
 | `PUBLISHING_WORKER_ENABLED` / `ANALYTICS_WORKER_ENABLED` | `true` for publish + analytics acceptance |
+| `REFERENCE_WORKER_ENABLED` | unset (on). The reference analysis worker runs inside this container; set `false` only when a separate worker shares storage |
+| `SECTIONS_WORKER_ENABLED` | unset (on). The section production worker runs inside this container |
+| `SECTIONS_STORAGE_ROOT` | `/app/.data/sections` (must be on the volume) |
+| `SECTIONS_BLENDER_SAMPLES` / `SECTIONS_BLENDER_SCALE` / `SECTIONS_BLENDER_FRAME_STEP` | `12` / `0.5` / `2` (3D render cost; lower is faster) |
+| `BLENDER_BIN` | unset; the image installs Blender on `PATH` |
+| `REFERENCE_S3_BUCKET`, `REFERENCE_S3_ENDPOINT_URL`, `REFERENCE_S3_ACCESS_KEY_ID`, `REFERENCE_S3_SECRET_ACCESS_KEY`, `REFERENCE_S3_REGION` | optional: mirror reference uploads to a bucket for a separate worker |
+
+The API image installs Blender, Tesseract and FFmpeg. Blender adds roughly 1 GB to the image and
+renders on CPU; give the api service at least 4 vCPU and 4 GB RAM for section production.
+Reference uploads, section assets, stems and renders all live on the API volume: watch its free
+space in the diagnostics panels. See `docs/SECTION_PRODUCTION.md`.
 
 Gemini-as-primary alternative (zero-code): `LLM_PRIMARY_PROVIDER=openai`,
 `OPENAI_API_KEY=<gemini key>`, `OPENAI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai`,

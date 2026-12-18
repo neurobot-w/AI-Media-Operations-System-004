@@ -85,6 +85,7 @@ import ResearchStudio from "@/components/research-studio";
 import ScriptStudio from "@/components/script-studio";
 import { PublishQueuePanel } from "@/components/publish-queue-panel";
 import { ReferenceStudio } from "@/components/reference-studio";
+import { SectionProductionStudio } from "@/components/section-production-studio";
 import { StorageStudio } from "@/components/storage-studio";
 import PublishingStudio from "@/components/publishing-studio";
 import GrowthIntelligenceStudio from "@/components/growth-intelligence-studio";
@@ -121,6 +122,7 @@ const navigation = [
   { section: "shorts", name: "Short-Form Studio", icon: Scissors },
   { section: "publishing", name: "Publishing Studio", icon: Send },
   { section: "growth", name: "Growth Intelligence Studio", icon: TrendingUp },
+  { section: "sections", name: "Section Production Studio", icon: Film },
   { section: "reference", name: "Reference Studio", icon: Clapperboard },
   { section: "storage", name: "Storage", icon: HardDrive },
   { section: "runs", name: "Discovery Runs", icon: Activity },
@@ -177,6 +179,11 @@ const sectionMeta: Record<IntelligenceSection, { title: string; description: str
     title: "Storage",
     description:
       "See what fills the disk and delete old visuals, audio, final videos, scripts and dossiers to make room for the next production.",
+  },
+  sections: {
+    title: "Section Production Studio",
+    description:
+      "Produce the documentary one section at a time: review each section's storyboard, assets, sound and checks, then approve it or ask for a revision.",
   },
   reference: {
     title: "Reference Studio",
@@ -1901,6 +1908,7 @@ export default function IntelligenceConsole({ section }: { section: string }) {
         </>
       ) : null}
       {currentSection === "growth" ? <GrowthIntelligenceStudio /> : null}
+      {currentSection === "sections" ? <SectionProductionStudio /> : null}
       {currentSection === "reference" ? <ReferenceStudio /> : null}
       {currentSection === "storage" ? <StorageStudio /> : null}
       {currentSection === "runs" ? <DiscoveryRuns /> : null}
