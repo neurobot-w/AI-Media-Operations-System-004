@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { Check, LoaderCircle, Mic, RefreshCw, Sparkles, Star, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
@@ -135,10 +136,20 @@ export function AudioSimplePanel({
       return result.skipped;
     });
 
+  const storageFull = mixFailed && /storage is full|no space left/i.test(mixError);
+
   return (
     <StudioFlow
       eyebrow="AUDIO"
-      status={stage}
+      status={
+        storageFull ? (
+          <>
+            {stage} <Link href="/intelligence/storage">Free up space in Storage</Link>
+          </>
+        ) : (
+          stage
+        )
+      }
       title={project.title}
       tone={approved ? "done" : mixFailed ? "failed" : activeJobs || pendingMaster ? "working" : allVoiced ? "ready" : "idle"}
     >

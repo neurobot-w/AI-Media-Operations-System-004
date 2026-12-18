@@ -24,6 +24,7 @@ from app.api.routes import (
     reference,
     research,
     shorts,
+    storage,
     storytelling,
     system,
     video,
@@ -369,6 +370,7 @@ def create_app(
     api_router.include_router(shorts.router)
     api_router.include_router(publishing.router)
     api_router.include_router(analytics.router)
+    api_router.include_router(storage.router)
     app.include_router(health.router)
     app.include_router(api_router)
     return app

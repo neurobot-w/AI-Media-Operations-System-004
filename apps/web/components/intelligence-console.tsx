@@ -42,6 +42,7 @@ import {
   TrendingUp,
   Users,
   X,
+  HardDrive,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
@@ -84,6 +85,7 @@ import ResearchStudio from "@/components/research-studio";
 import ScriptStudio from "@/components/script-studio";
 import { PublishQueuePanel } from "@/components/publish-queue-panel";
 import { ReferenceStudio } from "@/components/reference-studio";
+import { StorageStudio } from "@/components/storage-studio";
 import PublishingStudio from "@/components/publishing-studio";
 import GrowthIntelligenceStudio from "@/components/growth-intelligence-studio";
 import ShortFormStudio from "@/components/short-form-studio";
@@ -120,6 +122,7 @@ const navigation = [
   { section: "publishing", name: "Publishing Studio", icon: Send },
   { section: "growth", name: "Growth Intelligence Studio", icon: TrendingUp },
   { section: "reference", name: "Reference Studio", icon: Clapperboard },
+  { section: "storage", name: "Storage", icon: HardDrive },
   { section: "runs", name: "Discovery Runs", icon: Activity },
   { section: "settings", name: "Intelligence Settings", icon: Settings2 },
 ] as const;
@@ -169,6 +172,11 @@ const sectionMeta: Record<IntelligenceSection, { title: string; description: str
     title: "Short-Form Production Studio",
     description:
       "Discover, script, adapt, render, and review vertical cuts of completed documentaries — publishing stays out of scope.",
+  },
+  storage: {
+    title: "Storage",
+    description:
+      "See what fills the disk and delete old visuals, audio, final videos, scripts and dossiers to make room for the next production.",
   },
   reference: {
     title: "Reference Studio",
@@ -1894,6 +1902,7 @@ export default function IntelligenceConsole({ section }: { section: string }) {
       ) : null}
       {currentSection === "growth" ? <GrowthIntelligenceStudio /> : null}
       {currentSection === "reference" ? <ReferenceStudio /> : null}
+      {currentSection === "storage" ? <StorageStudio /> : null}
       {currentSection === "runs" ? <DiscoveryRuns /> : null}
       {currentSection === "settings" ? <IntelligenceSettings /> : null}
     </AppShell>
