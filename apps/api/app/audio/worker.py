@@ -60,6 +60,13 @@ class AudioBackgroundWorker:
         if not self.settings.audio_worker_enabled:
             logger.warning("audio_worker_disabled")
             return
+        try:
+            retried = await handoff.retry_failed_mixes(self.database, self.settings)
+        except Exception:
+            logger.exception("audio_mix_recovery_failed")
+        else:
+            if retried:
+                logger.info("audio_mix_recovery count=%s", len(retried))
         tasks = [
             asyncio.create_task(self._worker_loop(), name=f"audio-worker-{index + 1}")
             for index in range(self.concurrency)
@@ -225,7 +232,9 @@ class AudioBackgroundWorker:
                 else:
                     await self._finish_failed(claim, exc)
                     logger.warning(
-                        "audio_job_failed",
+                        "audio_job_failed job=%s: %s",
+                        claim.job_id,
+                        str(exc)[:300],
                         extra={"job_id": str(claim.job_id), "exception_type": type(exc).__name__},
                     )
             finally:
