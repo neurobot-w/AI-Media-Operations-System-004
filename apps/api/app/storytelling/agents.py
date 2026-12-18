@@ -10,14 +10,14 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.youtube_craft import (
     SCRIPT_RULES,
-    SIGNATURE_LINE,
     SPOKEN_STYLE,
-    chapter_role,
     script_craft_warnings,
 )
 from app.services.llm.base import LLMMessage, LLMRequest, LLMResponse
 from app.services.llm.errors import LLMRouterError
 from app.services.llm.retry import LLMRouter
+from app.storytelling.story_shape import BANNED_PHRASES, stock_phrase
+from app.storytelling.story_shape import role as story_role
 
 PROMPT_VERSION = "phase4-v1"
 UNTRUSTED_DATA_RULE = (
@@ -962,8 +962,9 @@ def _fallback_retention(
             viewer_question=chapter.main_question or architecture.central_question,
             narrative_promise=chapter.purpose,
             key_information=chapter.event_summaries[:10],
+            # A writer's note (it starts with "Show"), so it is never read aloud.
             curiosity_or_tension=(
-                "A documented choice, consequence or interpretive tension; "
+                "Show a documented choice, consequence or interpretive tension; "
                 "omit artificial suspense."
             ),
             possible_confusion=[
@@ -1122,7 +1123,11 @@ class DocumentaryScriptwriterAgent:
         "Keep production notes out of narration; place delivery notes in their separate field. "
         "Use measured, original documentary prose and finish the chapter. Follow the "
         "structural_role in the payload exactly: it says what this chapter must do at its "
-        "position in the video. Continue from previous_chapter_ending without repeating it. "
+        "position in the film, with this film's own hook, arc and ending (story_shape). "
+        "Continue from previous_chapter_ending without repeating it. Never repeat or "
+        "rephrase a sentence from already_said, never use a phrase from banned_phrases, "
+        "never read the title or central_question aloud word for word, and never put a "
+        "writer's note, a plan or a claim ID inside the narration text. "
         + SPOKEN_STYLE
         + " "
         + SCRIPT_RULES
@@ -1212,7 +1217,10 @@ class DocumentaryScriptwriterAgent:
         previous_ending: str = "",
         already_written: str = "",
         words_still_needed: int = 0,
+        already_said: str = "",
+        used_claim_ids: set[str] | None = None,
     ) -> AgentResult[ChapterNarration]:
+        shape = config.get("story_shape") if isinstance(config, dict) else None
         if already_written:
             # A continuation pass: the chapter came back short of its allocation.
             return await self._continue_chapter(
@@ -1227,7 +1235,15 @@ class DocumentaryScriptwriterAgent:
             )
         payload = {
             "configuration": config,
-            "structural_role": chapter_role(*position),
+            "structural_role": story_role(shape, *position),
+            "story_shape": {
+                key: shape.get(key)
+                for key in ("genre_label", "tone", "hook", "arc_label", "arc_beats", "outro")
+            }
+            if isinstance(shape, dict)
+            else {},
+            "already_said": already_said[-5000:],
+            "banned_phrases": list(BANNED_PHRASES),
             "chapter_number": f"{position[0] + 1} of {position[1]}",
             "previous_chapter_ending": previous_ending[-600:],
             "central_question": brief.central_question,
@@ -1270,7 +1286,14 @@ class DocumentaryScriptwriterAgent:
             # No model answer (quota, outage): write an editable draft from the
             # approved structure so the reviewer always has a script to work on.
             return AgentResult(
-                _fallback_chapter(chapter, brief, retention, position=position),
+                _fallback_chapter(
+                    chapter,
+                    brief,
+                    retention,
+                    position=position,
+                    shape=shape,
+                    used_claim_ids=used_claim_ids,
+                ),
                 "rules",
                 (warning or "rules_fallback", "draft_written_without_model"),
             )
@@ -1279,7 +1302,15 @@ class DocumentaryScriptwriterAgent:
         allowed_claims = {item.claim_id for item in brief.evidence_findings}
         blocks: list[NarrationBlockDraft] = []
         unlinked = 0
-        for index, block in enumerate(output.narration, start=1):
+        scrubbed = 0
+        for block in output.narration:
+            clean = scrub_narration(block.text)
+            if clean != " ".join(block.text.split()):
+                scrubbed += 1
+            if not clean:
+                continue
+            block = block.model_copy(update={"text": clean})
+            index = len(blocks) + 1
             claim_ids = [claim_id for claim_id in block.claim_ids if claim_id in allowed_claims]
             if not claim_ids:
                 # Flagged for the reviewer instead of failing the whole run.
@@ -1292,13 +1323,15 @@ class DocumentaryScriptwriterAgent:
                     }
                 )
             )
-        output = output.model_copy(update={"narration": blocks})
+        if blocks:
+            output = output.model_copy(update={"narration": blocks})
         craft_notes = script_craft_warnings(" ".join(block.text for block in blocks))
         return AgentResult(
             output,
             "llm",
             (
                 *((f"narration_blocks_without_claim_links:{unlinked}",) if unlinked else ()),
+                *((f"stock_or_template_lines_removed:{scrubbed}",) if scrubbed else ()),
                 *(f"craft:{note}"[:200] for note in craft_notes[:5]),
             ),
             response.provider if response else None,
@@ -1334,15 +1367,6 @@ def _as_sentence(text: str) -> str:
     return text if text[-1] in ".!?" else text + "."
 
 
-_BRIDGES = (
-    "Here's where it turns.",
-    "Now look at what the record actually shows.",
-    "That matters because of what came next.",
-    "But that's only half of it.",
-    "So hold that thought, because it changes what follows.",
-)
-
-
 def _as_question(text: str) -> str:
     text = " ".join(str(text or "").split()).rstrip(".")
     if not text:
@@ -1351,99 +1375,120 @@ def _as_question(text: str) -> str:
     return text if text.endswith("?") else text + "?"
 
 
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+(?=[\"'\u201c(]?[A-Z0-9])")
+
+
+def scrub_narration(text: str) -> str:
+    """Narration with stock lines, template text and writer's notes taken out."""
+    kept = [
+        sentence
+        for sentence in _SENTENCE_SPLIT.split(" ".join(str(text or "").split()))
+        if sentence
+        and not stock_phrase(sentence)
+        and not (len(sentence) >= 12 and _is_planning_note(sentence))
+    ]
+    return " ".join(kept)
+
+
+def _speakable(text: str) -> bool:
+    return bool(text) and not _is_planning_note(text) and stock_phrase(text) is None
+
+
+_DATED = re.compile(
+    r"\b(1[0-9]{3}|20[0-9]{2})\b|\b(?:January|February|March|April|May|June|July|"
+    r"August|September|October|November|December)\b"
+)
+_FIGURE = re.compile(r"\d")
+_CLASH = re.compile(r"\b(but|yet|no|never|without|despite|although|however|only)\b", re.I)
+
+
+def _hook_first(facts: list[tuple[str, list[str]]], hook: str) -> list[tuple[str, list[str]]]:
+    """Put the fact that best fits the film's hook pattern first."""
+    if not facts:
+        return facts
+    test = {
+        "the_exact_number": lambda t: bool(_FIGURE.search(t)),
+        "human_scale": lambda t: bool(_FIGURE.search(t)),
+        "inside_the_moment": lambda t: bool(_DATED.search(t)),
+        "last_known_moment": lambda t: bool(_DATED.search(t)),
+        "ordinary_before": lambda t: bool(_DATED.search(t)),
+        "the_wrong_detail": lambda t: bool(_CLASH.search(t)),
+        "two_facts_that_clash": lambda t: bool(_CLASH.search(t)),
+        "what_everyone_believes": lambda t: bool(_CLASH.search(t)),
+        "sourced_voice": lambda t: "\u201c" in t or '"' in t,
+    }.get(hook)
+    if test is None:
+        return facts
+    best = next((i for i, (text, _) in enumerate(facts) if test(text)), 0)
+    return [facts[best], *facts[:best], *facts[best + 1 :]]
+
+
 def _fallback_chapter(
     chapter: ChapterArchitecture,
     brief: NarrativeResearchBrief,
     retention: RetentionBlueprint,
     *,
     position: tuple[int, int] = (0, 1),
+    shape: dict[str, Any] | None = None,
+    used_claim_ids: set[str] | None = None,
 ) -> ChapterNarration:
-    """Deterministic spoken draft built only from the approved structure.
+    """Spoken draft from the approved structure, written when no language model answered.
 
-    Written when no language model answered. It arranges the documented events and
-    linked evidence into hook, turn and payoff according to the chapter's position,
-    adding only connective lines; it invents no facts. Each block is marked for rewrite.
+    It narrates only documented findings and events, with no connective stock lines,
+    catchphrases or template questions (those made every rules-drafted script sound the
+    same). Findings already narrated by an earlier chapter are not narrated again: pass
+    the same ``used_claim_ids`` set for every chapter of a script. The opening leads with
+    the fact that fits the film's hook pattern. Each block is marked for rewrite.
     """
     index, total = position
     is_opening = index <= 0
-    is_closing = total > 1 and index >= total - 1
+    used = used_claim_ids if used_claim_ids is not None else set()
     plan = next(
         (item for item in retention.chapter_plans if item.chapter_key == chapter.chapter_key),
         None,
     )
-    findings = [
-        item
-        for item in brief.evidence_findings
-        if not chapter.essential_claim_ids or item.claim_id in chapter.essential_claim_ids
-    ][:6]
+    pool = [item for item in brief.evidence_findings if item.claim_id not in used]
+    if chapter.essential_claim_ids:
+        findings = [item for item in pool if item.claim_id in chapter.essential_claim_ids]
+    else:
+        # No claims assigned: take this chapter's fair share of what is still unused.
+        share = max(1, ceil(len(pool) / max(total - index, 1)))
+        findings = pool[:share]
+    findings = findings[:6]
     facts: list[tuple[str, list[str]]] = []
-    # Planning notes (purpose, audience goals, transitions) describe the chapter for
-    # the writers; they are never read aloud. Only narratable sentences survive.
+    seen: set[str] = set()
+
+    def add(text: str, claim_ids: list[str]) -> None:
+        sentence = _as_sentence(text)
+        norm = re.sub(r"[^a-z0-9 ]", "", sentence.casefold())
+        if _speakable(sentence) and norm not in seen:
+            seen.add(norm)
+            facts.append((sentence, claim_ids))
+
     for finding in findings:
-        summary = str(getattr(finding, "narrative_summary", "") or "").strip()
-        if summary and not _is_planning_note(summary):
-            facts.append((_as_sentence(summary), [finding.claim_id]))
+        add(str(getattr(finding, "narrative_summary", "") or "").strip(), [finding.claim_id])
+        used.add(finding.claim_id)
     for event in chapter.event_summaries[:6]:
-        if not _is_planning_note(event) and all(event.strip() != text for text, _ in facts):
-            facts.append((_as_sentence(event), []))
+        add(event, [])
     if plan is not None:
         for point in plan.key_information[:5]:
-            if not _is_planning_note(point):
-                facts.append((_as_sentence(point), []))
-    question = _as_question(chapter.main_question or brief.central_question)
-    central = _as_question(brief.central_question)
-    paragraphs: list[tuple[str, list[str]]] = []
-    if is_opening:
-        # Hook: the strongest documented fact first, then stakes and the open question.
-        if facts:
-            paragraphs.append(facts.pop(0))
-        paragraphs.append(
-            (f"And that raises a question that still has no simple answer. {central}", [])
-        )
-        paragraphs.append(
-            (
-                "By the end of this, you'll know what the record shows, where it runs out, "
-                "and why that gap matters.",
-                [],
-            )
-        )
-        paragraphs.append((SIGNATURE_LINE, []))
-    elif is_closing:
-        paragraphs.append((f"So, back to where this started. {central}", []))
-        if facts:
-            paragraphs.append(("Here is what we know.", []))
-    else:
-        paragraphs.append((f"So: {question[0].lower()}{question[1:]}" if question else "", []))
-    for count, fact in enumerate(facts):
-        if count and count % 2 == 0:
-            paragraphs.append((_BRIDGES[(index + count // 2) % len(_BRIDGES)], []))
-        paragraphs.append(fact)
-    if plan is not None and not _is_planning_note(plan.planned_resolution):
-        paragraphs.append((_as_sentence(plan.planned_resolution), []))
-    if not facts:
-        paragraphs.append(
-            (
-                "The record so far leaves this open, and the evidence that follows "
-                "is where the answer has to come from.",
-                [],
-            )
-        )
-    if is_closing:
-        for limitation in brief.limitations[:2]:
-            if not _is_planning_note(limitation):
-                paragraphs.append((f"What the record still can't settle: {limitation}", []))
-                break
-        paragraphs.append(
-            (
-                "That's what the evidence supports, and that's where it stops. "
-                "What you make of the gap is the part no document can decide for you.",
-                [],
-            )
-        )
-    elif plan is not None and not _is_planning_note(plan.curiosity_or_tension):
-        paragraphs.append((_as_question(plan.curiosity_or_tension), []))
-    else:
-        paragraphs.append(("But that leaves the harder part of the story still to come.", []))
+            add(point, [])
+    if is_opening and shape:
+        facts = _hook_first(facts, str(shape.get("hook") or ""))
+    paragraphs: list[tuple[str, list[str]]] = list(facts)
+    if plan is not None and _speakable(plan.planned_resolution):
+        add(plan.planned_resolution, [])
+        if facts[-1] not in paragraphs:
+            paragraphs.append(facts[-1])
+    if not is_opening and not (total > 1 and index >= total - 1) and plan is not None:
+        tension = plan.curiosity_or_tension
+        if _speakable(tension) and "?" in tension:
+            paragraphs.append((_as_question(tension), []))
+    if not paragraphs:
+        # Nothing new to say: keep one documented line so the chapter is editable.
+        first = next(iter(brief.evidence_findings), None)
+        text = str(getattr(first, "narrative_summary", "") or chapter.title)
+        paragraphs.append((_as_sentence(text), [first.claim_id] if first else []))
     blocks = [
         NarrationBlockDraft(
             block_key=f"b{order + 1:02d}",
@@ -1461,7 +1506,7 @@ def _fallback_chapter(
     return ChapterNarration(
         chapter_key=chapter.chapter_key,
         narration=blocks,
-        chapter_ending="" if _is_planning_note(ending) else ending[:1500],
+        chapter_ending=ending[:1500] if _speakable(ending) else "",
     )
 
 

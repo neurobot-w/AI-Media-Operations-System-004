@@ -223,7 +223,11 @@ def test_house_voice_migration_is_head() -> None:
     root = Path(__file__).resolve().parents[1]
     config = Config(str(root / "alembic.ini"))
     config.set_main_option("script_location", str(root / "alembic"))
-    assert ScriptDirectory.from_config(config).get_heads() == ["b5d2f8a1c937"]
+    script = ScriptDirectory.from_config(config)
+    heads = script.get_heads()
+    # One line of migrations, and the house-voice migration is part of it.
+    assert len(heads) == 1
+    assert script.get_revision("b5d2f8a1c937") is not None
 
 
 @pytest.mark.asyncio

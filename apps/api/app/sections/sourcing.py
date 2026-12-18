@@ -18,6 +18,7 @@ import io
 import logging
 import math
 import re
+import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -123,6 +124,40 @@ def verify_identity(required: list[str], record: str) -> tuple[str, str]:
     )
 
 
+MIN_TEXT_RELEVANCE = 0.15
+# After the reviewer said the pictures do not match the words.
+STRICT_TEXT_RELEVANCE = 0.3
+_PERSON_WORDS = re.compile(
+    r"\b(portrait|countess|count|duchess|duke|lady|lord|sir|madame|mrs?|miss|king|queen|"
+    r"prince|princess|general|captain|bust|headshot|self-portrait|woman|man|girl|boy|"
+    r"actress|actor|singer|wife|husband|daughter|son)\b",
+    re.I,
+)
+_ARTWORK_WORDS = re.compile(
+    r"\b(painting|oil on canvas|engraving|etching|lithograph|woodcut|watercolou?r|"
+    r"mezzotint|drawing|fresco|sculpture|print after)\b",
+    re.I,
+)
+_TALK_TITLE = re.compile(
+    r"\b(podcast|interview|conversation|lecture|episode|trailer|reaction|vlog|webinar|"
+    r"livestream|unboxing|panel discussion|q&a|talk show)\b",
+    re.I,
+)
+
+
+def _depicts_person(record: str) -> bool:
+    return bool(_PERSON_WORDS.search(record or ""))
+
+
+def _is_artwork(candidate: dict[str, Any]) -> bool:
+    kind = str(candidate.get("asset_type") or "")
+    return (
+        "artwork" in kind
+        or "painting" in kind
+        or bool(_ARTWORK_WORDS.search(candidate.get("record") or ""))
+    )
+
+
 # Narration set before this year is not illustrated with present-day footage.
 MODERN_FROM = 1950
 
@@ -217,6 +252,27 @@ async def segment_fetch(url: str, target: Path, seconds: float) -> bool:
     )  # fmt: skip
 
 
+COOL_DOWN_BASE = 30.0
+COOL_DOWN_MAX = 900.0
+CACHE_SECONDS = 3600.0
+
+
+def _http_status(exc: BaseException | None) -> tuple[int | None, float | None]:
+    """The HTTP status behind an error (following its cause chain) and any Retry-After."""
+    seen = 0
+    while exc is not None and seen < 5:
+        if isinstance(exc, httpx.HTTPStatusError):
+            retry = exc.response.headers.get("retry-after", "")
+            try:
+                wait = min(float(retry), COOL_DOWN_MAX) if retry else None
+            except ValueError:
+                wait = None
+            return exc.response.status_code, wait
+        exc = exc.__cause__ or exc.__context__
+        seen += 1
+    return None, None
+
+
 class Sourcing:
     """Finds, checks and stores the assets one section needs."""
 
@@ -234,6 +290,44 @@ class Sourcing:
         self.fetch = fetch
         self.clip_fetch = clip_fetch
         self.model_cache = model_cache
+        # Per-provider cool-down after a refusal (429 rate limit, 403, 5xx), so a shared
+        # IP that is being throttled is not hammered again on every sentence, and a short
+        # cache so the same query is not asked twice in one production.
+        self.cooling: dict[str, float] = {}
+        self.strikes: dict[str, int] = {}
+        self.cache: dict[tuple[str, str], tuple[float, list[Any]]] = {}
+        self.last_errors: dict[str, str] = {}
+
+    def _cooling_down(self, name: str) -> bool:
+        return self.cooling.get(name, 0.0) > time.monotonic()
+
+    def _failed(self, name: str, exc: BaseException) -> str:
+        status, retry_after = _http_status(exc)
+        reason = f"HTTP {status}" if status else type(exc).__name__
+        if (
+            status in {403, 429}
+            or (status and status >= 500)
+            or isinstance(exc, (asyncio.TimeoutError, httpx.TimeoutException))
+        ):
+            strikes = self.strikes.get(name, 0) + 1
+            self.strikes[name] = strikes
+            wait = retry_after or min(COOL_DOWN_MAX, COOL_DOWN_BASE * 2 ** (strikes - 1))
+            self.cooling[name] = time.monotonic() + wait
+            reason += f", resting {int(wait)} s"
+        self.last_errors[name] = reason
+        logger.warning("section_source_unavailable %s %s", name, reason)
+        return reason
+
+    def _answered(self, name: str) -> None:
+        self.strikes.pop(name, None)
+        self.last_errors.pop(name, None)
+
+    def health(self) -> dict[str, Any]:
+        """Which sources answered last time, for the studio's "sources down" notice."""
+        names = [n for n, _ in self.image_sources]
+        names += [getattr(s, "name", "video") for s in self.video_sources]
+        down = {n: self.last_errors[n] for n in names if n in self.last_errors}
+        return {"sources": len(names), "down": down, "mostly_down": len(down) * 2 > len(names)}
 
     def providers(self) -> list[dict[str, str]]:
         active = [name for name, _ in self.image_sources]
@@ -246,11 +340,19 @@ class Sourcing:
 
     async def _search_images(self, query: str) -> tuple[list[dict[str, Any]], list[str]]:
         async def one(name: str, connector: Any) -> tuple[str, list[ArchivalCandidate] | None]:
-            try:
-                return name, await asyncio.wait_for(connector.search(query, limit=4), 25)
-            except Exception as exc:  # noqa: BLE001 - one source down must not stop the rest
-                logger.info("section_source_unavailable %s %s", name, type(exc).__name__)
+            cached = self.cache.get((name, query))
+            if cached and cached[0] > time.monotonic():
+                return name, cached[1]
+            if self._cooling_down(name):
                 return name, None
+            try:
+                found = await asyncio.wait_for(connector.search(query, limit=4), 25)
+            except Exception as exc:  # noqa: BLE001 - one source down must not stop the rest
+                self._failed(name, exc)
+                return name, None
+            self._answered(name)
+            self.cache[(name, query)] = (time.monotonic() + CACHE_SECONDS, found)
+            return name, found
 
         results = await asyncio.gather(*(one(n, c) for n, c in self.image_sources))
         found: list[dict[str, Any]] = []
@@ -292,12 +394,16 @@ class Sourcing:
         down: list[str] = []
         for source in self.video_sources:
             name = getattr(source, "name", "video")
+            if self._cooling_down(name):
+                down.append(name)
+                continue
             try:
                 clips = await asyncio.wait_for(source.search(query, limit=3), 30)
             except Exception as exc:  # noqa: BLE001
-                logger.info("section_source_unavailable %s %s", name, type(exc).__name__)
+                self._failed(name, exc)
                 down.append(name)
                 continue
+            self._answered(name)
             for c in clips:
                 found.append(
                     {
@@ -410,10 +516,42 @@ class Sourcing:
                 and candidate["text_relevance"] < 0.34
             ):
                 reason = note
+            if (
+                not reason
+                and need.get("identity_required")
+                and status != "identity_confirmed_by_source_record"
+                and _depicts_person(candidate["record"])
+            ):
+                # "Emily, Countess of Kildare" matched "Emily": a portrait of someone
+                # else is never a picture of the person the narration names.
+                reason = (
+                    "The picture shows a person the source record does not identify as "
+                    f"{', '.join(need['identity_required'][:2])}."
+                )
+            if not reason and period and int(period) >= MODERN_FROM and _is_artwork(candidate):
+                reason = f"A painting or engraving cannot illustrate events of {period}."
+            if not reason and candidate["media_kind"] == "video":
+                talk = _TALK_TITLE.search(candidate.get("title") or "")
+                if talk and talk.group(0).casefold() not in sentence.casefold():
+                    reason = (
+                        f"The clip is a {talk.group(0).lower()} recording, not footage of what "
+                        "the narration describes."
+                    )
             about = subject_match(subject, candidate["record"]) if subject else 0.0
             candidate["subject_relevance"] = about
             if not reason and candidate["text_relevance"] <= 0 and about <= 0:
                 reason = "The source record shares no subject words with the narration."
+            if (
+                not reason
+                and about <= 0
+                and candidate["provider"] != "user_upload"
+                and candidate["text_relevance"]
+                < (STRICT_TEXT_RELEVANCE if need.get("strict_match") else MIN_TEXT_RELEVANCE)
+            ):
+                reason = (
+                    f"Only {candidate['text_relevance']:.0%} of the sentence's subject words are "
+                    "in the source record; too weak a match to show."
+                )
             if not reason and subject and about <= 0 and not named:
                 # "Labourers" alone would bring in any labourers from any century.
                 reason = (

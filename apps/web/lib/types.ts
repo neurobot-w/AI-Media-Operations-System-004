@@ -519,7 +519,7 @@ export interface Proposal {
   candidate_id: string;
   run_id: string;
   working_title: string;
-  status: "draft" | "saved" | "approved" | "rejected" | string;
+  status: "draft" | "saved" | "approved" | "rejected" | "archived" | string;
   content: ProposalContent & Record<string, unknown>;
   generation_method: string;
   opportunity_score: number | null;

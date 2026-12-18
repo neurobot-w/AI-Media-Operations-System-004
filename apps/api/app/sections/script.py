@@ -122,3 +122,68 @@ async def from_script_version(session: Any, version_id: Any) -> tuple[str, list[
                     }
                 )
     return version.title, out
+
+
+_TOKEN = re.compile(r"[a-z0-9']+")
+# The tail of a template question that a split glued onto a real sentence.
+_TEMPLATE_TAIL = re.compile(r"\s*\b(?:develop|come about), and which documented forces shaped it\?")
+
+
+def _tokens(text: str) -> list[str]:
+    return _TOKEN.findall(text.casefold().replace("\u2019", "'"))
+
+
+def _title_head(title: str) -> list[str]:
+    """The headline part of a title (before a colon), as words."""
+    return _tokens(title.split(":")[0]) if title else []
+
+
+def _reads_title(sentence: str, head: list[str]) -> bool:
+    """True when a sentence splices the title in word for word ("How did A young woman...")."""
+    if len(head) < 5:
+        return False
+    words = _tokens(sentence)
+    n = len(head)
+    spliced = any(words[i : i + n] == head for i in range(1, max(1, len(words) - n + 1)))
+    return spliced and bool(re.match(r"^(how|why|what|so)\b", sentence.strip(), re.I))
+
+
+def lint(sentences: list[dict[str, Any]], title: str = "") -> tuple[list[dict[str, Any]], list]:
+    """Sentences fit to narrate, and those removed with the reason.
+
+    Removes the stock lines and template text a rules-drafted script carries, writer's
+    notes, questions that splice the title in word for word, and sentences that repeat an
+    earlier one (the same words, or nearly all of them). Nothing is rewritten.
+    """
+    from app.storytelling.story_shape import stock_phrase
+
+    head = _title_head(title)
+    kept: list[dict[str, Any]] = []
+    removed: list[dict[str, Any]] = []
+    seen: list[set[str]] = []
+    for sentence in sentences:
+        text = _TEMPLATE_TAIL.sub("", str(sentence.get("text") or "")).strip()
+        sentence = {**sentence, "text": text}
+        reason = None
+        phrase = stock_phrase(text)
+        if phrase:
+            reason = f"stock or template line ({phrase})"
+        elif _reads_title(text, head):
+            reason = "reads the title aloud"
+        else:
+            words = {w for w in _tokens(text) if len(w) > 2}
+            for earlier in seen:
+                if len(words) >= 4 and len(earlier) >= 4:
+                    # Share of the shorter sentence found in the other: catches a line
+                    # repeated inside a longer one ("As noted, \"<same line>\"").
+                    overlap = len(words & earlier) / min(len(words), len(earlier))
+                    if overlap >= 0.8:
+                        reason = "repeats an earlier sentence"
+                        break
+            if reason is None:
+                seen.append(words)
+        if reason:
+            removed.append({"index": sentence.get("index"), "text": text[:300], "reason": reason})
+            continue
+        kept.append({**sentence, "index": len(kept)})
+    return kept, removed

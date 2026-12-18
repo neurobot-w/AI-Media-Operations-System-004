@@ -277,10 +277,12 @@ async def test_gemini_makes_the_picture_and_explains_a_free_tier_refusal() -> No
         await refused.generate(prompt="a ledger", size="1280x720", quality="low")
 
 
-def test_script_rules_carry_the_house_structure() -> None:
+def test_script_rules_carry_the_house_voice_without_a_catchphrase() -> None:
+    # Every film used to open on the same catchphrase and close on the same line.
     assert "PRESENT tense" in SCRIPT_RULES
-    assert SIGNATURE_LINE in CHAPTER_ROLES["opening"]
-    assert "Here is what we know." in CHAPTER_ROLES["closing"]
+    assert SIGNATURE_LINE not in CHAPTER_ROLES["opening"]
+    assert "Here is what we know." not in CHAPTER_ROLES["closing"]
+    assert "never read the title aloud" in SCRIPT_RULES
 
 
 @pytest.mark.asyncio

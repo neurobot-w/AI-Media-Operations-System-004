@@ -69,6 +69,7 @@ from app.storytelling.agents import (
     estimated_runtime_minutes,
     word_count,
 )
+from app.storytelling.story_shape import choose_shape
 from app.storytelling.workflow import ScriptDevelopmentWorkflow
 
 APPROVABLE_SCRIPT_STATUSES = frozenset(
@@ -102,8 +103,17 @@ def _draft_chapters_from_structure(state: dict[str, Any]) -> list[ChapterDraft]:
         return []
     drafts: list[ChapterDraft] = []
     total = len(architecture.chapters)
+    shape = (state.get("context") or {}).get("config", {}).get("story_shape")
+    used: set[str] = set()
     for position, chapter in enumerate(architecture.chapters):
-        narration = _fallback_chapter(chapter, brief, retention, position=(position, total))
+        narration = _fallback_chapter(
+            chapter,
+            brief,
+            retention,
+            position=(position, total),
+            shape=shape if isinstance(shape, dict) else None,
+            used_claim_ids=used,
+        )
         blocks = []
         for index, block in enumerate(narration.narration):
             item = block.model_dump(mode="json")
@@ -1755,6 +1765,33 @@ class DocumentaryScriptService:
                 if isinstance(content.get("research_plan"), dict)
                 else {}
             )
+            # One story shape per film (genre, hook, body arc, ending), chosen once and kept,
+            # and steered away from the shapes the most recent scripts used.
+            shape = dict((project.config or {}).get("story_shape") or {})
+            if not shape.get("hook"):
+                recent_configs = (
+                    await session.scalars(
+                        select(ScriptProject.config)
+                        .where(ScriptProject.id != project.id)
+                        .order_by(ScriptProject.created_at.desc())
+                        .limit(6)
+                    )
+                ).all()
+                recent = [
+                    c["story_shape"]
+                    for c in reversed(recent_configs)
+                    if isinstance(c, dict) and isinstance(c.get("story_shape"), dict)
+                ]
+                shape = choose_shape(
+                    proposal.working_title,
+                    " ".join(
+                        [question, str(content.get("recommended_angle", ""))]
+                        + [str(item.get("text", "")) for item in claim_data[:40]]
+                    ),
+                    recent=recent,
+                )
+                project.config = {**dict(project.config or {}), "story_shape": shape}
+                await session.commit()
             context = {
                 "project_id": str(project.id),
                 "config": dict(project.config or {}),

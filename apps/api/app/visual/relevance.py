@@ -34,6 +34,14 @@ _STOP = {
     "the", "a", "an", "of", "and", "or", "to", "in", "on", "for", "with", "was", "were",
     "is", "are", "it", "its", "this", "that", "from", "by", "as", "at", "but", "so", "had",
     "has", "have", "be", "been", "which", "who", "they", "their", "there", "into", "than",
+    # Dates and filler words match unrelated records ("March 2003" let a photo of the
+    # "Million Indian March" in), so they carry no subject.
+    "january", "february", "march", "april", "may", "june", "july", "august",
+    "september", "october", "november", "december", "monday", "tuesday", "wednesday",
+    "thursday", "friday", "saturday", "sunday", "year", "years", "day", "days", "night",
+    "later", "after", "before", "then", "when", "would", "could", "only", "just", "one",
+    "two", "three", "new", "time", "first", "last", "still", "every", "same", "why", "how",
+    "what", "where", "not", "no", "you", "your", "she", "her", "his", "him", "he", "we",
 }  # fmt: skip
 
 

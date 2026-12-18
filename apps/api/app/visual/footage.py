@@ -26,7 +26,10 @@ from typing import Any
 import httpx
 from PIL import Image, ImageEnhance, ImageOps
 
-USER_AGENT = "NeuroDocumentaryAI/0.1 (visual autopilot; footage research)"
+USER_AGENT = (
+    "NeuroDocumentaryAI/0.2 (documentary picture research; "
+    "+https://github.com/neurobot-w/AI-Media-Operations-System-004)"
+)
 CLIP_SECONDS = 6.0
 _FREE_LICENCES = ("publicdomain/zero", "publicdomain/mark")
 _COMMONS_FREE = ("public domain", "cc0", "cc by", "cc-by", "pd-")

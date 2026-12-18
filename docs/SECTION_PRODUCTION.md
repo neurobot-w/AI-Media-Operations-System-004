@@ -113,6 +113,39 @@ Under `SECTIONS_STORAGE_ROOT` (default `.data/sections`, on the API volume):
 **Remove superseded versions** deletes the files of versions that are neither current nor
 approved. Approved versions and the final film are never removed.
 
+## Story, look and the quality gate
+
+- **Story shape.** Every script gets one shape, chosen from its topic: a genre (true crime,
+  mystery, disaster, war, history, biography, science, technology, business, nature or general),
+  a hook pattern, an arc and an outro (`app/storytelling/story_shape.py`). The choice is seeded by
+  the title and steered away from the last six scripts, so films do not open or close the same
+  way. The writer gets the chapter's role in that shape (hook, body beat, turn, outro), everything
+  already said, and a list of banned stock lines. The rules fallback narrates only findings and
+  never reuses one. The ideas come from stickman-video-director and ViMax (MIT); no OpenMontage
+  code is used (AGPL).
+- **Script lint.** Before narration, `sections/script.lint` removes stock and template lines,
+  writer's notes, questions that read the title aloud and near-repeats. The Studio shows how many
+  lines were not narrated and why.
+- **Genre look.** The genre sets the accent, motif, AI style, music palette (hook, body, turn,
+  close) and whether 3D is allowed (not for true crime or biography). The approved reference
+  profile still sets pacing, transitions, camera and captions.
+- **Pictures.** A picture of a person must be identified as the person named; artworks are not
+  used for stories after 1950; podcast, interview and trailer clips are refused unless the line
+  is about one; weak text matches are refused, more strictly after "pictures do not match".
+- **Text on screen.** Text cards fill at most 25 % of a section (8 % after "too much text"); the
+  rest fold into the neighbouring picture. Cards sit on the softened nearby picture or a lifted
+  ground, never on near-black, and no caption runs under a card.
+- **Revisions.** "too much text", "pictures do not match", a quoted line and "show X" are
+  understood; the asked picture is searched first, and a warning says when none was found.
+- **Sources.** Connectors identify themselves with a contact URL, report the HTTP status, rest
+  after 403/429/5xx (honouring Retry-After) and cache answers for an hour. When most are down and
+  nothing was found, the section is retried later instead of rendered as text.
+- **Sound.** Word timing uses faster-whisper (`base.en`, baked into the image). The final mix is
+  measured, raised by the exact gain and limited to the true-peak ceiling, then measured again.
+- **Gate.** Black picture, narration that speaks template text, missing rights and a wrong frame
+  count cannot be approved, even when acknowledged. A second Start of the same script within ten
+  minutes returns the production already made.
+
 ## Worker and diagnostics
 
 The section worker runs inside the API process (`SECTIONS_WORKER_ENABLED`, on by default outside

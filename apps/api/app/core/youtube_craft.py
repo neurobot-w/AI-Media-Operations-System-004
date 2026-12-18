@@ -126,21 +126,23 @@ SCRIPT_RULES = (
     "Hook formulas to choose from: " + "; ".join(HOOK_FORMULAS) + "."
 )
 
-# The house style: a calm "case file" documentary, the way investigative explainer
-# channels structure a story. This is a structure and a voice, never anyone's wording.
+# The house voice. The film's structure (hook, arc, ending) is chosen per film from its
+# genre by app.storytelling.story_shape, so scripts on different subjects do not share
+# one template or catchphrase. SIGNATURE_LINE is kept only so old drafts can be cleaned.
 SIGNATURE_LINE = "Let's open the case."
 HOUSE_STYLE = (
-    "House style, used for every video: a case-file documentary told calmly at about 145 "
-    "words a minute. Narrate dated events in the PRESENT tense ('On August 18th, 2008, "
+    "House voice: calm and clear at about 145 words a minute. Never reuse a stock line or "
+    "catchphrase from another film, and never read the title aloud. "
+    "Narrate dated events in the PRESENT tense ('On August 18th, 2008, "
     "someone registers a domain.'). Short declarative sentences. Repeat a key word across "
     "two or three sentences for rhythm. Give every stake as a concrete number with its "
     "unit. Read primary-source quotes word for word, inside quotation marks, and say who "
     "said it and when; never paraphrase inside quotation marks and never invent a quote. "
     "Explain each mechanism in one plain sentence before using its name. For each "
     "explanation or suspect give the evidence for it, then the evidence against it. Write "
-    "so the screen can show it: a date, a number, a name, a quote or a document in every "
-    "beat, because the edit is made of typed quotes, counters, timelines and framed "
-    "black-and-white pictures, not stock footage."
+    "so the screen can show it: a date, a number, a name, a place, a quote or a document "
+    "in every beat, and describe what can be seen, because the edit cuts real pictures "
+    "and footage to the words."
 )
 SCRIPT_RULES = SCRIPT_RULES + " " + HOUSE_STYLE
 
@@ -156,8 +158,8 @@ CHAPTER_ROLES = {
         "House order for the opening: (1) cold open on a real, sourced quote from the "
         "subject, then who said it and when; if no sourced quote exists, open on the single "
         "most striking dated fact instead; (2) the stakes in two or three concrete numbers; "
-        "(3) why this matters this year; (4) the central question in one plain sentence; "
-        f'(5) the line "{SIGNATURE_LINE}" on its own; then the first dated scene.'
+        "(3) why this matters this year; (4) the central question in one plain sentence, "
+        "in your own words; then the first dated scene."
     ),
     "middle": (
         "BODY CHAPTER. Open by answering or sharpening the question the previous chapter "
@@ -175,9 +177,8 @@ CHAPTER_ROLES = {
         "plain words, including what remains uncertain. Give the one idea the viewer should "
         "carry away, tied to their own life or the present day. Finish with a single short "
         "ask that follows from the story (what to watch or consider next). No 'in "
-        "conclusion', no moral, no thanks-for-watching. House order for the close: the "
-        'line "Here is what we know." followed by three to five plain established facts, '
-        "one sentence each; then the two ways this story can still end, left open."
+        "conclusion', no moral, no thanks-for-watching. Name what is established and what "
+        "is still open, once each, without a stock phrase."
     ),
 }
 

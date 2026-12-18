@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import math
 import shutil
 import subprocess
 import threading
@@ -25,11 +27,23 @@ def _run(command: list[str], timeout: float = 900) -> None:
         raise RenderFailed(f"ffmpeg failed: {done.stderr[-400:]}")
 
 
+TEXT_ON_SCREEN = {"statement", "name", "quote"}
+
+
 def caption_chunks(
     shots: list[dict[str, Any]], max_words: int = 5, max_chars: int = 32
 ) -> list[dict[str, Any]]:
-    """Short caption phrases timed from the word alignment."""
-    words = [w for shot in shots for w in shot["word_alignment"]]
+    """Short caption phrases timed from the word alignment.
+
+    No caption runs under a shot whose own text already shows the words (a statement or
+    name card): the same sentence twice on screen is clutter.
+    """
+    words = [
+        w
+        for shot in shots
+        if str(shot.get("kind")) not in TEXT_ON_SCREEN
+        for w in shot["word_alignment"]
+    ]
     chunks: list[dict[str, Any]] = []
     current: list[dict[str, Any]] = []
 
@@ -190,14 +204,75 @@ def concat(pictures: list[Path], audio: Path, output: Path, folder: Path) -> Pat
     return output
 
 
-def master_audio(source: Path, output: Path, lufs: float, peak: float) -> dict[str, Any]:
-    """One loudness pass over the whole film, so every section sits at the same level."""
-    _run(
-        [
-            _ffmpeg(), "-y", "-loglevel", "error", "-i", str(source),
-            "-af", f"loudnorm=I={lufs}:TP={peak}:LRA=11:linear=true", "-ar", "48000",
-            "-c:a", "pcm_s16le", str(output),
-        ],
-        timeout=1800,
+def measure_loudness(path: Path) -> dict[str, float | None]:
+    """Integrated loudness (LUFS), true peak (dBTP) and range (LU) of a file."""
+    done = subprocess.run(  # noqa: S603
+        [_ffmpeg(), "-hide_banner", "-nostats", "-i", str(path),
+         "-af", "loudnorm=print_format=json", "-f", "null", "-"],
+        capture_output=True, text=True, timeout=1800, check=False,
     )  # fmt: skip
-    return {"target_lufs": lufs, "target_true_peak_dbtp": peak, "method": "ffmpeg loudnorm"}
+    text = done.stderr
+    try:
+        data = json.loads(text[text.rindex("{") : text.rindex("}") + 1])
+    except ValueError:
+        return {"lufs": None, "true_peak": None, "lra": None}
+
+    def number(key: str) -> float | None:
+        try:
+            value = float(data.get(key))
+        except (TypeError, ValueError):
+            return None
+        return value if math.isfinite(value) else None
+
+    return {"lufs": number("input_i"), "true_peak": number("input_tp"), "lra": number("input_lra")}
+
+
+def master_audio(source: Path, output: Path, lufs: float, peak: float) -> dict[str, Any]:
+    """Bring the whole film to the loudness target, measured, not hoped for.
+
+    One-pass ``loudnorm`` guesses and fell 2 LU short on the review film (-15.9 against
+    -14). Here the mix is measured, raised by the exact gain, and its peaks held under the
+    ceiling by a limiter; the result is measured again and corrected once if it is still
+    more than half a unit off. Dynamics inside the film are kept: one gain for everything.
+    """
+    before = measure_loudness(source)
+    current, gain_total = before, 0.0
+    work = source
+    for attempt in range(2):
+        if current["lufs"] is None:
+            break
+        gain = lufs - float(current["lufs"])
+        if attempt and abs(gain) <= 0.5:
+            break
+        gain_total += gain
+        ceiling = 10 ** ((peak - 0.5) / 20)
+        chain = f"volume={gain:.2f}dB"
+        if current["true_peak"] is None or float(current["true_peak"]) + gain > peak - 0.5:
+            # 4x oversampled limiting approximates a true-peak ceiling.
+            chain += (
+                ",aresample=192000"
+                f",alimiter=limit={ceiling:.4f}:attack=2:release=60:level=false"
+                ",aresample=48000"
+            )
+        target = output if attempt == 0 else output.with_name(output.stem + ".pass2.wav")
+        _run(
+            [
+                _ffmpeg(), "-y", "-loglevel", "error", "-i", str(work), "-af", chain,
+                "-ar", "48000", "-c:a", "pcm_s16le", str(target),
+            ],
+            timeout=1800,
+        )  # fmt: skip
+        if target != output:
+            target.replace(output)
+        work = output
+        current = measure_loudness(output)
+    if before["lufs"] is None:
+        shutil.copyfile(source, output)
+    return {
+        "target_lufs": lufs,
+        "target_true_peak_dbtp": peak,
+        "method": "measured gain + true-peak limiter (ffmpeg)",
+        "measured_before": before,
+        "measured_after": current,
+        "gain_db": round(gain_total, 2),
+    }

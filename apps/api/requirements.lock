@@ -87,3 +87,9 @@ websockets==17.4
 xxhash==4.1.0
 zstandard==0.26.0
 earshot @ https://github.com/Leonxlnx/earshot/archive/7a7f7c5c70d4a763a1eca4b3666af7c77e313f97.tar.gz
+av==19.1.0
+ctranslate2==4.9.4
+faster-whisper==1.2.1
+flatbuffers==26.12.11
+onnxruntime==1.32.0
+protobuf==7.37.0

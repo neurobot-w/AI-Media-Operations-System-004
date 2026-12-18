@@ -1,8 +1,7 @@
 "use client";
 
 import { Check, Clapperboard, LoaderCircle, Play, RefreshCw, RotateCcw, Square, Trash2 } from "lucide-react";
-import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { UploadPackage, YourMaterial } from "@/components/production-handoff";
 import {
@@ -134,7 +133,11 @@ export function SectionProductionStudio() {
     return () => window.clearInterval(tick);
   }, [moving, refresh]);
 
+  // Guards against a second click landing before the busy state renders (two productions).
+  const acting = useRef(false);
   async function act(label: string, work: () => Promise<unknown>, success?: string) {
+    if (acting.current) return;
+    acting.current = true;
     setBusy(label);
     setError(null);
     setDone(null);
@@ -145,6 +148,7 @@ export function SectionProductionStudio() {
     } catch (reason) {
       setError(message(reason));
     } finally {
+      acting.current = false;
       setBusy(null);
     }
   }
@@ -215,11 +219,6 @@ export function SectionProductionStudio() {
           <p className="audio-muted">
             Pictures, narration, music, sound and editing are made together, one section at a time. Nothing after a
             section is made until you approve it. The finished film then goes on to short-form and publishing.
-          </p>
-          <p className="audio-muted prod-earlier">
-            Films made in the earlier studios are still there:{" "}
-            <Link href="/intelligence/visuals">Visual</Link> · <Link href="/intelligence/audio">Audio</Link> ·{" "}
-            <Link href="/intelligence/video">Video Editing</Link>. Voices saved in the Audio studio can narrate here.
           </p>
         </div>
         <button className="audio-secondary-button" onClick={() => void refresh()} type="button">
@@ -366,6 +365,25 @@ export function SectionProductionStudio() {
 
       {production ? (
         <div className="sec-body">
+          {production.story?.genre_label || production.story?.removed?.length ? (
+            <p className="sec-story">
+              {production.story?.genre_label ? (
+                <>
+                  <strong>{production.story.genre_label}</strong>
+                  {production.story.hook ? ` · opens with ${production.story.hook.replaceAll("_", " ")}` : ""}
+                  {production.story.arc ? ` · ${production.story.arc.replaceAll("_", " ")}` : ""}
+                  {production.story.outro ? ` · ends on ${production.story.outro.replaceAll("_", " ")}` : ""}
+                </>
+              ) : null}
+              {production.story?.removed?.length ? (
+                <span title={production.story.removed.map((row) => `${row.text} (${row.reason})`).join("\n")}>
+                  {" "}
+                  · {production.story.removed.length} script line{production.story.removed.length === 1 ? "" : "s"} not narrated
+                  (template text or repeats)
+                </span>
+              ) : null}
+            </p>
+          ) : null}
           <div className="sec-strip" role="tablist">
             {(production.sections ?? []).map((row) => (
               <button

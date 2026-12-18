@@ -26,7 +26,7 @@ import pytest_asyncio
 from app.core.config import Settings
 from app.database.engine import Database
 from app.models import Base, ProductionSection, WorkerHeartbeat
-from app.sections import storyboard
+from app.sections import quality, storyboard
 from app.sections.service import SectionError, SectionService, overall
 from app.sections.sourcing import Sourcing, rights_gate, verify_identity
 from app.sections.worker import SectionWorker
@@ -383,6 +383,29 @@ async def test_crashed_worker_is_recovered_and_attempts_are_bounded(
     cancelled = await service.cancel(section_id)
     assert cancelled["status"] == "cancelled"
     assert await service.claim("second-worker") is None
+
+
+@pytest.mark.asyncio
+async def test_a_second_start_returns_the_same_production(
+    database: Database, tmp_path: Path
+) -> None:
+    service = make_service(database, tmp_path)
+    first = await service.create_production(title="Suez", script_text=SCRIPT)
+    again = await service.create_production(title="Suez", script_text=SCRIPT)
+    assert again["id"] == first["id"]
+    other = await service.create_production(title="Suez", script_text=SCRIPT + " One more.")
+    assert other["id"] != first["id"]
+    assert first["story"]["genre_label"]
+
+
+def test_black_frames_and_template_narration_cannot_be_acknowledged() -> None:
+    findings = [
+        {"code": "black_frames", "severity": "fail"},
+        {"code": "loudness", "severity": "fail"},
+        {"code": "spoken_template_text", "severity": "fail"},
+        {"code": "frozen_picture", "severity": "warn"},
+    ]
+    assert quality.blocking(findings) == ["black_frames", "spoken_template_text"]
 
 
 @pytest.mark.asyncio

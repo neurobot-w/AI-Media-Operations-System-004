@@ -20,7 +20,10 @@ from app.visual.connectors import (
     _plain_text,
 )
 
-USER_AGENT = "NeuroDocumentaryAI/0.1 (visual asset research)"
+USER_AGENT = (
+    "NeuroDocumentaryAI/0.2 (documentary picture research; "
+    "+https://github.com/neurobot-w/AI-Media-Operations-System-004)"
+)
 # provider_terms_reviewed: a provider licence we reviewed that allows commercial reuse
 # (Pixabay Content License).
 FREE_RIGHTS = {"public_domain", "cc0", "cc_by", "cc_by_sa", "provider_terms_reviewed"}
@@ -34,6 +37,13 @@ SOURCE_LABELS = {
     "met_museum": "The Met Open Access",
     "art_institute_chicago": "Art Institute of Chicago",
 }
+
+
+def _status(exc: BaseException) -> str:
+    """What went wrong, with the HTTP status when there was one (429 means rate limited)."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"HTTP {exc.response.status_code}"
+    return type(exc).__name__
 
 
 class SmithsonianOpenImagesConnector:
@@ -65,8 +75,10 @@ class SmithsonianOpenImagesConnector:
             )
             response.raise_for_status()
             payload = response.json()
-        except (httpx.HTTPError, ValueError):
-            raise ArchivalConnectorError("Smithsonian Open Access did not answer.") from None
+        except (httpx.HTTPError, ValueError) as exc:
+            raise ArchivalConnectorError(
+                f"Smithsonian Open Access did not answer ({_status(exc)})."
+            ) from exc
         rows = (payload.get("response") or {}).get("rows") or []
         output: list[ArchivalCandidate] = []
         for row in rows[:limit]:
@@ -140,8 +152,10 @@ class NasaImagesConnector:
             )
             response.raise_for_status()
             payload = response.json()
-        except (httpx.HTTPError, ValueError):
-            raise ArchivalConnectorError("The NASA image library did not answer.") from None
+        except (httpx.HTTPError, ValueError) as exc:
+            raise ArchivalConnectorError(
+                f"The NASA image library did not answer ({_status(exc)})."
+            ) from exc
         items = (payload.get("collection") or {}).get("items") or []
         output: list[ArchivalCandidate] = []
         for item in items[:limit]:
@@ -212,8 +226,8 @@ class OpenverseImagesConnector:
             )
             response.raise_for_status()
             payload = response.json()
-        except (httpx.HTTPError, ValueError):
-            raise ArchivalConnectorError("Openverse did not answer.") from None
+        except (httpx.HTTPError, ValueError) as exc:
+            raise ArchivalConnectorError(f"Openverse did not answer ({_status(exc)}).") from exc
         output: list[ArchivalCandidate] = []
         for row in (payload.get("results") or [])[:limit]:
             if not isinstance(row, dict):

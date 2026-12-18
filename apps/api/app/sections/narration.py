@@ -11,6 +11,7 @@ from __future__ import annotations
 import io
 import logging
 import math
+import os
 import re
 import threading
 import wave
@@ -131,7 +132,12 @@ def aligned_words(text: str, samples: np.ndarray, start: float) -> tuple[list[di
     try:
         with _WHISPER["lock"]:
             if _WHISPER["model"] is None:
-                _WHISPER["model"] = WhisperModel("base.en", device="cpu", compute_type="int8")
+                _WHISPER["model"] = WhisperModel(
+                    "base.en",
+                    device="cpu",
+                    compute_type="int8",
+                    download_root=os.environ.get("WHISPER_MODEL_DIR") or None,
+                )
             audio16 = resample(samples, RATE, 16000)
             segments, _ = _WHISPER["model"].transcribe(audio16, word_timestamps=True)
             heard = [w for seg in segments for w in (seg.words or [])]
