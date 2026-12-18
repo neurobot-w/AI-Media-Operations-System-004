@@ -261,6 +261,15 @@ async def test_video_autopilot_assembles_a_renderable_first_cut(
         assert current["start_frame"] in {previous["end_frame"], previous["end_frame"] - overlap}
     assert clips[0]["transition_in"]["kind"] == "fade_from_black"
     assert clips[-1]["transition_out"]["kind"] == "fade_to_black"
+    # The picture starts on frame one and lasts until the narrator has finished.
+    assert clips[0]["start_frame"] == 0
+    spoken = [
+        clip["end_frame"]
+        for track in tracks
+        if track["kind"] == "narration"
+        for clip in track["clips"]
+    ]
+    assert spoken and clips[-1]["end_frame"] >= max(spoken)
 
 
 @pytest.mark.asyncio

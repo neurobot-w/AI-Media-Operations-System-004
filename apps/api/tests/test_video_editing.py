@@ -1742,3 +1742,56 @@ async def test_produce_survives_audio_shorter_than_its_recorded_length(
     )
     master = next(o for o in detail.json()["outputs"] if o["output_kind"] == "master")
     assert any("loops" in note for note in master["validation"].get("fitted_sources", []))
+
+
+async def test_render_holds_the_last_picture_when_captions_outlast_it(
+    client: Any, admin_headers: dict, app: Any
+) -> None:
+    """A timeline whose captions end after the last shot still renders at full length."""
+    ids = await seed_video_fixture(app)
+    created = await client.post(
+        "/api/v1/video/projects",
+        json={
+            "title": "Short picture film",
+            "script_id": str(ids["script_project_id"]),
+            "visual_project_id": str(ids["visual_project_id"]),
+            "audio_project_id": str(ids["audio_project_id"]),
+        },
+        headers=admin_headers,
+    )
+    project_id = created.json()["id"]
+    timeline = build_documentary_timeline(ids)
+    picture_end = max(
+        clip.end_frame for track in timeline.tracks if track.kind == "video" for clip in track.clips
+    )
+    # The voice carries on for three seconds after the last shot ends.
+    timeline.subtitles.append(
+        SubtitleSegmentSpec(
+            id="sub-late",
+            start_frame=picture_end + 10,
+            end_frame=picture_end + 90,
+            text="The narrator is still speaking here.",
+            source="alignment",
+        )
+    )
+    assert timeline.duration_frames == picture_end + 90
+    await client.put(
+        f"/api/v1/video/projects/{project_id}/timeline",
+        json={"document": timeline.to_dict(), "note": "assembly"},
+        headers=admin_headers,
+    )
+    enqueued = await client.post(
+        f"/api/v1/video/projects/{project_id}/renders",
+        json={"scope": "final", "profile_key": "youtube_1080p"},
+        headers=admin_headers,
+    )
+    job_id = enqueued.json()["job"]["id"]
+    async with app.state.database.session_factory() as session:
+        service = VideoEditingService(session, settings=get_settings())
+        try:
+            assert await service.claim_next_render_job("test-worker") is not None
+            result = await service.execute_render_job(uuid.UUID(job_id))
+        finally:
+            await service.close()
+    # Before the fix this failed with "Video duration ... differs from expected ...".
+    assert result["status"] == "completed", result
