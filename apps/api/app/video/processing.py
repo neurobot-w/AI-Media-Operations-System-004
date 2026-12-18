@@ -552,6 +552,25 @@ class FFmpegVideoProcessor:
                 )
             chain_label = out_label
 
+        # The picture always runs the full programme. If the clips end before the
+        # narration, captions or chapters do, the last frame stays up to the end, so a
+        # short picture track can never fail the finished render.
+        picture_end = max(clip.end_frame for clip in plan.video_segments)
+        short_frames = plan.duration_frames - picture_end
+        if short_frames > 0:
+            filter_parts.append(
+                # fps first: a still's zoom leaves timestamps tpad cannot count from.
+                f"[{chain_label}]fps={plan.fps_num}/{plan.fps_den},"
+                f"tpad=stop_mode=clone:stop_duration="
+                f"{_fmt(frames_to_seconds(short_frames, plan.fps_num, plan.fps_den) + 1.0)},"
+                f"trim=duration={_fmt(plan.duration_seconds)},setpts=PTS-STARTPTS[vfull]"
+            )
+            chain_label = "vfull"
+            logger.warning(
+                "video_picture_extended: last frame held %.2fs to reach the programme end",
+                frames_to_seconds(short_frames, plan.fps_num, plan.fps_den),
+            )
+
         # last-clip fade to black
         last_clip = plan.video_segments[-1]
         trans_out = last_clip.transition_out or {}
@@ -563,7 +582,9 @@ class FFmpegVideoProcessor:
             fade_s = _fmt(frames_to_seconds(fade_frames, plan.fps_num, plan.fps_den))
             start_s = _fmt(
                 frames_to_seconds(
-                    max(0, last_clip.end_frame - fade_frames), plan.fps_num, plan.fps_den
+                    max(0, max(last_clip.end_frame, plan.duration_frames) - fade_frames),
+                    plan.fps_num,
+                    plan.fps_den,
                 )
             )
             filter_parts.append(f"[{chain_label}]fade=t=out:st={start_s}:d={fade_s}[vfend]")

@@ -86,6 +86,7 @@ async def auto_assemble(service: VideoEditingService, project_id: uuid.UUID) -> 
 
     # ---- audio: where each scene's narration sits in time
     narration_windows: dict[str, list[float]] = {}
+    spoken_end = 0.0  # when the last narration ends, whichever scene it belongs to
     audio_clips: list[tuple[str, ClipSpec]] = []
     master: AudioAsset | None = None
     audio_project = (
@@ -124,6 +125,8 @@ async def auto_assemble(service: VideoEditingService, project_id: uuid.UUID) -> 
             length = float(asset.duration_seconds or 0)
             start = float(entry.start_seconds or 0)
             end = float(entry.end_seconds) if entry.end_seconds is not None else start + length
+            if entry.track_type == "narration":
+                spoken_end = max(spoken_end, end)
             if entry.track_type == "narration" and entry.narration_id in narrations:
                 narration = narrations[entry.narration_id]  # type: ignore[index]
                 meta = dict(narration.generation_metadata or {})
@@ -197,7 +200,9 @@ async def auto_assemble(service: VideoEditingService, project_id: uuid.UUID) -> 
     for index, scene in enumerate(scenes):
         window = narration_windows.get(str(scene.id))
         if window:
-            start = max(cursor, window[0]) if not video_clips else cursor
+            # The picture starts on frame one and each scene picks up where the last
+            # ended, so a scene with nothing to show is covered by the one after it.
+            start = cursor
             end = max(window[1], start + MIN_SCENE_SECONDS)
         else:
             start = cursor
@@ -313,6 +318,19 @@ async def auto_assemble(service: VideoEditingService, project_id: uuid.UUID) -> 
         if current.start_frame != previous.end_frame:
             previous.end_frame = current.start_frame
             previous.source_out_frame = previous.end_frame - previous.start_frame
+    # The picture runs until the narrator has finished. When the last scene has no
+    # visuals, or narration carries on past it, the last shot stays up to the end
+    # instead of the picture stopping short of the voice (which fails the render).
+    last = video_clips[-1]
+    programme_end = frames(spoken_end)
+    if programme_end > last.end_frame:
+        held = round((programme_end - last.end_frame) * fps_den / fps_num, 2)
+        last.end_frame = programme_end
+        if last.source_kind == "image" or last.metadata.get("loop"):
+            last.source_out_frame = last.end_frame - last.start_frame
+        else:
+            last.metadata["hold"] = True
+        missing.append(f"(last shot held {held}s to the end of the narration)")
 
     # Editorial transitions: open from black, dissolve between chapters, close to black.
     # Scene changes inside a chapter stay as straight cuts so the pace holds.
