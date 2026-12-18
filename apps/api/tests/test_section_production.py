@@ -486,7 +486,7 @@ def test_pictures_must_match_the_subject_and_the_period() -> None:
                 )  # fmt: skip
 
             return [
-                row("farm", "Labourers loading a cart, England"),
+                row("farm", "Labourers loading a cart, England, 1781"),
                 row("bridge", "Suez Canal Bridge 2008"),
                 row("dig", "Suez Canal excavation works, 1862"),
                 row("erie", "Map and profile of the Erie Canal, 1834"),

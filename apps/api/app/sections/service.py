@@ -29,6 +29,7 @@ from app.core.config import Settings
 from app.database.engine import Database
 from app.models import (
     MediaAssetRecord,
+    ProductionMaterial,
     ProductionSection,
     SectionEvent,
     SectionProduction,
@@ -37,7 +38,7 @@ from app.models import (
     WorkerHeartbeat,
 )
 from app.sections import audio as sound
-from app.sections import continuity, quality, render, storyboard
+from app.sections import continuity, handoff, materials, quality, render, storyboard
 from app.sections import script as scripts
 from app.sections.narration import RATE, NarrationTrack, Synth, read_wav, total_seconds, write_wav
 from app.sections.sourcing import DEFAULT_POLICY, Sourcing
@@ -239,6 +240,36 @@ class SectionService:
                     }
                 )
         return {"default": self.default_voice(), "engines": engines}
+
+    async def voices_with_saved(self) -> dict[str, Any]:
+        """The engines' own voices plus the ones saved in the Audio Studio."""
+        out = self.voices()
+        saved = await self.house_voices()
+        for engine in out["engines"]:
+            if engine["provider"] == "pocket" and engine["configured"]:
+                engine["voices"] = [*engine["voices"], *saved]
+        return out
+
+    async def house_voices(self) -> list[dict[str, Any]]:
+        """Voices saved in the Audio Studio that the built-in engine can speak in."""
+        from app.models.audio import HouseVoice
+
+        async with self.database.session_factory() as session:
+            rows = (
+                await session.scalars(
+                    select(HouseVoice)
+                    .where(HouseVoice.clone_status == "ready", HouseVoice.status == "active")
+                    .order_by(HouseVoice.name)
+                )
+            ).all()
+            return [
+                {
+                    "provider": "pocket",
+                    "voice_id": f"house:{row.id}",
+                    "label": f"{row.name} (your saved voice)",
+                }
+                for row in rows
+            ]
 
     async def speak(self, text: str, voice: dict[str, Any]) -> bytes:
         """One sentence as 16-bit WAV bytes in the production's voice."""
@@ -486,6 +517,8 @@ class SectionService:
             "final_key": row.final_key,
             "final_approved_at": _iso(row.final_approved_at),
             "deliverable": row.status == "approved",
+            "video_project_id": str(row.video_project_id) if row.video_project_id else None,
+            "handed_off": bool(row.status == "approved" and (row.package or {}).get("handoff")),
             "error_message": row.error_message,
             "created_at": _iso(row.created_at),
             "updated_at": _iso(row.updated_at),
@@ -532,6 +565,7 @@ class SectionService:
                     else None
                 ),
                 "final_report": row.final_report,
+                "package": row.package or {},
                 "sections": [section_out(s, row.fps) for s in sections],
                 "events": [
                     {
@@ -745,6 +779,11 @@ class SectionService:
                 }:  # fmt: skip
                     production.status = "in_production"
                     production.final_approved_at = None
+                    # The earlier film is no longer the finished one downstream.
+                    await handoff.withdraw(session, production)
+                    package = dict(production.package or {})
+                    if package.pop("handoff", None):
+                        production.package = package
             await self._event(
                 session, production.id, row, "revision_requested", instructions,
                 row.current_version, actor,
@@ -803,8 +842,457 @@ class SectionService:
                 )
             row.status, row.final_approved_at = "approved", utc_now()
             await self._event(session, row.id, None, "final_approved", note)
+            film = self.path(row.final_key) if row.final_key else None
+            if film is None or not film.is_file():
+                raise SectionError("The finished film is missing; assemble it again.", 409)
+            try:
+                handed = await handoff.register(
+                    session,
+                    production=row,
+                    film=film,
+                    package_folder=self.folder(row.id) / "package",
+                    video_root=Path(self.settings.video_storage_root),
+                    measurements=dict(row.final_report.get("measurements") or {}),
+                    actor="user",
+                    note=note,
+                    settings=self.settings,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("production_handoff_failed")
+                raise SectionError(
+                    "The film could not be passed to the Short-Form and Publishing studios "
+                    f"({type(exc).__name__}: {exc}). It was not approved; try again.",
+                    500,
+                ) from exc
+            row.package = {**dict(row.package or {}), "handoff": handed}
+            await self._event(
+                session, row.id, None, "handed_off",
+                "The film is now in the Short-Form Studio and the Publishing Studio.",
+                actor="system",
+            )  # fmt: skip
             await session.commit()
         return await self.get_production(production_id)
+
+    # ------------------------------------------------------------------ package
+
+    async def build_package(self, production_id: uuid.UUID) -> dict[str, Any]:
+        """Thumbnails, titles, description and caption files for the compiled film."""
+        production_id = _uid(production_id)
+        async with self.database.session_factory() as session:
+            row = await session.get(SectionProduction, production_id)
+            if row is None:
+                raise SectionError("That production does not exist.", 404)
+            if not row.final_key:
+                raise SectionError("The film has not been compiled yet.", 409)
+            pictures = (
+                await session.scalars(
+                    select(MediaAssetRecord.storage_key).where(
+                        MediaAssetRecord.production_id == production_id,
+                        MediaAssetRecord.selected.is_(True),
+                        MediaAssetRecord.media_kind == "image",
+                        MediaAssetRecord.storage_key.is_not(None),
+                    )
+                )
+            ).all()
+            title, script, timeline = row.title, list(row.script), list(row.narration_timeline)
+            researched = row.script_project_id is not None
+            film = self.path(row.final_key)
+            seconds = float((row.final_report.get("measurements") or {}).get("seconds") or 0.0)
+        sources = [str(self.root / k) for k in dict.fromkeys(pictures) if (self.root / k).is_file()]
+        try:
+            package = await asyncio.to_thread(
+                handoff.write_package,
+                folder=self.folder(production_id) / "package", film=film,
+                duration=seconds or total_seconds(timeline, script) or 0.0, title=title,
+                script=script, timeline=timeline, sources=sources, key=self.key,
+                researched=researched,
+            )  # fmt: skip
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("production_package_failed")
+            package = {
+                "error": f"The thumbnails and captions could not be made ({type(exc).__name__}: "
+                f"{exc}).",
+                "created_at": utc_now().isoformat(),
+            }
+        async with self.database.session_factory() as session:
+            row = await session.get(SectionProduction, production_id)
+            assert row is not None
+            earlier = dict(row.package or {})
+            names = {t["name"] for t in package.get("thumbnails") or []}
+            chosen = {
+                k: v
+                for k, v in dict(earlier.get("chosen") or {}).items()
+                if k == "title" or v in names
+            }
+            package = _plain(package) | {
+                "chosen": chosen,
+                **({"handoff": earlier["handoff"]} if earlier.get("handoff") else {}),
+            }
+            row.package = package
+            if "error" not in package and row.status == "approved" and not package.get("handoff"):
+                # Approved before films were passed on: pass it on now.
+                handed = await handoff.register(
+                    session, production=row, film=film,
+                    package_folder=self.folder(production_id) / "package",
+                    video_root=Path(self.settings.video_storage_root),
+                    measurements=dict(row.final_report.get("measurements") or {}),
+                    actor="user", note="", settings=self.settings,
+                )  # fmt: skip
+                row.package = {**package, "handoff": handed}
+                package = row.package
+            elif "error" not in package:
+                await handoff.sync_package(
+                    session, row, self.folder(production_id) / "package",
+                    Path(self.settings.video_storage_root),
+                )  # fmt: skip
+            await session.commit()
+        return package
+
+    async def rebuild_package(self, production_id: uuid.UUID) -> dict[str, Any]:
+        """Make the package again in the background (never inside the request)."""
+        production_id = _uid(production_id)
+        async with self.database.session_factory() as session:
+            row = await session.get(SectionProduction, production_id)
+            if row is None:
+                raise SectionError("That production does not exist.", 404)
+            if not row.final_key or row.status not in {"awaiting_final_approval", "approved"}:
+                raise SectionError("The film has not been compiled yet.", 409)
+            row.package = {**dict(row.package or {}), "rebuilding": True}
+            await session.commit()
+
+        async def run() -> None:
+            try:
+                await self.build_package(production_id)
+            except Exception:  # noqa: BLE001
+                logger.exception("production_package_rebuild_failed")
+
+        task = asyncio.create_task(run())
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return await self.get_production(production_id)
+
+    async def choose_package(
+        self, production_id: uuid.UUID, *, title: str | None = None,
+        thumbnail_long: str | None = None, thumbnail_short: str | None = None,
+    ) -> dict[str, Any]:  # fmt: skip
+        """Record which title and thumbnails the person picked."""
+        production_id = _uid(production_id)
+        async with self.database.session_factory() as session:
+            row = await session.get(SectionProduction, production_id)
+            if row is None:
+                raise SectionError("That production does not exist.", 404)
+            package = dict(row.package or {})
+            if not package.get("thumbnails"):
+                raise SectionError("There is nothing to choose from yet.", 409)
+            names = {t["name"]: t["format"] for t in package["thumbnails"]}
+            chosen = dict(package.get("chosen") or {})
+            if title is not None:
+                if not title.strip():
+                    raise SectionError("A title cannot be empty.")
+                chosen["title"] = title.strip()[:100]
+            for field, value, shape in (
+                ("thumbnail_long", thumbnail_long, "long"),
+                ("thumbnail_short", thumbnail_short, "short"),
+            ):
+                if value is None:
+                    continue
+                if names.get(value) != shape:
+                    raise SectionError("That thumbnail is not one of the options.")
+                chosen[field] = value
+            package["chosen"] = chosen
+            row.package = package
+            await handoff.sync_choice(session, row)
+            await self._event(session, row.id, None, "package_choice", json.dumps(chosen)[:500])
+            await session.commit()
+        return await self.get_production(production_id)
+
+    # ---------------------------------------------------------------- materials
+
+    def _material_out(self, row: ProductionMaterial) -> dict[str, Any]:
+        understanding = {
+            k: v for k, v in dict(row.understanding or {}).items() if k not in {"frames", "record"}
+        }
+        return {
+            "id": str(row.id),
+            "production_id": str(row.production_id),
+            "added_in_section": None if row.section_index is None else row.section_index + 1,
+            "filename": row.filename,
+            "media_kind": row.media_kind,
+            "key": row.storage_key,
+            "size_bytes": row.size_bytes,
+            "width": row.width,
+            "height": row.height,
+            "duration_seconds": row.duration_seconds,
+            "note": row.note,
+            "rights_statement": row.rights_statement,
+            "credit": row.credit,
+            "status": row.status,
+            "understanding": understanding,
+            "placement": row.placement or {},
+            "error_message": row.error_message,
+            "created_at": _iso(row.created_at),
+        }
+
+    async def add_material(
+        self, production_id: uuid.UUID, *, filename: str, content_type: str, chunks: Any,
+        note: str = "", rights_statement: str = "", credit: str = "",
+        section_index: int | None = None,
+    ) -> dict[str, Any]:  # fmt: skip
+        """Store a person's picture or clip; understanding it is the worker's job."""
+        production_id = _uid(production_id)
+        kind = materials.kind_of(content_type, filename)
+        if kind is None:
+            raise SectionError("Add a JPEG, PNG or WebP picture, or an MP4, MOV or WebM clip.", 415)
+        if not rights_statement.strip():
+            raise SectionError(
+                "Say why you may use this material (for example: “I took this photograph”, "
+                "or the licence it is under). It is kept with the film's rights record."
+            )
+        async with self.database.session_factory() as session:
+            if await session.get(SectionProduction, production_id) is None:
+                raise SectionError("That production does not exist.", 404)
+        media_kind, extension = kind
+        material_id = uuid.uuid4()
+        folder = self.folder(production_id) / "materials"
+        folder.mkdir(parents=True, exist_ok=True)  # noqa: ASYNC240
+        target = folder / f"{material_id}{extension}"
+        digest, size = hashlib.sha256(), 0
+        try:
+            with target.open("wb") as handle:  # noqa: ASYNC230
+                async for chunk in chunks:
+                    size += len(chunk)
+                    if size > materials.MAX_BYTES:
+                        raise SectionError("That file is larger than 300 MB.", 413)
+                    digest.update(chunk)
+                    handle.write(chunk)
+            if size == 0:
+                raise SectionError("The file is empty.")
+            if media_kind == "image":
+                await asyncio.to_thread(_check_picture, target)
+        except SectionError:
+            target.unlink(missing_ok=True)  # noqa: ASYNC240
+            raise
+        async with self.database.session_factory() as session:
+            row = ProductionMaterial(
+                id=material_id, production_id=production_id, section_index=section_index,
+                filename=Path(filename or f"material{extension}").name[:300],
+                media_kind=media_kind, content_type=(content_type or "")[:120],
+                storage_key=self.key(target), sha256=digest.hexdigest(), size_bytes=size,
+                note=note.strip()[:2000], rights_statement=rights_statement.strip()[:2000],
+                credit=credit.strip()[:300], status="analysing",
+            )  # fmt: skip
+            session.add(row)
+            await self._event(
+                session, production_id, None, "material_added", row.filename, actor="user"
+            )
+            await session.commit()
+            return self._material_out(row)
+
+    async def list_materials(self, production_id: uuid.UUID) -> list[dict[str, Any]]:
+        production_id = _uid(production_id)
+        async with self.database.session_factory() as session:
+            rows = (
+                await session.scalars(
+                    select(ProductionMaterial)
+                    .where(ProductionMaterial.production_id == production_id)
+                    .order_by(ProductionMaterial.created_at.desc())
+                )
+            ).all()
+            return [self._material_out(r) for r in rows]
+
+    async def delete_material(self, material_id: uuid.UUID) -> dict[str, Any]:
+        material_id = _uid(material_id)
+        async with self.database.session_factory() as session:
+            row = await session.get(ProductionMaterial, material_id)
+            if row is None:
+                raise SectionError("That material does not exist.", 404)
+            used = await session.scalar(
+                select(MediaAssetRecord.id)
+                .where(
+                    MediaAssetRecord.production_id == row.production_id,
+                    MediaAssetRecord.provider == "your_material",
+                    MediaAssetRecord.selected.is_(True),
+                    MediaAssetRecord.source_url == f"uploaded:{row.id}/{row.filename}",
+                )
+                .limit(1)
+            )
+            if used is None:
+                # Nothing rendered shows it, so the file itself can go.
+                self.path(row.storage_key).unlink(missing_ok=True)
+                await session.delete(row)
+                state = "deleted"
+            else:
+                # A rendered section shows it: keep the file, stop using it from now on.
+                row.status, state = "withdrawn", "withdrawn"
+                row.updated_at = utc_now()
+            await session.commit()
+            return {"id": str(material_id), "status": state}
+
+    async def claim_material(self) -> uuid.UUID | None:
+        """The next added file waiting to be understood (stale work is taken again)."""
+        stale = utc_now() - timedelta(minutes=15)
+        async with self.database.session_factory() as session:
+            rows = (
+                await session.scalars(
+                    select(ProductionMaterial)
+                    .where(
+                        or_(
+                            ProductionMaterial.status == "analysing",
+                            and_(
+                                ProductionMaterial.status == "understanding",
+                                ProductionMaterial.updated_at < stale,
+                            ),
+                        )
+                    )
+                    .order_by(ProductionMaterial.created_at)
+                    .limit(5)
+                )
+            ).all()
+            for row in rows:
+                result = await session.execute(
+                    update(ProductionMaterial)
+                    .where(
+                        ProductionMaterial.id == row.id,
+                        ProductionMaterial.status == row.status,
+                        ProductionMaterial.updated_at == row.updated_at,
+                    )
+                    .values(status="understanding", updated_at=utc_now())
+                )
+                await session.commit()
+                if result.rowcount:  # type: ignore[attr-defined]
+                    return row.id
+        return None
+
+    async def analyse_material(self, material_id: uuid.UUID) -> dict[str, Any]:
+        """Look at an added file and decide which narration, if any, it belongs with."""
+        material_id = _uid(material_id)
+        async with self.database.session_factory() as session:
+            row = await session.get(ProductionMaterial, material_id)
+            if row is None:
+                raise SectionError("That material does not exist.", 404)
+            production = await session.get(SectionProduction, row.production_id)
+            assert production is not None
+            pid, key, kind = row.production_id, row.storage_key, row.media_kind
+            note, filename = row.note, row.filename
+            script = [
+                {"index": int(r.get("index", n)), "text": str(r.get("text") or "")}
+                for n, r in enumerate(production.script)
+            ]
+        try:
+            path = self.path(key)
+            understanding = await asyncio.to_thread(
+                materials.understand, path, kind, note=note, filename=filename,
+                folder=self.folder(pid) / "materials" / "frames",
+            )  # fmt: skip
+            placement = await asyncio.to_thread(materials.match, understanding, script)
+            error = None
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("material_analysis_failed")
+            understanding, placement = {}, {}
+            error = f"The file could not be read ({type(exc).__name__}: {exc})."[:500]
+        async with self.database.session_factory() as session:
+            row = await session.get(ProductionMaterial, material_id)
+            if row is None:
+                return {"id": str(material_id), "status": "deleted"}
+            if error:
+                row.status, row.error_message = "failed", error
+            else:
+                production = await session.get(SectionProduction, pid)
+                assert production is not None
+                placement = await self._where(session, production, placement)
+                row.understanding, row.placement = _plain(understanding), _plain(placement)
+                row.width, row.height = understanding.get("width"), understanding.get("height")
+                row.duration_seconds = understanding.get("duration_seconds")
+                row.status, row.error_message = "ready", None
+            row.updated_at = utc_now()
+            await session.commit()
+            return self._material_out(row)
+
+    async def _where(
+        self, session: Any, production: SectionProduction, placement: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Add which section the matched sentence falls in, and what happens next."""
+        if placement.get("decision") != "placed":
+            return placement
+        entry = next(
+            (
+                e
+                for e in production.narration_timeline or []
+                if int(e["index"]) == int(placement["sentence"])
+            ),
+            None,
+        )
+        if entry is None:
+            return placement | {
+                "section": None,
+                "next": "It will be used when that part of the film is produced.",
+            }
+        index = int(float(entry["start"]) // float(production.section_seconds))
+        section = (
+            await session.scalars(
+                select(ProductionSection).where(
+                    ProductionSection.production_id == production.id,
+                    ProductionSection.index == index,
+                )
+            )
+        ).first()
+        out = placement | {"section": index + 1, "section_id": str(section.id) if section else None}
+        if section is None or section.status in CLAIMABLE:
+            out["next"] = f"It will be used when section {index + 1} is produced."
+        elif section.status in WORKING:
+            out["next"] = (
+                f"Section {index + 1} is being produced now; rebuild it afterwards to use this."
+            )
+            out["needs_rebuild"] = True
+        else:
+            out["next"] = f"Rebuild section {index + 1} to put it in the film."
+            out["needs_rebuild"] = True
+        return out
+
+    async def _materials_for(
+        self, production_id: uuid.UUID, needs: list[dict[str, Any]], fps: int
+    ) -> tuple[dict[int, list[dict[str, Any]]], list[dict[str, Any]]]:
+        """Added material that belongs with this section's narration, as assets."""
+        async with self.database.session_factory() as session:
+            rows = (
+                await session.scalars(
+                    select(ProductionMaterial)
+                    .where(
+                        ProductionMaterial.production_id == production_id,
+                        ProductionMaterial.status == "ready",
+                    )
+                    .order_by(ProductionMaterial.created_at.desc())
+                )
+            ).all()
+        placed: dict[int, list[dict[str, Any]]] = {}
+        failures: list[dict[str, Any]] = []
+        for number, need in enumerate(needs):
+            if need.get("sentence") is None:
+                continue
+            for row in rows:
+                where = row.placement or {}
+                if where.get("decision") != "placed" or where.get("sentence") != need["sentence"]:
+                    continue
+                if any(a["external_id"] == str(row.id) for found in placed.values() for a in found):
+                    continue  # a sentence split over two shots shows it once
+                try:
+                    asset = await asyncio.to_thread(
+                        materials.as_asset, row, self.path(row.storage_key), need=need,
+                        folder=self.folder(production_id) / "assets", fps=fps,
+                    )  # fmt: skip
+                except Exception as exc:  # noqa: BLE001
+                    failures.append(
+                        {
+                            "code": "material_unusable", "severity": "warn", "area": "visual",
+                            "message": f"Your file “{row.filename}” could not be prepared "
+                            f"({type(exc).__name__}), so it was left out.",
+                            "fix": "Add it again in another format.",
+                        }
+                    )  # fmt: skip
+                    continue
+                asset["segment"] = number
+                placed.setdefault(number, []).append(asset)
+        return placed, failures
 
     # --------------------------------------------------------------------- jobs
 
@@ -1072,6 +1560,11 @@ class SectionService:
         considered: list[dict[str, Any]] = []
         searches: list[dict[str, Any]] = []
         used = set(memory["used_assets"])
+        # What the person added goes first, and only with the narration it matches.
+        chosen, material_failures = await self._materials_for(pid, needs, fps)
+        failures += material_failures
+        for found_material in chosen.values():
+            considered += found_material
         exclude = prior_assets if directives.get("replace_assets") else set()
         exclude |= {str(x) for x in directives.get("exclude_assets") or []}
         if sourcing is None:
@@ -1097,7 +1590,7 @@ class SectionService:
                     )  # fmt: skip
                     for candidate in found["considered"]:
                         candidate["segment"] = number
-                    chosen[number] = found["selected"]
+                    chosen[number] = chosen.get(number, []) + found["selected"]
                     used |= {c["asset_id"] for c in found["selected"]}
                     considered += found["considered"]
                     searches.append(
@@ -1600,6 +2093,7 @@ class SectionService:
             production.updated_at = utc_now()
             await self._event(session, production_id, None, "final_assembled", actor="system")
             await session.commit()
+        await self.build_package(production_id)
         await self.artifacts(production_id)
 
     async def reassemble(self, production_id: uuid.UUID) -> dict[str, Any]:
@@ -1757,6 +2251,7 @@ class SectionService:
 
     async def diagnostics(self) -> dict[str, Any]:
         now = utc_now()
+        narration = await self.voices_with_saved()
         async with self.database.session_factory() as session:
             beats = (
                 await session.scalars(
@@ -1800,7 +2295,7 @@ class SectionService:
                 "version": await asyncio.to_thread(blender3d.version),
                 "templates": blender3d.TEMPLATES,
             },
-            "narration": self.voices(),
+            "narration": narration,
             "providers": sourcing.providers() if sourcing else [],
             "storage": usage,
             "stages": [{"status": n, "weight": w, "label": label} for n, w, label in STAGES],
@@ -1870,6 +2365,16 @@ def _to_wav(data: bytes) -> bytes:
     if done.returncode != 0 or not done.stdout:
         raise RuntimeError("The narration audio could not be decoded.")
     return done.stdout
+
+
+def _check_picture(path: Path) -> None:
+    from PIL import Image
+
+    try:
+        with Image.open(path) as image:
+            image.verify()
+    except Exception as exc:  # noqa: BLE001
+        raise SectionError("That picture could not be opened.", 415) from exc
 
 
 def _concat_wav(files: list[Path], output: Path) -> None:

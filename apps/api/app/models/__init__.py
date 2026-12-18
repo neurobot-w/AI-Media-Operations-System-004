@@ -103,6 +103,7 @@ from app.models.research import (
 )
 from app.models.sections import (
     MediaAssetRecord,
+    ProductionMaterial,
     ProductionSection,
     SectionEvent,
     SectionProduction,
@@ -173,6 +174,7 @@ __all__ = [
     "ReferenceAnalysisJob",
     "ReferenceVideo",
     "MediaAssetRecord",
+    "ProductionMaterial",
     "ProductionSection",
     "SectionEvent",
     "SectionProduction",

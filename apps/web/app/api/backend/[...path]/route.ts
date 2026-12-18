@@ -69,6 +69,11 @@ async function proxy(request: NextRequest, context: RouteContext): Promise<Respo
     "x-reference-title",
     "x-reference-source-url",
     "x-reference-url-offset",
+    "x-material-filename",
+    "x-material-note",
+    "x-material-rights",
+    "x-material-credit",
+    "x-material-section",
   ]) {
     const value = request.headers.get(name);
     if (value) headers.set(name, value);
@@ -80,7 +85,11 @@ async function proxy(request: NextRequest, context: RouteContext): Promise<Respo
 
   // Reference videos can be hundreds of megabytes: stream them through instead of
   // buffering, and give the upload time to finish.
-  const streamed = request.method === "POST" && path.join("/") === "api/v1/reference/videos";
+  // Uploads are passed through as a stream, never buffered here.
+  const streamed =
+    request.method === "POST" &&
+    (path.join("/") === "api/v1/reference/videos" ||
+      (path.at(-1) === "materials" && path.join("/").startsWith("api/v1/sections/productions/")));
   // Rendered previews, stems and films are read for as long as they play.
   const media = request.method === "GET" && path.includes("files");
   try {

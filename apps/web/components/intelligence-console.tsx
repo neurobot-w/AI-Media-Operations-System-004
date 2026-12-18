@@ -116,20 +116,26 @@ const navigation = [
   { section: "proposals", name: "Proposal Review", icon: FileCheck2 },
   { section: "research", name: "Research Studio", icon: ShieldCheck },
   { section: "scripts", name: "Script Studio", icon: BookOpen },
-  { section: "visuals", name: "Visual Production Studio", icon: Film },
-  { section: "audio", name: "Audio Production Studio", icon: AudioLines },
-  { section: "video", name: "Video Editing Studio", icon: Play },
+  { section: "production", name: "Production Studio", icon: Film },
   { section: "shorts", name: "Short-Form Studio", icon: Scissors },
   { section: "publishing", name: "Publishing Studio", icon: Send },
   { section: "growth", name: "Growth Intelligence Studio", icon: TrendingUp },
-  { section: "sections", name: "Section Production Studio", icon: Film },
   { section: "reference", name: "Reference Studio", icon: Clapperboard },
   { section: "storage", name: "Storage", icon: HardDrive },
   { section: "runs", name: "Discovery Runs", icon: Activity },
   { section: "settings", name: "Intelligence Settings", icon: Settings2 },
 ] as const;
 
-type IntelligenceSection = (typeof navigation)[number]["section"];
+// The Production Studio does the work of these three at once. They are no longer in the
+// navigation; their pages stay reachable (the Production Studio links to them) because
+// films made in them before still live there.
+const earlierStudios = [
+  { section: "visuals", name: "Visual Production Studio", icon: Film },
+  { section: "audio", name: "Audio Production Studio", icon: AudioLines },
+  { section: "video", name: "Video Editing Studio", icon: Play },
+] as const;
+
+type IntelligenceSection = (typeof navigation | typeof earlierStudios)[number]["section"];
 
 const sectionMeta: Record<IntelligenceSection, { title: string; description: string }> = {
   opportunities: {
@@ -180,10 +186,10 @@ const sectionMeta: Record<IntelligenceSection, { title: string; description: str
     description:
       "See what fills the disk and delete old visuals, audio, final videos, scripts and dossiers to make room for the next production.",
   },
-  sections: {
-    title: "Section Production Studio",
+  production: {
+    title: "Production Studio",
     description:
-      "Produce the documentary one section at a time: review each section's storyboard, assets, sound and checks, then approve it or ask for a revision.",
+      "Pictures, sound and editing in one place: produce the documentary one section at a time, approve each one, then take the finished film with its thumbnails, titles and captions on to short-form and publishing.",
   },
   reference: {
     title: "Reference Studio",
@@ -1876,7 +1882,7 @@ function IntelligenceSettings() {
 }
 
 export default function IntelligenceConsole({ section }: { section: string }) {
-  if (!navigation.some((item) => item.section === section)) return null;
+  if (![...navigation, ...earlierStudios].some((item) => item.section === section)) return null;
   const currentSection = section as IntelligenceSection;
   const refreshableSections: IntelligenceSection[] = ["opportunities", "competitors", "trends", "proposals", "scripts", "runs"];
   const discoverySections: IntelligenceSection[] = ["opportunities", "trends", "proposals"];
@@ -1908,7 +1914,7 @@ export default function IntelligenceConsole({ section }: { section: string }) {
         </>
       ) : null}
       {currentSection === "growth" ? <GrowthIntelligenceStudio /> : null}
-      {currentSection === "sections" ? <SectionProductionStudio /> : null}
+      {currentSection === "production" ? <SectionProductionStudio /> : null}
       {currentSection === "reference" ? <ReferenceStudio /> : null}
       {currentSection === "storage" ? <StorageStudio /> : null}
       {currentSection === "runs" ? <DiscoveryRuns /> : null}

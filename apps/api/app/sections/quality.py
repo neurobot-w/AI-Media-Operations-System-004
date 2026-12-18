@@ -189,6 +189,14 @@ def check_section(
         if not asset.get("selected"):
             continue
         external = asset.get("asset_type") not in {"3d_generated", "2d_generated"}
+        if str(asset.get("asset_type") or "").startswith("user_supplied") and "none given" in str(
+            asset.get("verification_notes") or ""
+        ):
+            findings.append(_finding(
+                "rights_not_declared", "fail", "rights",
+                f"“{asset.get('title')}” was added without a statement of the right to use it.",
+                "Remove it, or add it again with a rights statement.",
+            ))  # fmt: skip
         if external and not (asset.get("licence_name") and asset.get("source_url")):
             findings.append(_finding(
                 "rights_incomplete", "fail", "rights",

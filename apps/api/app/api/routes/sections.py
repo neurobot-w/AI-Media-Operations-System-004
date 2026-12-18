@@ -42,6 +42,12 @@ class RevisionIn(BaseModel):
     overrides: dict[str, Any] = Field(default_factory=dict)
 
 
+class PackageChoiceIn(BaseModel):
+    title: str | None = Field(default=None, max_length=100)
+    thumbnail_long: str | None = Field(default=None, max_length=80)
+    thumbnail_short: str | None = Field(default=None, max_length=80)
+
+
 class AuditionIn(BaseModel):
     voice: VoiceIn
     text: str = Field(default="This is how the documentary will sound.", max_length=300)
@@ -64,7 +70,7 @@ async def diagnostics(request: Request) -> dict[str, Any]:
 
 @router.get("/voices")
 async def voices(request: Request) -> dict[str, Any]:
-    return _service(request).voices()
+    return await _service(request).voices_with_saved()
 
 
 @router.post("/voices/audition", status_code=202)
@@ -241,3 +247,73 @@ async def production_file(request: Request, key: str) -> FileResponse:
         raise HTTPException(status_code=404, detail={"code": "not_found", "message": "No file."})
     media = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
     return FileResponse(path, media_type=media, filename=path.name)
+
+
+@router.post("/productions/{production_id}/package", status_code=202)
+async def rebuild_package(request: Request, production_id: uuid.UUID) -> dict[str, Any]:
+    """Make the thumbnails, titles and caption files again (in the background)."""
+    try:
+        return await _service(request).rebuild_package(production_id)
+    except SectionError as exc:
+        _fail(exc)
+    raise AssertionError("unreachable")
+
+
+@router.post("/productions/{production_id}/package/choice")
+async def choose_package(
+    request: Request, production_id: uuid.UUID, body: PackageChoiceIn
+) -> dict[str, Any]:
+    try:
+        return await _service(request).choose_package(
+            production_id,
+            title=body.title,
+            thumbnail_long=body.thumbnail_long,
+            thumbnail_short=body.thumbnail_short,
+        )
+    except SectionError as exc:
+        _fail(exc)
+    raise AssertionError("unreachable")
+
+
+@router.get("/productions/{production_id}/materials")
+async def list_materials(request: Request, production_id: uuid.UUID) -> list[dict[str, Any]]:
+    return await _service(request).list_materials(production_id)
+
+
+def _header(request: Request, name: str) -> str:
+    from urllib.parse import unquote
+
+    return unquote(request.headers.get(name, "")).strip()
+
+
+@router.post("/productions/{production_id}/materials", status_code=202)
+async def add_material(request: Request, production_id: uuid.UUID) -> dict[str, Any]:
+    """Add your own picture or clip. The file is the request body.
+
+    It is stored here and understood by the worker; the system then decides which
+    narration it belongs with. Headers carry the description and the rights statement.
+    """
+    section = _header(request, "x-material-section")
+    try:
+        return await _service(request).add_material(
+            production_id,
+            filename=_header(request, "x-material-filename"),
+            content_type=request.headers.get("content-type", ""),
+            chunks=request.stream(),
+            note=_header(request, "x-material-note"),
+            rights_statement=_header(request, "x-material-rights"),
+            credit=_header(request, "x-material-credit"),
+            section_index=int(section) - 1 if section.isdigit() and int(section) > 0 else None,
+        )
+    except SectionError as exc:
+        _fail(exc)
+    raise AssertionError("unreachable")
+
+
+@router.delete("/materials/{material_id}")
+async def delete_material(request: Request, material_id: uuid.UUID) -> dict[str, Any]:
+    try:
+        return await _service(request).delete_material(material_id)
+    except SectionError as exc:
+        _fail(exc)
+    raise AssertionError("unreachable")

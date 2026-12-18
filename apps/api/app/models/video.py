@@ -36,11 +36,12 @@ class VideoProject(Base):
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    script_project_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("script_projects.id", ondelete="RESTRICT"), nullable=False
+    # Null for a film that came from the Production Studio with a pasted script.
+    script_project_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("script_projects.id", ondelete="RESTRICT"), nullable=True
     )
-    script_version_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("script_versions.id", ondelete="RESTRICT"), nullable=False
+    script_version_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("script_versions.id", ondelete="RESTRICT"), nullable=True
     )
     visual_project_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("visual_projects.id", ondelete="SET NULL"), nullable=True
