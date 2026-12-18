@@ -196,7 +196,13 @@ keyless archives side by side (at most 75 s in total, three at a time):
 
 - NASA Image and Video Library (public domain, `~small.mp4` renditions);
 - Internet Archive films marked CC0 or Public Domain Mark by their uploader;
-- Wikimedia Commons video (public domain, CC0, CC BY, CC BY-SA only).
+- Wikimedia Commons video (public domain, CC0, CC BY, CC BY-SA only);
+- Pixabay stock film (Pixabay Content License), only when `PIXABAY_API_KEY` is set.
+
+Pictures come from Wikimedia Commons, Smithsonian, NASA and Openverse first; with
+`PIXABAY_API_KEY` set, Pixabay photos fill the gaps last. Pixabay searches are cached
+for 24 hours and pictures are downloaded, never hotlinked, as Pixabay's API rules ask.
+Pixabay assets are recorded as `provider_terms_reviewed` with the licence name and page.
 
 Each candidate's poster frame is judged against the scene's sentences. The best match
 becomes a `footage` beat on the sentence it shows (never on a quoted sentence, which
