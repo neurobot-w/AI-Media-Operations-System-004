@@ -1,8 +1,10 @@
 "use client";
 
 import { Check, Clapperboard, LoaderCircle, Play, RefreshCw, RotateCcw, Square, Trash2 } from "lucide-react";
+import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 
+import { UploadPackage, YourMaterial } from "@/components/production-handoff";
 import {
   sectionFileUrl,
   sectionsApi,
@@ -70,7 +72,7 @@ function Findings({ items }: { items: Finding[] }) {
 }
 
 /**
- * Section Production Studio: the documentary is built one section at a time. Each section is
+ * Production Studio: the documentary is built one section at a time. Each section is
  * researched, sourced, voiced, scored and rendered, then waits here for a person. Approving a
  * section locks it and starts the next one; requesting a revision makes a new version.
  */
@@ -206,12 +208,18 @@ export function SectionProductionStudio() {
   const finalFailing = production?.final_report?.passed === false;
 
   return (
-    <section className="audio-panel pq-panel sec-studio" aria-label="Section Production Studio">
+    <section className="audio-panel pq-panel sec-studio" aria-label="Production Studio">
       <header className="pq-head">
         <div>
-          <h2>Section Production Studio</h2>
+          <h2>Production Studio</h2>
           <p className="audio-muted">
-            The documentary is produced one section at a time. Nothing after a section is made until you approve it.
+            Pictures, narration, music, sound and editing are made together, one section at a time. Nothing after a
+            section is made until you approve it. The finished film then goes on to short-form and publishing.
+          </p>
+          <p className="audio-muted prod-earlier">
+            Films made in the earlier studios are still there:{" "}
+            <Link href="/intelligence/visuals">Visual</Link> · <Link href="/intelligence/audio">Audio</Link> ·{" "}
+            <Link href="/intelligence/video">Video Editing</Link>. Voices saved in the Audio studio can narrate here.
           </p>
         </div>
         <button className="audio-secondary-button" onClick={() => void refresh()} type="button">
@@ -674,6 +682,18 @@ export function SectionProductionStudio() {
             </div>
           ) : null}
 
+          <YourMaterial
+            onRebuild={(id) =>
+              act(
+                "Revising",
+                () => sectionsApi.revise(id, "Use my added material."),
+                "A new version is being made with your material; the old one is kept.",
+              )
+            }
+            production={production}
+            section={section}
+          />
+
           <div className="sec-final">
             <h3>Finished documentary</h3>
             {production.status === "in_production" ? (
@@ -698,6 +718,7 @@ export function SectionProductionStudio() {
               <>
                 <video className="sec-video sec-final-video" controls src={sectionFileUrl(production.final_key)} />
                 <Findings items={production.final_report?.findings ?? []} />
+                <UploadPackage onChange={refresh} production={production} />
                 {production.status === "approved" ? (
                   <p className="ref-ok">
                     Approved for delivery. <a href={sectionFileUrl(production.final_key)}>Download the film</a>
@@ -713,7 +734,7 @@ export function SectionProductionStudio() {
                     <button
                       className="audio-primary-button sec-approve"
                       disabled={busy !== null || (finalFailing && !acknowledge)}
-                      onClick={() => void act("Approving", () => sectionsApi.approveFinal(production.id, acknowledge), "The documentary is approved for delivery.")}
+                      onClick={() => void act("Approving", () => sectionsApi.approveFinal(production.id, acknowledge), "The documentary is approved. It is now in the Short-Form Studio and the Publishing Studio.")}
                       type="button"
                     >
                       <Check size={14} /> APPROVE FINAL DOCUMENTARY

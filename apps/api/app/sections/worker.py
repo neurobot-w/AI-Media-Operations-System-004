@@ -35,6 +35,12 @@ class SectionWorker:
         self._stopping.set()
 
     async def run_once(self) -> bool:
+        # Added material is understood first: it is quick, and the next render may need it.
+        material_id = await self.service.claim_material()
+        if material_id is not None:
+            await self.service.worker_beat(self.worker_id, job_id=material_id)
+            await self.service.analyse_material(material_id)
+            return True
         section = await self.service.claim(self.worker_id)
         if section is None:
             production_id = await self.service.claim_assembly()

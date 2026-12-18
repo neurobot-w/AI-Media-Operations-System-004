@@ -19,7 +19,7 @@ const sections = new Set([
   "shorts",
   "publishing",
   "growth",
-  "sections",
+  "production",
   "reference",
   "storage",
   "runs",
@@ -32,6 +32,8 @@ export default async function IntelligenceSectionPage({
   params: Promise<{ section: string }>;
 }) {
   const { section } = await params;
+  // The studio's earlier address.
+  if (section === "sections") redirect("/intelligence/production");
   if (!sections.has(section)) notFound();
 
   if (dashboardAuthRequired()) {

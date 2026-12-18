@@ -2978,7 +2978,7 @@ def _project_dict(project: VideoProject) -> dict[str, Any]:
         "id": str(project.id),
         "title": project.title,
         "status": project.status,
-        "script_id": str(project.script_project_id),
+        "script_id": str(project.script_project_id) if project.script_project_id else None,
         "script_version_id": str(project.script_version_id) if project.script_version_id else None,
         "visual_project_id": str(project.visual_project_id) if project.visual_project_id else None,
         "audio_project_id": str(project.audio_project_id) if project.audio_project_id else None,

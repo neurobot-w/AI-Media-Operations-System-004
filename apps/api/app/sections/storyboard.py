@@ -626,6 +626,10 @@ _DIRECTIVES: tuple[tuple[str, re.Pattern[str], dict[str, Any]], ...] = (
     ("Replace the pictures", re.compile(r"\b(different|replace|change|new|other|better) "
                                         r"(the )?(pictures?|images?|photos?|footage|clips?|"
                                         r"visuals?)\b", re.I), {"replace_assets": True}),
+    ("Use the material you added (where it matches the narration)",
+     re.compile(r"\b(use|include|add|put in|with) (my|the|our) (own |added |uploaded |new )*"
+                r"(materials?|pictures?|images?|photos?|clips?|footage|files?|uploads?)\b", re.I),
+     {"use_materials": True}),
     ("No archive film", re.compile(r"\b(no|remove|without) (footage|video clips?|film)\b", re.I),
      {"allow_footage": False}),
     ("Slower pace", re.compile(r"\b(slower|slow down|fewer cuts|hold longer)\b", re.I),

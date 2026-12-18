@@ -78,6 +78,10 @@ class SectionProduction(Base):
     final_approved_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # Titles, thumbnails and caption files offered once the film is compiled.
+    package: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    # The finished film as the Short-Form and Publishing studios know it.
+    video_project_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
     error_message: Mapped[str | None] = mapped_column(String(500), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now
@@ -220,5 +224,44 @@ class MediaAssetRecord(Base):
     query: Mapped[str] = mapped_column(String(300), nullable=False, default="")
     downloaded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+
+
+class ProductionMaterial(Base):
+    """A picture or clip a person added, with what the system understood it to show."""
+
+    __tablename__ = "production_materials"
+    __table_args__ = (Index("ix_production_materials_production", "production_id", "created_at"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    production_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("section_productions.id", ondelete="CASCADE"), nullable=False
+    )
+    # The section being edited when it was added (the system may place it elsewhere).
+    section_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    filename: Mapped[str] = mapped_column(String(300), nullable=False, default="")
+    media_kind: Mapped[str] = mapped_column(String(24), nullable=False, default="image")
+    content_type: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    storage_key: Mapped[str] = mapped_column(String(500), nullable=False)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    width: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    height: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    duration_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # What the person said about it: what it shows, and their right to use it.
+    note: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    rights_statement: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    credit: Mapped[str] = mapped_column(String(300), nullable=False, default="")
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="analysing")
+    # {kind, text_on_screen, speech, describes, methods, missing}
+    understanding: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    # {decision, sentence, section, score, reason, ranked[]}
+    placement: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    error_message: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now
     )

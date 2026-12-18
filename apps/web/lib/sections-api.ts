@@ -123,7 +123,86 @@ export interface SectionDetail extends SectionRow {
   current: SectionVersion | null;
 }
 
+export interface PackageThumbnail {
+  name: string;
+  format: "long" | "short" | string;
+  text: string;
+  width: number;
+  height: number;
+  key: string;
+}
+
+export interface ProductionPackage {
+  created_at?: string;
+  error?: string;
+  rebuilding?: boolean;
+  thumbnails?: PackageThumbnail[];
+  captions?: {
+    long?: { titles?: string[]; description?: string; tags?: string[]; hashtags?: string[]; sourcing_note?: string };
+    shorts?: { captions?: string[] };
+  };
+  chapters?: { title: string; start_seconds: number }[];
+  caption_files?: { srt: string; vtt: string; cues: number; timing: string };
+  chosen?: { title?: string; thumbnail_long?: string; thumbnail_short?: string };
+  handoff?: {
+    video_project_id: string;
+    short_form_project_id?: string;
+    registered_at: string;
+    subtitle_segments: number;
+  };
+  basis?: string;
+}
+
+export interface MaterialRanked {
+  sentence: number;
+  text: string;
+  fits: boolean;
+  looks_like: number | null;
+  says_so: number;
+  why: string;
+}
+
+export interface Material {
+  id: string;
+  added_in_section: number | null;
+  filename: string;
+  media_kind: "image" | "video" | string;
+  key: string;
+  size_bytes: number;
+  width: number | null;
+  height: number | null;
+  duration_seconds: number | null;
+  note: string;
+  rights_statement: string;
+  credit: string;
+  status: "analysing" | "understanding" | "ready" | "failed" | "withdrawn" | string;
+  understanding: {
+    kind?: string;
+    text_on_screen?: string;
+    speech?: string;
+    methods?: string[];
+    missing?: string[];
+  };
+  placement: {
+    decision?: "placed" | "not_placed";
+    sentence?: number | null;
+    sentence_text?: string;
+    reason?: string;
+    method?: string;
+    section?: number | null;
+    section_id?: string | null;
+    next?: string;
+    needs_rebuild?: boolean;
+    ranked?: MaterialRanked[];
+  };
+  error_message: string | null;
+  created_at: string | null;
+}
+
 export interface Production {
+  package?: ProductionPackage;
+  video_project_id?: string | null;
+  handed_off?: boolean;
   id: string;
   title: string;
   status: string;
@@ -225,6 +304,29 @@ export const sectionsApi = {
     post<Production>(`/productions/${id}/approve-final`, { note: "", acknowledge_failures: acknowledge }),
   assemble: (id: string) => post<Production>(`/productions/${id}/assemble`),
   cleanup: (id: string) => post<{ versions_removed: number; bytes_freed: number }>(`/productions/${id}/cleanup`),
+  rebuildPackage: (id: string) => post<Production>(`/productions/${id}/package`),
+  choosePackage: (id: string, choice: { title?: string; thumbnail_long?: string; thumbnail_short?: string }) =>
+    post<Production>(`/productions/${id}/package/choice`, choice),
+  materials: (id: string) => call<Material[]>(`/productions/${id}/materials`),
+  // The file is the request body; what you say about it travels in headers.
+  addMaterial: (
+    id: string,
+    file: File,
+    about: { note: string; rights: string; credit: string; section?: number },
+  ) =>
+    call<Material>(`/productions/${id}/materials`, {
+      method: "POST",
+      body: file,
+      headers: {
+        "Content-Type": file.type || "application/octet-stream",
+        "X-Material-Filename": encodeURIComponent(file.name),
+        "X-Material-Note": encodeURIComponent(about.note),
+        "X-Material-Rights": encodeURIComponent(about.rights),
+        "X-Material-Credit": encodeURIComponent(about.credit),
+        ...(about.section ? { "X-Material-Section": String(about.section) } : {}),
+      },
+    }),
+  deleteMaterial: (id: string) => call<{ id: string; status: string }>(`/materials/${id}`, { method: "DELETE" }),
   audition: (voice: { provider: string; voice_id: string }) =>
     post<{ id: string; status: string; key?: string; error?: string }>("/voices/audition", { voice }),
   auditionStatus: (id: string) => call<{ id: string; status: string; key?: string; error?: string }>(`/voices/audition/${id}`),
