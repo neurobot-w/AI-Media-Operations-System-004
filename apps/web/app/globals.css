@@ -1548,6 +1548,8 @@ a.mc-queue-item:hover { border-color: #5c4f35; transform: translateX(2px); }
 .flow-status-ready i { background: var(--accent); box-shadow: 0 0 0 4px rgba(143, 209, 173, 0.14); }
 .flow-status-done { color: var(--accent-strong); border-color: #244637; }
 .flow-status-done i { background: var(--accent-strong); }
+.flow-status-failed { color: #f0a59b; border-color: #5a2a26; }
+.flow-status-failed i { background: #e5675a; }
 @keyframes flow-pulse { 50% { opacity: 0.35; } }
 .flow-steps { list-style: none; margin: 0; padding: 0; }
 .flow-step { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 16px; padding: 20px 0 0; }

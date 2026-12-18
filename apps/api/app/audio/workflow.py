@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import re
 import shutil
 import tempfile
@@ -19,6 +20,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.audio import reclaim
 from app.audio.agents import (
     COMMON_AUDITION_TEXT,
     AudioDirectorAgent,
@@ -73,6 +75,8 @@ from app.models.storytelling import (
     ScriptVersion,
 )
 from app.models.visual import VisualAsset, VisualProject, VisualStyleVersion
+
+logger = logging.getLogger(__name__)
 
 
 def _mix_byte_limit(settings: Settings, config: dict[str, Any]) -> int:
@@ -2802,7 +2806,10 @@ class AudioProductionService:
         )
         await self.db.commit()
         temp_dir = Path(tempfile.mkdtemp(prefix=f"audio-{project.id}-"))
+        stored: dict[str, uuid.UUID] = {}
+        previous_master = project.master_asset_id
         try:
+            await self._make_room_for_mix(project, entries)
             paths: dict[str, Path] = {}
             for asset_id in {entry.audio_asset_id for entry in entries}:
                 asset = await self.db.get(AudioAsset, asset_id)
@@ -2879,7 +2886,6 @@ class AudioProductionService:
             sources_cleared = bool(
                 result["rights_review"]["all_assets_have_current_rights_clearance"]
             )
-            stored: dict[str, uuid.UUID] = {}
             for name, local_path in result["outputs"].items():
                 path = Path(local_path)
                 content = await asyncio.to_thread(path.read_bytes)
@@ -2997,6 +3003,9 @@ class AudioProductionService:
                 failed_project = await self.db.get(AudioProject, project.id)
                 failed_session = await self.db.get(AudioMixSession, session.id)
                 if failed_project is not None:
+                    if failed_project.master_asset_id in stored.values():
+                        # The failed mix never became the master; keep the last good one.
+                        failed_project.master_asset_id = previous_master
                     failed_project.status = "failed"
                     failed_project.last_error = _normalize_provider_text(str(exc))
                     failed_project.updated_at = utcnow()
@@ -3012,6 +3021,18 @@ class AudioProductionService:
                     failed_session.status = "failed"
                     failed_session.report = {"error": _normalize_provider_text(str(exc))}
                 await self.db.commit()
+                # A mix that failed part-way must not keep the files it already saved:
+                # left behind, a few failures fill the disk and block every later mix.
+                try:
+                    freed = await reclaim.discard_session(self.db, self.storage, session.id)
+                    if freed:
+                        logger.info(
+                            "audio_mix_outputs_discarded session=%s freed_mb=%s",
+                            session.id,
+                            freed // 1_000_000,
+                        )
+                except Exception:
+                    logger.exception("audio_mix_discard_failed session=%s", session.id)
             raise
         finally:
             shutil.rmtree(temp_dir, ignore_errors=True)
@@ -3252,6 +3273,50 @@ class AudioProductionService:
         )
         await self.db.commit()
         return asset
+
+    async def _make_room_for_mix(self, project: AudioProject, entries: list[Any]) -> None:
+        """Check the disk can hold this mix before rendering it; clear leftovers if not."""
+        root = getattr(self.storage, "root", None)
+        if root is None:
+            return
+        config = _as_json(project.settings)
+        seconds = max(
+            (
+                float(e.end_seconds)
+                if e.end_seconds is not None
+                else float(e.start_seconds or 0)
+                + float(getattr(e.audio_asset, "duration_seconds", 0) or 0)
+                for e in entries
+            ),
+            default=0.0,
+        )
+        if seconds <= 0:
+            return
+        needed = reclaim.mix_bytes_needed(
+            seconds,
+            sample_rate=int(config.get("sample_rate", self.settings.audio_default_sample_rate)),
+            bit_depth=int(config.get("bit_depth", self.settings.audio_default_bit_depth)),
+            tracks=len({e.track_type for e in entries}),
+        )
+        free = reclaim.free_bytes(root)
+        if free is None or free >= needed:
+            return
+        report = await reclaim.reclaim_mix_storage(self.db, self.storage)
+        free = reclaim.free_bytes(root)
+        logger.info(
+            "audio_storage_reclaimed files=%s freed_mb=%s free_mb=%s needed_mb=%s",
+            report["files"],
+            report["freed_bytes"] // 1_000_000,
+            (free or 0) // 1_000_000,
+            needed // 1_000_000,
+        )
+        if free is not None and free < needed:
+            raise AudioWorkflowError(
+                f"Storage is full: this mix needs about {needed // 1_000_000} MB and "
+                f"{free // 1_000_000} MB is free. Free space or enlarge the storage volume, "
+                "then mix again.",
+                status_code=507,
+            )
 
     async def _store_generated_asset(
         self,

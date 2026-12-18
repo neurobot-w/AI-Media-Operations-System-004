@@ -17,6 +17,8 @@ import io
 import logging
 import os
 import re
+import shutil
+import tempfile
 import threading
 from pathlib import Path
 from typing import Any
@@ -69,9 +71,32 @@ def _load(cache_dir: str | None) -> bool:
             return False
 
 
-def warm(cache_dir: str | None = None) -> bool:
+def cache_root() -> str:
+    """Where the weights are kept: the container's own disk, never the asset volume.
+
+    The volume is small and holds the user's audio and video; a 600 MB model there
+    took room the final audio mix needed. The download repeats after a deploy (~35 s).
+    """
+    return str(Path(tempfile.gettempdir()) / "neuro-models")
+
+
+def drop_volume_cache(visual_storage_root: str) -> int:
+    """Remove the copy an earlier release put on the volume; returns bytes given back."""
+    old = Path(visual_storage_root).expanduser() / "models"
+    if not old.is_dir():
+        return 0
+    size = sum(f.stat().st_size for f in old.rglob("*") if f.is_file() and not f.is_symlink())
+    shutil.rmtree(old, ignore_errors=True)
+    return size
+
+
+def warm(legacy_root: str | None = None) -> bool:
     """Load the model ahead of the first check (blocking; run it in a thread)."""
-    return enabled() and _load(cache_dir)
+    if legacy_root:
+        freed = drop_volume_cache(legacy_root)
+        if freed:
+            logger.info("picture_check_cache_moved freed_mb=%s", freed // 1_000_000)
+    return enabled() and _load(cache_root())
 
 
 def _image(source: bytes | str | Path) -> Any:

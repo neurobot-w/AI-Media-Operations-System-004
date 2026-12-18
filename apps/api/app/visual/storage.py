@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import hmac
 import os
@@ -42,7 +43,13 @@ class LocalAssetStorage:
     async def put(self, key: str, data: bytes, content_type: str) -> str:
         target = self._path(key)
         target.parent.mkdir(parents=True, exist_ok=True)
-        await asyncio.to_thread(target.write_bytes, data)
+        try:
+            await asyncio.to_thread(target.write_bytes, data)
+        except OSError:
+            # A full disk leaves a cut-off file behind; never keep half an asset.
+            with contextlib.suppress(OSError):
+                target.unlink(missing_ok=True)
+            raise
         await asyncio.to_thread(os.chmod, target, 0o640)
         return _safe_key(key)
 

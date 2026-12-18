@@ -94,9 +94,16 @@ export function AudioSimplePanel({
     (project.settings as Record<string, unknown> | null)?.approve_on_master,
   );
 
+  // The final mix can fail after everything was approved (a full disk, for one). Say so,
+  // with the reason, instead of "mixing" forever.
+  const mixFailed = project.status === "failed" && activeJobs === 0 && built;
+  const mixError = (project.last_error ?? "").trim();
+
   let stage = "Nothing built yet. Pick a voice and press Build the audio.";
   if (approved) stage = "Approved. Video editing starts by itself once the visuals are approved too.";
-  else if (pendingMaster) {
+  else if (mixFailed) {
+    stage = `The final audio mix failed${mixError ? `: ${mixError}` : "."} Press Mix again; nothing else needs redoing.`;
+  } else if (pendingMaster) {
     stage = "Approved. Mixing the final audio now; it moves to video editing when done.";
   } else if (activeJobs) {
     stage = `Working: ${voiced.length} of ${narrations.length} voiceover parts and ${readyCues.length} of ${cues.length} music and effects ready. It is approved and mixed automatically when everything is done.`;
@@ -133,7 +140,7 @@ export function AudioSimplePanel({
       eyebrow="AUDIO"
       status={stage}
       title={project.title}
-      tone={approved ? "done" : activeJobs || pendingMaster ? "working" : allVoiced ? "ready" : "idle"}
+      tone={approved ? "done" : mixFailed ? "failed" : activeJobs || pendingMaster ? "working" : allVoiced ? "ready" : "idle"}
     >
       <FlowStep number={1} state={built ? "done" : "active"} title="Pick the voice">
         {library === null ? <p className="voice-muted">Loading voices…</p> : null}
@@ -279,8 +286,8 @@ export function AudioSimplePanel({
       <FlowStep number={4} state={!built ? "todo" : approved ? "done" : "active"} title="Decide">
         <>
           <div className="flow-actions">
-            <button className="flow-primary" disabled={!built || busy || activeJobs > 0 || approved || pendingMaster} onClick={() => void approve()} type="button">
-              <Check size={13} /> {approved ? "Approved" : "Approve and send to video"}
+            <button className="flow-primary" disabled={!built || busy || activeJobs > 0 || approved || (pendingMaster && !mixFailed)} onClick={() => void approve()} type="button">
+              <Check size={13} /> {approved ? "Approved" : mixFailed ? "Mix again and send to video" : "Approve and send to video"}
             </button>
             <button className="flow-secondary" disabled={!built || busy || activeJobs > 0} onClick={() => setChanging((open) => !open)} type="button">
               <RefreshCw size={13} /> Request changes

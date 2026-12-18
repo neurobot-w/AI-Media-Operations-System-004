@@ -16,7 +16,7 @@ export function StudioFlow({
   eyebrow: string;
   title: string;
   status: ReactNode;
-  tone?: "idle" | "working" | "ready" | "done";
+  tone?: "idle" | "working" | "ready" | "done" | "failed";
   children: ReactNode;
 }) {
   return (
