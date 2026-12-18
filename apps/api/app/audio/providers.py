@@ -4,6 +4,7 @@ import array
 import asyncio
 import base64
 import binascii
+import contextlib
 import importlib.util
 import io
 import json
@@ -1496,6 +1497,9 @@ POCKET_VOICES: tuple[tuple[str, str], ...] = tuple(
 )  # fmt: skip
 
 
+_POCKET_SHARED: dict[str, Any] = {"model": None, "states": {}, "lock": threading.Lock()}
+
+
 class PocketTTSProvider:
     """Kyutai Pocket TTS running on CPU inside the API. Needs no API key.
 
@@ -1532,9 +1536,22 @@ class PocketTTSProvider:
         if enabled is None:
             enabled = settings.environment != "test"
         self.configured = bool(enabled and importlib.util.find_spec("pocket_tts") is not None)
-        self._model: Any | None = None
-        self._states: dict[str, Any] = {}
-        self._lock = threading.Lock()
+        # One model per process. A service (and its providers) is built for every audio
+        # job, and loading the 438 MB weights per job grew the API to the memory limit.
+        self._shared = _POCKET_SHARED
+        self._lock = _POCKET_SHARED["lock"]
+
+    @property
+    def _model(self) -> Any | None:
+        return self._shared["model"]
+
+    @_model.setter
+    def _model(self, value: Any | None) -> None:
+        self._shared["model"] = value
+
+    @property
+    def _states(self) -> dict[str, Any]:
+        return self._shared["states"]
 
     def sample_path(self, house_voice_id: str) -> Path:
         return self.voice_dir / f"{house_voice_id}.wav"
@@ -1582,11 +1599,15 @@ class PocketTTSProvider:
         )
 
     def _voice_state(self, voice_id: str) -> Any:
-        if voice_id in self._states:
-            return self._states[voice_id]
-        assert self._model is not None
+        key = voice_id
         if voice_id.startswith("house:"):
             sample = self.sample_path(voice_id.split(":", 1)[1])
+            with contextlib.suppress(OSError):
+                key = f"{voice_id}@{sample.stat().st_mtime_ns}"
+        if key in self._states:
+            return self._states[key]
+        assert self._model is not None
+        if voice_id.startswith("house:"):
             if not sample.is_file():
                 raise AudioProviderError(
                     "The saved voice sample is missing; save the voice again.",
@@ -1606,7 +1627,7 @@ class PocketTTSProvider:
             state = self._model.get_state_for_audio_prompt(
                 voice_id if voice_id in known else POCKET_VOICES[0][0]
             )
-        self._states[voice_id] = state
+        self._states[key] = state
         return state
 
     def _render_wav(self, text: str, voice_id: str) -> tuple[bytes, int]:

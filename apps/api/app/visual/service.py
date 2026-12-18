@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import shutil
 import tempfile
 import threading
@@ -83,6 +84,8 @@ from app.visual.renderers import (
     RenderFailed,
 )
 from app.visual.storage import build_asset_storage
+
+logger = logging.getLogger(__name__)
 
 
 class VisualNotFound(LookupError):
@@ -235,6 +238,13 @@ class VisualProductionService:
             timeout_seconds=settings.research_connector_timeout_seconds,
         )
         self.origins_renderer = OriginsRenderer()
+        # Archive film for scenes (NASA, Internet Archive, Wikimedia Commons). Off in tests,
+        # which never reach the network.
+        from app.visual.footage import FootageSearch
+
+        self.footage_search: FootageSearch | None = (
+            FootageSearch() if settings.environment != "test" else None
+        )
         self.style_agent = VisualDirectorAgent()
         self.planner_agent = SceneToAssetPlanningAgent()
         self.archival_agent = ArchivalAssetResearchAgent()
@@ -1032,6 +1042,32 @@ class VisualProductionService:
             await session.refresh(job)
             return _job_out(job)
 
+    async def _fetch_footage(
+        self, beat: dict[str, Any], folder: Path, number: int
+    ) -> dict[str, Any]:
+        """Cut the archive film for a footage beat; without it, the beat reads its label."""
+        from app.visual import footage
+
+        target = folder / f"clip-{number}.mp4"
+        seconds = float(beat.get("seconds") or 4.0) + 0.5
+        ok = await asyncio.to_thread(
+            footage.fetch_segment,
+            str(beat.get("url") or ""),
+            target,
+            start=float(beat.get("start") or 0),
+            seconds=seconds,
+            width=origins.WIDTH,
+            height=origins.HEIGHT,
+        )
+        if ok:
+            return {**beat, "clip": str(target)}
+        logger.warning("footage_unavailable url=%s", str(beat.get("url"))[:200])
+        text = str(beat.get("label") or "").strip() or "Archive film"
+        return {k: v for k, v in beat.items() if k not in {"url", "clip"}} | {
+            "kind": "statement",
+            "text": text,
+        }
+
     async def enqueue_origins_scene(
         self,
         *,
@@ -1091,6 +1127,31 @@ class VisualProductionService:
                 asset_key_suffix=f"2d:origins:{uuid.uuid4().hex[:10]}",
                 idempotency_key=idempotency_key,
             )
+            # Archive film cut into the scene keeps its licence on the scene film.
+            for beat in clean:
+                source = beat.get("source") if beat.get("kind") == "footage" else None
+                if not isinstance(source, dict) or not beat.get("url"):
+                    continue
+                session.add(
+                    VisualAssetSource(
+                        asset_id=asset.id,
+                        provider=str(source.get("provider") or "archive")[:80],
+                        external_id=str(source.get("external_id") or "")[:500] or None,
+                        title=str(source.get("title") or beat.get("label") or "")[:1000],
+                        creator=str(beat.get("credit") or "")[:500] or None,
+                        source_url=str(source.get("source_url") or beat["url"])[:2000],
+                        file_url=str(beat["url"]),
+                        license_name=str(source.get("license_name") or "")[:160] or None,
+                        license_url=None,
+                        attribution_text=str(beat.get("credit") or "")[:2000],
+                        rights_status=str(source.get("rights_status") or "unverified")[:40],
+                        source_metadata={
+                            "autopilot": True,
+                            "kind": "footage",
+                            "match": str(source.get("reason") or "")[:300],
+                        },
+                    )
+                )
             project.status = "in_production"
             project.updated_at = utc_now()
             await session.commit()
@@ -1382,6 +1443,8 @@ class VisualProductionService:
                             paths.append(str(target))
                         if beat.get("images"):
                             beat["images"] = paths
+                        if beat.get("kind") == "footage":
+                            beat = await self._fetch_footage(beat, Path(temp_dir), number)
                         local_beats.append(beat)
                     local_spec["beats"] = local_beats
                     metadata = await asyncio.to_thread(

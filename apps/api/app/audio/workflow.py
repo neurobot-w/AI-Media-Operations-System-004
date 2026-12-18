@@ -75,6 +75,13 @@ from app.models.storytelling import (
 from app.models.visual import VisualAsset, VisualProject, VisualStyleVersion
 
 
+def _mix_byte_limit(settings: Settings, config: dict[str, Any]) -> int:
+    """Largest file a mix output may be: the longest allowed programme as stereo PCM."""
+    bytes_per_second = int(config["sample_rate"]) * 2 * (int(config["bit_depth"]) // 8)
+    pcm = bytes_per_second * int(settings.audio_max_duration_seconds) + 1_000_000
+    return max(int(settings.audio_max_generated_bytes), pcm)
+
+
 class AudioWorkflowError(RuntimeError):
     def __init__(self, message: str, *, status_code: int = 400):
         super().__init__(message)
@@ -2907,6 +2914,10 @@ class AudioProductionService:
                     },
                     job_id=job.id,
                     source="system",
+                    # The provider byte cap guards downloads. A rendered master is plain
+                    # PCM, so a 48 kHz 24-bit stereo programme passes 100 MB at about six
+                    # minutes; size the cap from the longest programme allowed instead.
+                    max_bytes=_mix_byte_limit(self.settings, config),
                 )
                 stored[name] = asset.id
                 if name.startswith("stem-"):
@@ -3254,11 +3265,10 @@ class AudioProductionService:
         provenance: dict[str, Any],
         job_id: uuid.UUID | None = None,
         source: str = "generated",
+        max_bytes: int | None = None,
     ) -> AudioAsset:
-        if (
-            not generated.content
-            or len(generated.content) > self.settings.audio_max_generated_bytes
-        ):
+        limit = max_bytes or self.settings.audio_max_generated_bytes
+        if not generated.content or len(generated.content) > limit:
             raise AudioWorkflowError(
                 "Generated audio is empty or exceeds the configured byte limit.", status_code=413
             )

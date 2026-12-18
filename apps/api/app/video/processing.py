@@ -633,9 +633,7 @@ class FFmpegVideoProcessor:
                         str(caption_style.get("case") or "sentence"),
                     )
                 else:
-                    recut = sentence_srt(
-                        source, int(caption_style.get("sentence_max_words") or 14)
-                    )
+                    recut = sentence_srt(source, int(caption_style.get("sentence_max_words") or 14))
                 chunked = work_dir / "captions-burn.srt"
                 chunked.write_text(recut, encoding="utf-8")
                 subtitle_path = chunked
@@ -1075,8 +1073,7 @@ class FFmpegVideoProcessor:
             if available is None or available + 0.05 >= needed:
                 continue
             name = (
-                f"'{clip.label or clip.id}' ({Path(uri).name}, "
-                f"{available:.2f}s of {needed:.2f}s)"
+                f"'{clip.label or clip.id}' ({Path(uri).name}, {available:.2f}s of {needed:.2f}s)"
             )
             if id(clip) in moving:
                 meta["hold"] = True

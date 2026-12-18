@@ -137,6 +137,10 @@ async def after_audio_job(
                     "audio_project_id": str(project_id),
                     "video": await start_video_if_ready(database, settings, script_version_id),
                 }
+            if project.status == "failed":
+                retried = await _retry_mix(session, settings, project)
+                if retried:
+                    return {"audio_project_id": str(project_id), "mix_retried": retried}
             return {"skipped": f"mix_{project.status}"}
         if job.job_type not in {"narration", "cue"}:
             return {"skipped": f"job_type_{job.job_type}"}
@@ -180,6 +184,67 @@ async def after_audio_job(
         finally:
             await service.close()
     return {"audio_project_id": str(project_id), **result}
+
+
+MIX_RETRIES = 2
+
+
+async def _retry_mix(session: Any, settings: Settings, project: AudioProject) -> str | None:
+    """Queue the programme mix again for an autopilot project whose mix failed.
+
+    Only projects the autopilot finalises (``approve_on_master``) are retried, and at most
+    ``MIX_RETRIES`` times, so a mix that keeps failing stops and shows its error.
+    """
+    from app.audio.workflow import AudioProductionService
+
+    config = dict(project.settings or {})
+    pending = config.get("approve_on_master")
+    retries = int(config.get("auto_mix_retries") or 0)
+    if not pending or retries >= MIX_RETRIES:
+        return None
+    project.settings = {**config, "auto_mix_retries": retries + 1}
+    await session.commit()
+    service = AudioProductionService(session, settings=settings)
+    try:
+        job = await service.request_mix(project.id)
+    except Exception as exc:  # timeline changed or rights missing: a person decides
+        logger.warning("audio_mix_retry_refused project=%s: %s", project.id, str(exc)[:300])
+        return None
+    finally:
+        await service.close()
+    # request_mix keeps project settings, so the finished mix is still approved for video.
+    logger.info("audio_mix_retried project=%s attempt=%s", project.id, retries + 1)
+    return str(job.id)
+
+
+async def retry_failed_mixes(database: Database, settings: Settings) -> list[str]:
+    """At start-up, re-queue autopilot mixes that failed or were cut off by a restart."""
+    if not enabled(settings):
+        return []
+    retried: list[str] = []
+    async with database.session_factory() as session:
+        projects = list(
+            (
+                await session.scalars(select(AudioProject).where(AudioProject.status == "failed"))
+            ).all()
+        )
+        for project in projects:
+            if not (project.settings or {}).get("approve_on_master"):
+                continue
+            active = await session.scalar(
+                select(func.count())
+                .select_from(AudioJob)
+                .where(
+                    AudioJob.audio_project_id == project.id,
+                    AudioJob.status.in_(_AUDIO_ACTIVE),
+                )
+            )
+            if active:
+                continue
+            job_id = await _retry_mix(session, settings, project)
+            if job_id:
+                retried.append(job_id)
+    return retried
 
 
 # -------------------------------------------------------------------------- video
