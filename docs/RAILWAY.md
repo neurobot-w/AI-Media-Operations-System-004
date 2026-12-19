@@ -103,6 +103,20 @@ Gemini-as-primary alternative (zero-code): `LLM_PRIMARY_PROVIDER=openai`,
 `OPENAI_API_KEY=<gemini key>`, `OPENAI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai`,
 `OPENAI_MODEL=<model>`.
 
+### api — picture libraries (optional, free keys)
+
+Openverse and the Smithsonian rate-limit anonymous requests from shared addresses; in
+production both answered HTTP 429 on every section. With keys they are searched again.
+Without them the studio reports `photo_sources_down` and uses the remaining archives.
+
+| Variable | Where it comes from |
+|---|---|
+| `OPENVERSE_CLIENT_ID`, `OPENVERSE_CLIENT_SECRET` | register an application at `api.openverse.org/v1/auth_tokens/register/` |
+| `SMITHSONIAN_API_KEY` | `api.data.gov/signup` |
+
+The picture-against-sentence check (CLIP) needs `transformers` and `torch` in the image.
+They are not installed (about 2 GB); asset records then say the inspection was not run.
+
 ### api — open audio stack (optional, all free)
 
 Only after the voicestudio service exists (above):

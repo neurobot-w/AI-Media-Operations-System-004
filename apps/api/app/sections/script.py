@@ -36,8 +36,11 @@ def split_sentences(text: str) -> list[str]:
 
 def entities(sentence: str) -> dict[str, list[str]]:
     """Names, places, years and figures a sentence mentions (capitalisation based)."""
-    names = [n for n in dict.fromkeys(_NAME.findall(sentence)) if len(n.split()) >= 2]
-    places = list(dict.fromkeys(_PLACE_HINT.findall(sentence)))
+    from app.sections.subject import clean_names, clean_places
+
+    # "On May 15th" and "But These" are not people: function words and months are dropped.
+    names = clean_names(sentence)
+    places = clean_places(sentence)
     return {
         "people_or_organisations": names[:4],
         "places": [p for p in places if p not in names][:4],
@@ -187,3 +190,32 @@ def lint(sentences: list[dict[str, Any]], title: str = "") -> tuple[list[dict[st
             continue
         kept.append({**sentence, "index": len(kept)})
     return kept, removed
+
+
+def integrity_summary(report: dict[str, Any]) -> dict[str, Any]:
+    """Whether the Script Studio's own integrity check lets a script go into production.
+
+    A script is blocked when the check says so, or when it has narration blocks and not
+    one of them is tied to a claim in the research dossier.
+    """
+    if not report:
+        return {"status": "not_run", "blocked": False, "reason": ""}
+    status = str(report.get("status") or "not_run")
+    coverage = report.get("claim_coverage") or {}
+    total = int(coverage.get("blocks_total") or 0)
+    covered = int(coverage.get("blocks_with_claim_references") or 0)
+    reason = ""
+    if status.upper().startswith("BLOCKED"):
+        reason = f"its status is {status.replace('_', ' ').lower()}."
+    elif total and covered == 0:
+        reason = f"none of its {total} narration blocks is tied to a researched claim."
+    if reason and total:
+        reason = f"{covered} of {total} narration blocks are supported by research; " + reason
+    return {
+        "status": status,
+        "blocks_total": total,
+        "blocks_supported": covered,
+        "issues": len(report.get("issues") or []),
+        "blocked": bool(reason),
+        "reason": reason,
+    }

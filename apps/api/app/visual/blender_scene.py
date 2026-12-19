@@ -300,7 +300,96 @@ def colonnade():
     background.inputs[0].default_value = (0.09, 0.08, 0.07, 1.0)
 
 
+def institution():
+    """A civic building: steps, a row of columns, a pediment, one lit doorway."""
+    _ground((0.09, 0.09, 0.1), size=160)
+    stone = material("stone", (0.5, 0.5, 0.52), rough=0.85)
+    dark = material("dark", (0.05, 0.05, 0.06), rough=0.9)
+    lit = material("lit", ACCENT, emit=4.0)
+    for step in range(6):
+        slab = add(bpy.ops.mesh.primitive_cube_add, stone, size=1, location=(0, -step * 0.55, 0.15 + (5 - step) * 0.3))
+        slab.scale = (22 + step * 0.6, 6 + step * 1.1, 0.3)
+    top = 1.95
+    hall = add(bpy.ops.mesh.primitive_cube_add, dark, size=1, location=(0, 3.2, top + 4))
+    hall.scale = (20, 5, 8)
+    columns = int(params.get("columns", 8))
+    for index in range(columns):
+        x = (index - (columns - 1) / 2) * 2.5
+        add(bpy.ops.mesh.primitive_cylinder_add, stone, vertices=24, radius=0.5, depth=7.2,
+            location=(x, 0.2, top + 3.6))
+        add(bpy.ops.mesh.primitive_cube_add, stone, size=1, location=(x, 0.2, top + 7.35)).scale = (1.3, 1.3, 0.3)
+    beam = add(bpy.ops.mesh.primitive_cube_add, stone, size=1, location=(0, 0.4, top + 8.1))
+    beam.scale = (21.5, 2.2, 1.2)
+    pediment = add(bpy.ops.mesh.primitive_cylinder_add, stone, vertices=3, radius=1, depth=1,
+                   location=(0, 0.4, top + 10.0), rotation=(math.radians(90), 0, 0))
+    pediment.scale = (12.4, 2.6, 2.2)
+    add(bpy.ops.mesh.primitive_cube_add, lit, size=1, location=(0, 0.72, top + 2.4)).scale = (1.9, 0.1, 4.8)
+    camera([(-20, -46, 2.4), (-13, -40, 3.4), (-6, -33, 5.0)], (0, 0.5, top + 4.6), lens=30)
+    light("SUN", (0, 0, 10), 0.9, color=(0.8, 0.86, 1.0), rotation=(math.radians(62), 0, math.radians(38)))
+    light("AREA", (0, -6, 6), 260, color=(1.0, 0.9, 0.75), size=10, rotation=(math.radians(75), 0, 0))
+    background.inputs[0].default_value = (0.02, 0.025, 0.04, 1.0)
+
+
+def archive():
+    """A records room: two walls of drawers down a corridor, one drawer lit and open."""
+    _ground((0.05, 0.05, 0.055))
+    steel = material("steel", (0.2, 0.21, 0.22), rough=0.45, metal=0.7)
+    face = material("face", (0.28, 0.29, 0.3), rough=0.5, metal=0.5)
+    lit = material("lit", ACCENT, emit=2.5)
+    depth = int(params.get("bays", 14))
+    chosen = (1, depth // 3, 2)
+    for side in (-1, 1):
+        for bay in range(depth):
+            y = bay * 1.3
+            cabinet = add(bpy.ops.mesh.primitive_cube_add, steel, size=1, location=(side * 2.1, y, 2.0))
+            cabinet.scale = (1.0, 1.24, 4.0)
+            for level in range(5):
+                here = (side, bay, level) == chosen
+                drawer = add(bpy.ops.mesh.primitive_cube_add, lit if here else face, size=1,
+                             location=(side * 1.56, y, 0.45 + level * 0.78))
+                drawer.scale = (0.08 if not here else 0.5, 1.1, 0.66)
+                if here:
+                    drawer.keyframe_insert("location", frame=1)
+                    drawer.location.x = side * 1.2
+                    drawer.keyframe_insert("location", frame=max(FRAMES // 2, 2))
+    for lamp in range(0, depth, 4):
+        light("AREA", (0, lamp * 1.3, 4.6), 160, color=(0.8, 0.9, 1.0), size=1.2)
+    camera([(0.15, -7.5, 1.65), (0.05, -4.2, 1.7), (-0.2, -1.2, 1.75)],
+           (chosen[0] * 1.3, chosen[1] * 1.3, 0.45 + chosen[2] * 0.78), lens=26)
+    background.inputs[0].default_value = (0.008, 0.01, 0.014, 1.0)
+
+
+def network():
+    """Linked nodes in space: one lit in the accent, the links drawn as rods."""
+    count = max(4, min(int(params.get("nodes", 7)), 12))
+    plain = material("node", (0.75, 0.76, 0.78), rough=0.35, metal=0.2)
+    lead = material("lead", ACCENT, emit=5.0)
+    rod = material("rod", (0.4, 0.42, 0.46), rough=0.6)
+    points = [Vector((0, 0, 0))]
+    for index in range(1, count):
+        angle = index * 2.39996
+        radius = 2.6 + 0.55 * index
+        points.append(Vector((math.cos(angle) * radius, math.sin(angle) * radius * 0.6,
+                              math.sin(angle * 1.7) * radius * 0.75)))
+    for index, point in enumerate(points):
+        add(bpy.ops.mesh.primitive_uv_sphere_add, lead if index == 0 else plain, segments=24,
+            ring_count=12, radius=0.62 if index == 0 else rng.uniform(0.3, 0.46), location=point)
+    links = [(0, i) for i in range(1, count)] + [(i, i + 2) for i in range(1, count - 2, 3)]
+    for a, b in links:
+        span = points[b] - points[a]
+        link = add(bpy.ops.mesh.primitive_cylinder_add, rod, vertices=8, radius=0.035, depth=span.length,
+                   location=(points[a] + points[b]) / 2)
+        link.rotation_euler = span.to_track_quat("Z", "Y").to_euler()
+    camera([(9, -19, 4.5), (4, -20, 3.2), (-2, -20, 2.0)], (0, 0, 0), lens=34)
+    light("AREA", (6, -8, 9), 1800, color=(0.75, 0.85, 1.0), size=8, rotation=(math.radians(40), 0, math.radians(30)))
+    light("AREA", (-8, 4, -3), 500, color=(1.0, 0.85, 0.7), size=6)
+    background.inputs[0].default_value = (0.006, 0.008, 0.014, 1.0)
+
+
 TEMPLATES = {
+    "institution": institution,
+    "archive": archive,
+    "network": network,
     "globe": globe,
     "terrain": terrain,
     "city": city,

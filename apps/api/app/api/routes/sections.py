@@ -30,6 +30,7 @@ class ProductionIn(BaseModel):
     voice: VoiceIn | None = None
     creative_brief: dict[str, Any] = Field(default_factory=dict)
     rights_policy: dict[str, Any] = Field(default_factory=dict)
+    accept_unverified_script: bool = False
 
 
 class ApproveIn(BaseModel):
@@ -106,6 +107,7 @@ async def create_production(request: Request, body: ProductionIn) -> dict[str, A
             voice=body.voice.model_dump() if body.voice else None,
             creative_brief=body.creative_brief,
             rights_policy=body.rights_policy,
+            accept_unverified_script=body.accept_unverified_script,
         )
     except SectionError as error:
         _fail(error)

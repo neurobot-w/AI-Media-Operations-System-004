@@ -4,11 +4,13 @@ import { Check, Clapperboard, LoaderCircle, Play, RefreshCw, RotateCcw, Square, 
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { UploadPackage, YourMaterial } from "@/components/production-handoff";
+import { ApiError } from "@/lib/api";
 import {
   sectionFileUrl,
   sectionsApi,
   type Comparison,
   type Finding,
+  type QaState,
   type Production,
   type SectionDetail,
   type SectionDiagnostics,
@@ -53,7 +55,35 @@ function show(value: unknown): string {
     .join(" · ");
 }
 
-function Findings({ items }: { items: Finding[] }) {
+const QA_LABEL: Record<QaState, string> = {
+  PASS: "Pass",
+  WARNING: "Warning",
+  NEEDS_REPAIR: "Needs repair",
+  BLOCKED: "Blocked",
+  HUMAN_REVIEW_REQUIRED: "Needs your judgement",
+};
+
+function QaBadge({ qa }: { qa?: { state: QaState; because: string[] } }) {
+  if (!qa) return null;
+  return (
+    <span className={`sec-qa sec-qa-${qa.state.toLowerCase()}`} title={qa.because.join(", ")}>
+      {QA_LABEL[qa.state] ?? qa.state}
+    </span>
+  );
+}
+
+function shown(value: unknown): string {
+  if (value === null || value === undefined || value === "") return "—";
+  if (Array.isArray(value)) return value.length ? value.join(", ") : "—";
+  if (typeof value === "object") {
+    return Object.entries(value as Record<string, unknown>)
+      .map(([key, entry]) => `${key} ${typeof entry === "number" ? Math.round(entry * 1000) / 1000 : String(entry)}`)
+      .join(" · ");
+  }
+  return String(value);
+}
+
+function Findings({ items, onRepair, busy }: { items: Finding[]; onRepair?: (finding: Finding) => void; busy?: boolean }) {
   if (items.length === 0) return <p className="audio-muted">No problems found.</p>;
   return (
     <ul className="sec-findings">
@@ -64,6 +94,11 @@ function Findings({ items }: { items: Finding[] }) {
           </strong>
           <span>{finding.message}</span>
           <em>Fix: {finding.fix}</em>
+          {finding.repair && onRepair ? (
+            <button className="audio-secondary-button sec-repair" disabled={busy} onClick={() => onRepair(finding)} type="button">
+              <RotateCcw size={11} /> Repair: “{finding.repair.instruction}” ({finding.repair.scope} only)
+            </button>
+          ) : null}
         </li>
       ))}
     </ul>
@@ -92,6 +127,8 @@ export function SectionProductionStudio() {
   const [sample, setSample] = useState<string | null>(null);
   const [instructions, setInstructions] = useState("");
   const [acknowledge, setAcknowledge] = useState(false);
+  const [unverified, setUnverified] = useState<string | null>(null);
+  const [acceptUnverified, setAcceptUnverified] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
@@ -181,12 +218,22 @@ export function SectionProductionStudio() {
   async function create() {
     await act("Creating", async () => {
       const [provider, voiceId] = voice.split("::");
-      const made = await sectionsApi.create({
-        title,
-        ...(scriptId ? { script_version_id: scriptId } : { script_text: scriptText }),
-        section_seconds: seconds,
-        ...(voiceId ? { voice: { provider, voice_id: voiceId } } : {}),
-      });
+      let made: Production;
+      try {
+        made = await sectionsApi.create({
+          title,
+          ...(scriptId ? { script_version_id: scriptId } : { script_text: scriptText }),
+          section_seconds: seconds,
+          ...(voiceId ? { voice: { provider, voice_id: voiceId } } : {}),
+          ...(acceptUnverified ? { accept_unverified_script: true } : {}),
+        });
+      } catch (reason) {
+        // The script's research check did not pass: say so and offer the explicit override.
+        if (reason instanceof ApiError && reason.statusCode === 409) setUnverified(reason.message);
+        throw reason;
+      }
+      setUnverified(null);
+      setAcceptUnverified(false);
       setScriptText("");
       await open(made.id);
     }, "Production created. Section 1 is being produced.");
@@ -239,7 +286,14 @@ export function SectionProductionStudio() {
           <h3>New production</h3>
           <label className="audio-field">
             <span>Approved script</span>
-            <select onChange={(event) => setScriptId(event.target.value)} value={scriptId}>
+            <select
+              onChange={(event) => {
+                setScriptId(event.target.value);
+                setUnverified(null);
+                setAcceptUnverified(false);
+              }}
+              value={scriptId}
+            >
               <option value="">Paste a script instead</option>
               {scripts.map((script) => (
                 <option key={script.version_id} value={script.version_id}>
@@ -311,9 +365,18 @@ export function SectionProductionStudio() {
             </button>
           </div>
           {sample ? <audio className="sec-audio" controls src={sample} /> : null}
+          {unverified ? (
+            <div className="sec-unverified">
+              <p>{unverified}</p>
+              <label className="ref-check">
+                <input checked={acceptUnverified} onChange={(event) => setAcceptUnverified(event.target.checked)} type="checkbox" />
+                <span>Produce it anyway. Every section will carry a warning that its facts are not verified.</span>
+              </label>
+            </div>
+          ) : null}
           <button
             className="audio-primary-button"
-            disabled={busy !== null || (!scriptId && scriptText.trim().length < 40)}
+            disabled={busy !== null || (!scriptId && scriptText.trim().length < 40) || (unverified !== null && !acceptUnverified)}
             onClick={() => void create()}
             type="button"
           >
@@ -383,6 +446,54 @@ export function SectionProductionStudio() {
                 </span>
               ) : null}
             </p>
+          ) : null}
+          {production.creative_brief?.film_brief ? (
+            <details className="sec-brief">
+              <summary>
+                <strong>Direction</strong> · reference {shown(production.creative_brief.film_brief.settings.reference?.value)}
+                <span className="audio-muted"> ({production.creative_brief.reference_basis})</span>
+                {Object.entries(production.creative_brief.film_brief.basis_counts).map(([basis, count]) => (
+                  <span className={`sec-basis sec-basis-${basis.toLowerCase()}`} key={basis}>
+                    {count} {basis.toLowerCase()}
+                  </span>
+                ))}
+              </summary>
+              <p className="audio-muted">
+                Observed = measured on the saved reference. Inferred = worked out from the script or from looking at the reference. Default
+                = house value, not measured. Edited = set by a person.
+              </p>
+              {production.creative_brief.film_subject ? (
+                <p className="sec-story">
+                  <strong>The film is about</strong>{" "}
+                  {[
+                    ...(production.creative_brief.film_subject.people ?? []),
+                    ...(production.creative_brief.film_subject.organisations ?? []),
+                    ...(production.creative_brief.film_subject.places ?? []),
+                  ].join(", ") || "no named person or place found in the script"}
+                  {production.creative_brief.film_subject.era ? ` · around ${production.creative_brief.film_subject.era}` : ""}. Picture
+                  searches start from these names.
+                </p>
+              ) : null}
+              <table className="sec-brief-table">
+                <tbody>
+                  {Object.entries(production.creative_brief.film_brief.settings).map(([key, row]) => (
+                    <tr key={key}>
+                      <th scope="row">{key.replaceAll("_", " ").replaceAll(".", " · ")}</th>
+                      <td>{shown(row.value)}</td>
+                      <td>
+                        <span className={`sec-basis sec-basis-${row.basis.toLowerCase()}`}>{row.basis.toLowerCase()}</span>
+                      </td>
+                      <td className="audio-muted">{row.source}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <ul className="sec-rules">
+                {production.creative_brief.film_brief.rules.map((rule) => (
+                  <li key={rule}>{rule}</li>
+                ))}
+              </ul>
+            </details>
           ) : null}
           <div className="sec-strip" role="tablist">
             {(production.sections ?? []).map((row) => (
@@ -558,14 +669,49 @@ export function SectionProductionStudio() {
                     {current.storyboard?.directives?.not_interpreted ? (
                       <p className="pq-warn">Not understood, so not applied: “{current.storyboard.directives.not_interpreted}”.</p>
                     ) : null}
+                    {current.storyboard?.scene_plan ? (
+                      <p className={current.storyboard.scene_plan.valid ? "ref-ok" : "ref-bad"}>
+                        Shot plan {current.storyboard.scene_plan.valid ? "checked" : "does not hold"}: {current.storyboard.scene_plan.shots}{" "}
+                        shots, every frame accounted for ({current.storyboard.scene_plan.schema}).
+                        {current.storyboard.scene_plan.problems.length ? ` ${current.storyboard.scene_plan.problems.join("; ")}` : ""}
+                      </p>
+                    ) : null}
                     {(current.storyboard?.shots ?? []).map((shot) => (
                       <details className="sec-shot" key={shot.shot_id}>
                         <summary>
                           <strong>{shot.shot_id}</strong> {shot.kind} · frames {shot.start_frame}–{shot.end_frame - 1} ({shot.frames}) ·{" "}
                           {shot.start_seconds.toFixed(2)}–{shot.end_seconds.toFixed(2)} s
+                          {shot.scene_spec ? <span className="sec-basis">{shot.scene_spec.renderer}</span> : null}
                           <span className="audio-muted"> {shot.narration}</span>
                         </summary>
                         <dl>
+                          {shot.direction ? (
+                            <>
+                              <dt>Director</dt>
+                              <dd>
+                                {shot.direction.intent}: {shot.direction.reason || shot.direction.treatment} · emphasis{" "}
+                                {shot.direction.emphasis}
+                              </dd>
+                              <dt>Camera move</dt>
+                              <dd>
+                                {shot.direction.camera.replaceAll("_", " ")}
+                                {shot.direction.camera_easing ? ` (${shot.direction.camera_easing.replaceAll("_", " ")})` : ""} —{" "}
+                                {shot.direction.camera_reason}
+                              </dd>
+                              <dt>Cut in</dt>
+                              <dd>
+                                {shot.direction.transition.replaceAll("_", " ")}
+                                {shot.scene_spec?.transition_in.frames ? `, ${shot.scene_spec.transition_in.frames} frames` : ""} —{" "}
+                                {shot.direction.transition_reason}
+                              </dd>
+                              {shot.scene_spec?.audio_cues.length ? (
+                                <>
+                                  <dt>Sound on frames</dt>
+                                  <dd>{shot.scene_spec.audio_cues.map((cue) => `${cue.sfx} @${cue.frame}`).join(", ")}</dd>
+                                </>
+                              ) : null}
+                            </>
+                          ) : null}
                           <dt>Visual concept</dt><dd>{show(shot.visual_concept)}</dd>
                           <dt>Script context</dt><dd>{show(shot.script_context)}</dd>
                           <dt>Narration timing</dt><dd>{shot.word_timing}</dd>
@@ -643,10 +789,40 @@ export function SectionProductionStudio() {
                 {current && tab === "quality" ? (
                   <div className="sec-scroll">
                     <p className={current.quality.passed ? "ref-ok" : "ref-bad"}>
-                      {current.quality.passed ? "Passed" : "Has failing checks"} · score {current.quality.score ?? "—"} ·{" "}
-                      {current.quality.fail_count ?? 0} failing, {current.quality.warn_count ?? 0} warnings
+                      <QaBadge qa={current.quality.qa} /> {current.quality.passed ? "Passed" : "Has failing checks"} · score{" "}
+                      {current.quality.score ?? "—"} · {current.quality.fail_count ?? 0} failing, {current.quality.warn_count ?? 0} warnings
                     </p>
-                    <Findings items={current.quality.findings ?? []} />
+                    {current.quality.creative ? (
+                      <p className="audio-muted">
+                        Words on screen {Math.round(current.quality.creative.text_share * 100)}% of the time (limit 40%) · real pictures{" "}
+                        {Math.round(current.quality.creative.real_picture_share * 100)}% · {current.quality.creative.distinct_treatments}{" "}
+                        different treatments · camera {shown(current.quality.creative.camera_moves)} · cuts{" "}
+                        {shown(current.quality.creative.transitions)}
+                      </p>
+                    ) : null}
+                    {current.quality.plan_repairs?.length ? (
+                      <>
+                        <h4>Repaired before rendering</h4>
+                        <ul className="sec-rules">
+                          {current.quality.plan_repairs.map((row, index) => (
+                            <li key={`${row.shot}-${index}`}>
+                              Shot {row.shot}: {row.action} ({row.problem.replaceAll("_", " ")})
+                            </li>
+                          ))}
+                        </ul>
+                      </>
+                    ) : null}
+                    <Findings
+                      busy={busy !== null || section.locked}
+                      items={current.quality.findings ?? []}
+                      onRepair={(finding) =>
+                        void act(
+                          "Revising",
+                          () => sectionsApi.revise(section.id, finding.repair?.instruction ?? ""),
+                          "Repair requested. Only this section is made again; the old version is kept.",
+                        )
+                      }
+                    />
                     {current.quality.style ? (
                       <>
                         <h4>Against the style profile {current.quality.style.profile}</h4>

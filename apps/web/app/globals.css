@@ -1732,6 +1732,27 @@ a.mc-queue-item:hover { border-color: #5c4f35; transform: translateX(2px); }
 .sec-strip { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; }
 .sec-story { margin: 0; font-size: 12.5px; color: var(--text-muted); }
 .sec-story strong { color: #dfe9e4; font-weight: 600; }
+.sec-qa { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; letter-spacing: 0.02em; border: 1px solid currentColor; margin-right: 4px; }
+.sec-qa-pass { color: #6fd39b; }
+.sec-qa-warning { color: #e8b64c; }
+.sec-qa-needs_repair { color: #ffa35c; }
+.sec-qa-blocked { color: #ff7a6b; }
+.sec-qa-human_review_required { color: #8fb8ff; }
+.sec-basis { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 4px; font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.04em; background: #1c2722; color: #9fb3aa; }
+.sec-basis-observed { background: #143424; color: #7fe0a8; }
+.sec-basis-inferred { background: #2f2a14; color: #e8c86a; }
+.sec-basis-default { background: #24262b; color: #a7adb8; }
+.sec-basis-edited { background: #1b2a40; color: #8fb8ff; }
+.sec-brief { border: 1px solid #22302a; border-radius: 8px; padding: 8px 12px; font-size: 12.5px; }
+.sec-brief summary { cursor: pointer; }
+.sec-brief-table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 12px; }
+.sec-brief-table th { text-align: left; font-weight: 500; color: #c9d6d0; padding: 3px 10px 3px 0; white-space: nowrap; vertical-align: top; }
+.sec-brief-table td { padding: 3px 10px 3px 0; vertical-align: top; }
+.sec-brief-table tr { border-top: 1px solid #1a2520; }
+.sec-rules { margin: 4px 0 0; padding-left: 18px; font-size: 12px; color: #a9bab2; display: grid; gap: 2px; }
+.sec-unverified { border-left: 3px solid #e8b64c; padding: 6px 10px; font-size: 12.5px; display: grid; gap: 6px; }
+.sec-unverified p { margin: 0; }
+.sec-repair { justify-self: start; margin-top: 2px; font-size: 11px; }
 .sec-chip { display: grid; gap: 2px; min-width: 104px; padding: 8px 10px; border: 1px solid #22302a; border-radius: 8px; background: #101915; color: #dfe9e4; font-size: 11px; text-align: left; cursor: pointer; }
 .sec-chip strong { font-size: 14px; }
 .sec-chip.is-on { border-color: #3ddc97; }

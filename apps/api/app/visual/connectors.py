@@ -152,6 +152,14 @@ class WikimediaCommonsVisualConnector:
                     media_type=str(info.get("mime", ""))[:120] or None,
                     metadata={
                         "description_url": source_url,
+                        # When the picture was made and what it shows, in the uploader's
+                        # words: the only evidence of its era the record carries.
+                        "taken": _plain_text(
+                            (ext.get("DateTimeOriginal") or {}).get("value")
+                        )[:80],
+                        "description": _plain_text(
+                            (ext.get("ImageDescription") or {}).get("value")
+                        )[:400],
                         "retrieved_license_text": rights_text,
                         "timestamp": str(info.get("timestamp", ""))[:80],
                         "modification_terms": _plain_text(

@@ -87,8 +87,56 @@ def trim_silence(samples: np.ndarray, rate: int = RATE) -> np.ndarray:
     return out
 
 
-def level(samples: np.ndarray, target_db: float = -21.0) -> np.ndarray:
-    """Bring a take to the same speaking level as every other take (RMS of voiced parts)."""
+def compress(
+    samples: np.ndarray, rate: int = RATE, threshold_db: float = -22.0, ratio: float = 3.0
+) -> np.ndarray:
+    """Even out a spoken take: loud syllables come down, quiet ones stay.
+
+    The review film's narration had a 20 dB gap between its average and its peaks, so
+    the final limiter could not lift the film to the loudness target without crushing
+    it. A 3:1 compressor on the voice alone (10 ms look-ahead, 80 ms release) narrows
+    that gap before the mix; music and effects are untouched.
+    """
+    if len(samples) < rate // 10:
+        return samples
+    level_now = np.abs(samples).astype(np.float32)
+    window = max(rate // 100, 1)
+    pad = (-len(level_now)) % window
+    blocks = np.pad(level_now, (0, pad)).reshape(-1, window).max(axis=1)
+    release = np.exp(-window / (0.08 * rate))
+    envelope = np.empty_like(blocks)
+    held = 0.0
+    for i, value in enumerate(blocks):
+        held = value if value > held else held * release + value * (1 - release)
+        envelope[i] = held
+    # Look one window ahead so the gain is already down when a loud syllable starts.
+    envelope = np.maximum(envelope, np.append(envelope[1:], envelope[-1]))
+    envelope = np.maximum(envelope, np.insert(envelope[:-1], 0, envelope[0]))
+    threshold = 10 ** (threshold_db / 20)
+    over = np.maximum(envelope / threshold, 1.0)
+    gain = over ** (1.0 / ratio - 1.0)
+    smooth = np.interp(
+        np.arange(len(samples)), np.arange(len(gain)) * window + window / 2, gain
+    ).astype(np.float32)
+    return (samples * smooth).astype(np.float32)
+
+
+def crest_db(samples: np.ndarray) -> float | None:
+    """Peak over average level of the voiced parts, in dB."""
+    voiced = samples[np.abs(samples) > 0.01]
+    if len(voiced) < 100:
+        return None
+    rms = float(np.sqrt(np.mean(voiced**2)))
+    return round(20 * float(np.log10(max(float(np.abs(samples).max()), 1e-6) / max(rms, 1e-6))), 1)
+
+
+def level(samples: np.ndarray, target_db: float = -19.0) -> np.ndarray:
+    """Bring a take to the same speaking level as every other take (RMS of voiced parts).
+
+    The take is compressed first, so the target level is reached without its peaks
+    hitting the ceiling.
+    """
+    samples = compress(samples)
     voiced = samples[np.abs(samples) > 0.01]
     if len(voiced) < 100:
         return samples

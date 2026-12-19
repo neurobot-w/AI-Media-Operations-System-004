@@ -8,6 +8,49 @@ export interface Finding {
   area: string;
   message: string;
   fix: string;
+  /** A revision request that fixes this finding, when one exists. */
+  repair?: { instruction: string; scope: string };
+}
+
+export type QaState = "PASS" | "WARNING" | "NEEDS_REPAIR" | "BLOCKED" | "HUMAN_REVIEW_REQUIRED";
+
+export interface Direction {
+  intent: string;
+  treatment: string;
+  reason: string;
+  emphasis: number;
+  camera: string;
+  camera_easing: string;
+  camera_reason: string;
+  transition: string;
+  transition_reason: string;
+  layers: string[];
+}
+
+export interface SceneSpec {
+  renderer: string;
+  start_frame: number;
+  end_frame: number;
+  frames: number;
+  camera: { move: string; easing: string; own: boolean; start: { zoom: number; cx: number; cy: number }; end: { zoom: number; cx: number; cy: number } };
+  transition_in: { kind: string; frames: number; reason: string };
+  audio_cues: { frame: number; sfx: string; event: string }[];
+  layers: string[];
+  text_on_screen: boolean;
+}
+
+export interface BriefSetting {
+  value: unknown;
+  basis: "OBSERVED" | "INFERRED" | "DEFAULT" | "EDITED" | string;
+  source: string;
+}
+
+export interface FilmBrief {
+  title: string;
+  settings: Record<string, BriefSetting>;
+  rules: string[];
+  basis_counts: Record<string, number>;
+  method: string;
 }
 
 export interface SectionRow {
@@ -62,6 +105,8 @@ export interface Shot {
   evidence: unknown;
   rights: unknown;
   three_d_requested?: unknown;
+  direction?: Direction;
+  scene_spec?: SceneSpec | null;
 }
 
 export interface SectionAsset {
@@ -102,9 +147,27 @@ export interface SectionVersion {
     fail_count?: number;
     warn_count?: number;
     findings?: Finding[];
+    qa?: { state: QaState; because: string[] };
+    creative?: {
+      text_share: number;
+      real_picture_share: number;
+      distinct_treatments: number;
+      most_used_treatment: { kind: string; share: number };
+      camera_moves: Record<string, number>;
+      transitions: Record<string, number>;
+      plan_repairs: number;
+    };
+    plan_repairs?: { shot: number; problem: string; action: string }[];
     style?: { profile?: string; dimensions?: { dimension: string; status: string; note: string; fix: string }[]; note?: string } | null;
   };
-  storyboard?: { shots: Shot[]; directives?: { understood?: string[]; not_interpreted?: string }; frames: number; fps: number };
+  storyboard?: {
+    shots: Shot[];
+    directives?: { understood?: string[]; not_interpreted?: string };
+    frames: number;
+    fps: number;
+    scene_plan?: { valid: boolean; problems: string[]; shots: number; schema: string };
+    repairs?: { shot: number; problem: string; action: string }[];
+  };
   assets?: SectionAsset[];
   audio_cues?: {
     music?: Record<string, unknown>[];
@@ -227,7 +290,17 @@ export interface Production {
     outro?: string;
     removed?: { index: number | null; text: string; reason: string }[];
   };
-  final_report?: { passed?: boolean; findings?: Finding[]; measurements?: Record<string, unknown> };
+  final_report?: {
+    passed?: boolean;
+    findings?: Finding[];
+    measurements?: Record<string, unknown>;
+    qa?: { state: QaState; because: string[] };
+  };
+  creative_brief?: {
+    film_brief?: FilmBrief;
+    film_subject?: { people?: string[]; organisations?: string[]; places?: string[]; era?: number | null; basis?: string };
+    reference_basis?: string;
+  };
   sections?: SectionRow[];
   events?: { action: string; section: number | null; version: number | null; note: string; actor: string; at: string }[];
 }
@@ -299,6 +372,7 @@ export const sectionsApi = {
     section_seconds: number;
     voice?: { provider: string; voice_id: string };
     creative_brief?: Record<string, unknown>;
+    accept_unverified_script?: boolean;
   }) => post<Production>("/productions", body),
   section: (id: string) => call<SectionDetail>(`/sections/${id}`),
   compare: (id: string, a: number, b: number) => call<Comparison>(`/sections/${id}/compare?a=${a}&b=${b}`),

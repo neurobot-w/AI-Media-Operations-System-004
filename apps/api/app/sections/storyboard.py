@@ -11,8 +11,9 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from app.sections import director, scene_spec
 from app.sections.script import entities
-from app.visual import origins
+from app.visual import cinema, origins
 from app.visual.look import Look
 
 MIN_SEGMENT_SECONDS = 2.6
@@ -27,11 +28,59 @@ _THREE_D = (
                            r"highlands?|ridges?|plateau|isthmus|terrain|landscape)\b", re.I)),
     ("crowd", re.compile(r"\b(crowds?|protest\w*|marche[sd]|rall(?:y|ies)|thousands of "
                          r"(?:people|workers|men|women|soldiers)|labou?rers|workers)\b", re.I)),
+    ("institution", re.compile(r"\b(courthouses?|court ?rooms?|ministr(?:y|ies)|parliament|"
+                               r"congress|senate|city hall|headquarters|the agency|"
+                               r"department of \w+|police station|town hall)\b", re.I)),
+    ("archive", re.compile(r"\b(archives?|filing cabinets?|case files?|records? rooms?|"
+                           r"vaults?|evidence rooms?)\b", re.I)),
     ("historical_environment", re.compile(r"\b(temples?|ruins|ancient|empires?|pharaohs?|"
                                           r"colonnades?|forum|palaces?|antiquity)\b", re.I)),
 )  # fmt: skip
 
 KIND_NOTES: dict[str, dict[str, str]] = {
+    "network": {
+        "concept": "A node-link diagram of the people or bodies the sentence connects",
+        "composition": "Boxed names on a dotted field, the lead name marked in the accent",
+        "camera": "Slow pull-back as the links are drawn",
+        "graphics": "Dashed links with a travelling pulse; the sentence's own verb on a link",
+        "type": "graphic",
+    },
+    "versions": {
+        "concept": "Two accounts of the same thing, side by side",
+        "composition": "Two panels; the first is struck through once the second arrives",
+        "camera": "Static",
+        "graphics": "Words arrive one by one; a red strike across the first account",
+        "type": "graphic",
+    },
+    "countdown": {
+        "concept": "A flip clock counting the span of time the sentence states",
+        "composition": "Split-flap tiles centred, unit beneath",
+        "camera": "Push to the tiles",
+        "graphics": "Tiles flip to the stated number; floating particles",
+        "type": "graphic",
+    },
+    "redacted": {
+        "concept": "A struck-out page with one phrase left readable (an illustration, "
+        "marked as one, never a copy of a real document)",
+        "composition": "A page lying at an angle on a dark desk",
+        "camera": "Slow drift down the page",
+        "graphics": "Bars strike out line by line; the phrase is typed and underlined",
+        "type": "graphic",
+    },
+    "annotated": {
+        "concept": "A real picture with labels read from its own source record",
+        "composition": "Full frame; two leader lines to boxed labels",
+        "camera": "Slow push-in",
+        "graphics": "Target rings and leader-line callouts",
+        "type": "image",
+    },
+    "atmosphere": {
+        "concept": "A drawn, lit place for a moment no picture exists of",
+        "composition": "Three planes: lit air, the place in silhouette, a dark foreground",
+        "camera": "2.5D slide between planes with a held-camera breath",
+        "graphics": "Floating dust in the light",
+        "type": "graphic",
+    },
     "footage": {
         "concept": "Archive film that shows the subject itself",
         "composition": "Full frame, subject centred, credit pinned bottom-left",
@@ -271,9 +320,18 @@ def requirements(
     title: str,
     directives: dict[str, Any],
     memory: dict[str, Any],
+    subject: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """What each segment needs on screen and how it will be searched for."""
+    """What each segment needs on screen and how it will be searched for.
+
+    ``subject`` is the film's own people, places and years (``subject.film_subject``):
+    searches start from those anchors, never from the title's first words.
+    """
+    from app.sections.subject import anchors, queries_for
     from app.visual.autopilot import _keywords
+
+    subject = subject or {}
+    film_anchors = anchors(subject)
 
     out: list[dict[str, Any]] = []
     # At most one globe and one built scene per section: 3D is expensive and loses force.
@@ -285,8 +343,6 @@ def requirements(
         places = origins.find_places(text)
         seconds = segment["end"] - segment["start"]
         queries: list[str] = []
-        subject = " ".join(found["people_or_organisations"][:1] + found["places"][:1])
-        year = found["years"][0] if found["years"] else ""
         keywords = _keywords(text, limit=4)
         title_words = _keywords(title, limit=3)
         # What the reviewer asked to see ("show the body in the compactor") is searched
@@ -296,14 +352,10 @@ def requirements(
             for phrase in directives.get("show") or []
             if _words_overlap(phrase, text) >= 0.5
         ]
-        for query in (
-            *(_keywords(phrase, limit=4) for phrase in asked),
-            f"{subject} {year}".strip(),
-            subject,
-            keywords,
-            f"{title_words} {_keywords(text, limit=2)}".strip(),
-            title_words,
-        ):
+        planned = queries_for(text, subject, keywords=keywords)
+        if not film_anchors and not planned:
+            planned = [keywords, title_words]
+        for query in (*(_keywords(phrase, limit=4) for phrase in asked), *planned):
             query = " ".join(query.split())
             if len(query) > 3 and query.casefold() not in (q.casefold() for q in queries):
                 queries.append(query)
@@ -323,18 +375,23 @@ def requirements(
             forced_3d = True
         if choice:
             three_d_used.add("globe" if choice[0] == "globe" else "scene")
-        named = found["people_or_organisations"]
+        # Identity is a rule about people and bodies. A dam, a canyon or an ocean is a
+        # subject the record should be about, which the subject match already checks.
+        named = [
+            n for n in found["people_or_organisations"] if not cinema.is_place_name(n)
+        ]
         out.append(
             {
                 "segment": number,
                 "sentence": segment["sentence"],
                 "need": text,
                 "subject": title_words,
+                "film_subject": subject,
                 "seconds": round(seconds, 3),
                 "entities": found,
                 "places": places,
                 "identity_required": named[:2],
-                "queries": queries[:4],
+                "queries": queries[:5],
                 "asked": asked,
                 "strict_match": bool(directives.get("strict_match") or asked),
                 "wanted": (
@@ -367,7 +424,10 @@ def _allocate(total: int, weights: list[float]) -> list[int]:
 
 # Graphics that decorate a sentence rather than explain it. A verified real picture of the
 # subject replaces one of these; maps, footage, quotes and documents are kept.
-_DECORATIVE = {"crowd", "terrain", "blocks", "number", "year", "name", "statement"}
+_DECORATIVE = {
+    "crowd", "terrain", "blocks", "number", "year", "name", "statement", "atmosphere",
+    "redacted",
+}  # fmt: skip
 
 
 def _prefer_real_pictures(
@@ -402,11 +462,15 @@ def limit_text_cards(beats: list[dict[str, Any]], cap: float) -> list[dict[str, 
     """Fold text cards into the neighbouring picture until they are at most ``cap`` of time.
 
     A folded card's frames go to the picture shot before it (or after it), so the picture
-    simply holds longer under the words. Sections with no picture at all keep their cards.
+    simply holds longer under the words. A card with no picture or graphic beside it to
+    fold into becomes a drawn place instead: a section with nothing real to show is no
+    longer a run of typed sentences (the review film was 93 % text cards that way).
     """
+    from app.visual import cinema
+
     total = sum(int(b["_frames"]) for b in beats) or 1
     text = sum(int(b["_frames"]) for b in beats if b.get("kind") in TEXT_KINDS)
-    if text / total <= cap or all(b.get("kind") in TEXT_KINDS for b in beats):
+    if text / total <= cap:
         return beats
     out = list(beats)
     # Longest cards go first: they cost the most screen time.
@@ -427,7 +491,22 @@ def limit_text_cards(beats: list[dict[str, Any]], cap: float) -> list[dict[str, 
             None,
         )
         if host is None:
-            break
+            card = out[i]
+            words = str(card.get("text") or "")
+            last = next(
+                (str(b.get("place")) for b in reversed(out[:i]) if b.get("kind") == "atmosphere"),
+                "",
+            )
+            out[i] = {
+                **{k: v for k, v in card.items() if k.startswith("_") or k == "seconds"},
+                "kind": "atmosphere",
+                "place": cinema.place_for(words, avoid=last),
+                "seed": i + 1,
+                "transition": "dissolve",
+                "replaced_text_card": True,
+            }
+            text -= int(card["_frames"])
+            continue
         out[host] = {**out[host], "_frames": int(out[host]["_frames"]) + int(out[i]["_frames"])}
         out[host]["seconds"] = float(out[host].get("seconds", 0)) + float(out[i].get("seconds", 0))
         out[host]["absorbed_text_card"] = True
@@ -437,6 +516,53 @@ def limit_text_cards(beats: list[dict[str, Any]], cap: float) -> list[dict[str, 
     if kept and kept[0] is not out[0] and "transition" in out[0]:
         kept[0] = {**kept[0], "transition": out[0]["transition"]}
     return kept
+
+
+def repair_plan(beats: list[dict[str, Any]], run_length: int = 4) -> list[dict[str, Any]]:
+    """Targeted repair of the plan before a frame is drawn; returns what was changed.
+
+    Fixes only the shot at fault: the fourth identical graphic in a row becomes a drawn
+    place (or, after drawn places, a held statement is never created: the place changes).
+    Text cards already folded or replaced by ``limit_text_cards`` are reported here too.
+    """
+    from app.visual import cinema
+
+    repairs: list[dict[str, Any]] = []
+    for number, beat in enumerate(beats):
+        if beat.get("replaced_text_card"):
+            repairs.append({"shot": number + 1, "problem": "too_much_text",
+                            "action": "text card replaced by a drawn place"})  # fmt: skip
+        elif beat.get("absorbed_text_card"):
+            repairs.append({"shot": number + 1, "problem": "too_much_text",
+                            "action": "a text card was folded into this shot"})  # fmt: skip
+    pictures = {"still", "photo", "parallax", "annotated", "footage"}
+    back = max(run_length, 2) - 1
+    for number in range(back, len(beats)):
+        run = [str(b.get("kind")) for b in beats[number - back : number + 1]]
+        if len(set(run)) != 1 or run[0] in pictures:
+            continue
+        beat = beats[number]
+        if run[0] == "atmosphere":
+            places = {str(b.get("place")) for b in beats[number - back : number]}
+            if beat.get("place") in places:
+                beat["place"] = next(
+                    (p for p in cinema.PLACES if p not in places), beat.get("place")
+                )
+                repairs.append({"shot": number + 1, "problem": "repeated_device",
+                                "action": f"drawn place changed to {beat['place']}"})  # fmt: skip
+            continue
+        words = str(beat.get("text") or beat.get("phrase") or "")
+        beats[number] = {
+            **{k: v for k, v in beat.items() if k.startswith("_") or k == "seconds"},
+            "kind": "atmosphere",
+            "place": cinema.place_for(words, avoid=""),
+            "seed": number + 1,
+            "transition": "dissolve",
+            "repaired": run[0],
+        }
+        repairs.append({"shot": number + 1, "problem": "repeated_device",
+                        "action": f"{run[0]} repeated: replaced by a drawn place"})  # fmt: skip
+    return repairs
 
 
 def _give_cards_a_backdrop(beats: list[dict[str, Any]]) -> None:
@@ -538,6 +664,7 @@ def build(
                   "_segment": 0, "_assets": [], "transition": "cut"}]  # fmt: skip
     cap = float(directives.get("text_share", TEXT_SHARE))
     beats = limit_text_cards(beats, cap)
+    repairs = repair_plan(beats, 3 if directives.get("vary") else 4)
     _give_cards_a_backdrop(beats)
     # The first cut of a section continues the sentence in progress: no flourish there.
     if segments and segments[0]["continues_from_previous"]:
@@ -549,6 +676,24 @@ def build(
     if directives.get("transitions") == "cuts_only":
         for beat in beats:
             beat["transition"] = "cut"
+
+    # The Creative Director decides camera and transition for every beat from what its
+    # sentence is doing and from the reference profile's own mix.
+    decisions = director.direct(
+        beats,
+        sentences=[str(segments[int(b["_segment"])]["text"]) for b in beats],
+        chapters=[segments[int(b["_segment"])]["chapter"] for b in beats],
+        look=look,
+        section_index=section_index,
+        first_number=int(memory.get("shot_count") or 0),
+        previous_chapter=memory.get("last_chapter"),
+        memory=memory,
+    )
+    if directives.get("transitions") == "cuts_only":
+        for beat in beats:
+            beat["transition"] = "cut"
+            beat.pop("transition_seconds", None)
+    memory["shot_count"] = int(memory.get("shot_count") or 0) + len(beats)
 
     shots: list[dict[str, Any]] = []
     cursor = 0
@@ -650,6 +795,7 @@ def build(
                 ],
                 "three_d_requested": need.get("three_d"),
                 "three_d_skipped": need.get("three_d_skipped"),
+                "direction": decisions[number],
                 "beat": beat,
             }
         )
@@ -664,7 +810,11 @@ def build(
     kinds: dict[str, int] = {}
     for shot in shots:
         kinds[shot["kind"]] = kinds.get(shot["kind"], 0) + 1
+    # Every shot is checked against the SceneSpec schema, frame for frame, before render.
+    scene_plan = scene_spec.validate_board(shots, frames, fps)
     return {
+        "scene_plan": scene_plan,
+        "repairs": repairs,
         "section": section_index + 1,
         "start_frame": start_frame,
         "end_frame": start_frame + frames,
@@ -690,6 +840,10 @@ _DIRECTIVES: tuple[tuple[str, re.Pattern[str], dict[str, Any]], ...] = (
      {"sfx": "none"}),
     ("Fewer sound effects", re.compile(r"\b(fewer|less|reduce) (sound effects|sfx)\b", re.I),
      {"sfx": "fewer"}),
+    ("Different visual treatments: no device four times in a row",
+     re.compile(r"\b(vary|varied|different) (the )?(visual )?(treatments?|devices?|graphics)\b",
+                re.I),
+     {"vary": True}),
     ("No 3D shot", re.compile(r"\b(no|remove|without) 3-?d\b", re.I), {"allow_3d": False}),
     ("Less text on screen: pictures instead of text cards",
      re.compile(r"\b(too much|less|fewer|no more|reduce( the)?|cut( the)?) (on-?screen )?"
@@ -713,7 +867,8 @@ _DIRECTIVES: tuple[tuple[str, re.Pattern[str], dict[str, Any]], ...] = (
      {"allow_footage": False}),
     ("Slower pace", re.compile(r"\b(slower|slow down|fewer cuts|hold longer)\b", re.I),
      {"pace": "slower"}),
-    ("Straight cuts only", re.compile(r"\b(cuts only|no transitions|straight cuts)\b", re.I),
+    ("Straight cuts only",
+     re.compile(r"\b(straight cuts only|cuts only|no transitions|straight cuts)\b", re.I),
      {"transitions": "cuts_only"}),
     ("Quieter music", re.compile(r"\b(quieter|lower|softer) music\b|music (is )?too loud", re.I),
      {"music_gain_db": -5.0}),
@@ -725,7 +880,9 @@ _MOOD = re.compile(
     r"\b(tension|tense|warm|solemn|pulse|reveal|ambient)\b[^.]*?\bmusic\b",
     re.I,
 )
-_TEMPLATE = re.compile(r"\b(globe|terrain|city|factory|crowd|historical)\b", re.I)
+_TEMPLATE = re.compile(
+    r"\b(globe|terrain|city|factory|crowd|historical|institution|archive|network)\b", re.I
+)
 
 
 _QUOTED = re.compile(r"[\"“”']([^\"“”']{6,140})[\"“”']")

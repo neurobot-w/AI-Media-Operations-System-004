@@ -21,6 +21,11 @@ from PIL import Image, ImageDraw, ImageStat
 
 SCRIPT = Path(__file__).with_name("blender_scene.py")
 TEMPLATES: dict[str, str] = {
+    "institution": "A civic building at night: steps, columns, a pediment and one lit "
+    "doorway; slow approach from the street.",
+    "archive": "A records room: two walls of drawers down a corridor, one drawer lit and "
+    "sliding open; walk towards it.",
+    "network": "Linked nodes in dark space, the lead node lit in the accent; slow orbit.",
     "globe": "A globe built from the real coastline data, pins on the named places, "
     "camera pushing in from orbit.",
     "terrain": "A displaced landscape with a valley; low flight towards a lit marker.",
