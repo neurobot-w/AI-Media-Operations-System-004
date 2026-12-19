@@ -31,7 +31,7 @@ TEXT_ON_SCREEN = {"statement", "name", "quote"}
 
 
 def caption_chunks(
-    shots: list[dict[str, Any]], max_words: int = 5, max_chars: int = 32
+    shots: list[dict[str, Any]], max_words: int = 3, max_chars: int = 24
 ) -> list[dict[str, Any]]:
     """Short caption phrases timed from the word alignment.
 
@@ -54,6 +54,10 @@ def caption_chunks(
                     "text": " ".join(w["word"] for w in current),
                     "start": current[0]["start"],
                     "end": current[-1]["end"],
+                    "words": [
+                        {"word": w["word"], "start": w["start"], "end": w["end"]}
+                        for w in current
+                    ],
                 }
             )
             current.clear()
@@ -80,25 +84,56 @@ def _stamp(seconds: float) -> str:
     return f"{cs // 360000}:{cs // 6000 % 60:02d}:{cs // 100 % 60:02d}.{cs % 100:02d}"
 
 
+FONTS_DIR = Path(__file__).resolve().parent.parent / "assets" / "fonts"
+
+
+def _ass_colour(rgb: Any, alpha: int = 0) -> str:
+    r, g, b = (int(c) for c in tuple(rgb)[:3])
+    return f"&H{alpha:02X}{b:02X}{g:02X}{r:02X}"
+
+
 def write_ass(chunks: list[dict[str, Any]], path: Path, style: dict[str, Any] | None) -> Path:
+    """Captions in a tall condensed face, a few words at a time, with the word being
+    spoken lit in the film's accent colour and lifted slightly (the reference style:
+    three words a line, low on the frame)."""
     style = style or {}
     height, width = origins.HEIGHT, origins.WIDTH
-    size = int(height * float(style.get("size") or 0.036) * 1.25)
-    margin = int(height * (1.0 - float(style.get("position_y") or 0.9)))
-    upper = str(style.get("case") or "sentence") == "upper"
+    size = int(height * float(style.get("size") or 0.036) * 2.1)
+    margin = int(height * (1.0 - float(style.get("position_y") or 0.88)))
+    upper = str(style.get("case") or "upper") == "upper"
+    accent = _ass_colour(style.get("accent") or (255, 214, 0))
+    face = "Anton" if (FONTS_DIR / "Anton-Regular.ttf").is_file() else "DejaVu Sans"
     lines = [
         "[Script Info]", "ScriptType: v4.00+", f"PlayResX: {width}", f"PlayResY: {height}",
         "WrapStyle: 2", "", "[V4+ Styles]",
         "Format: Name, Fontname, Fontsize, PrimaryColour, OutlineColour, BackColour, Bold, "
         "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV",
-        f"Style: Cap,DejaVu Sans,{size},&H00F0F4F4,&H00101010,&H80000000,1,1,2.2,0.6,2,60,60,"
+        f"Style: Cap,{face},{size},&H00F4F4F4,&H00080808,&H96000000,0,1,3.2,1.4,2,80,80,"
         f"{margin}",
         "", "[Events]", "Format: Layer, Start, End, Style, Text",
     ]  # fmt: skip
+
+    def clean(text: str) -> str:
+        text = text.upper() if upper else text
+        return text.replace("{", "(").replace("}", ")").replace("\n", " ")
+
     for chunk in chunks:
-        text = chunk["text"].upper() if upper else chunk["text"]
-        text = text.replace("{", "(").replace("}", ")").replace("\n", " ")
-        lines.append(f"Dialogue: 0,{_stamp(chunk['start'])},{_stamp(chunk['end'])},Cap,{text}")
+        words = chunk.get("words") or []
+        if not words:
+            text = clean(chunk["text"])
+            lines.append(f"Dialogue: 0,{_stamp(chunk['start'])},{_stamp(chunk['end'])},Cap,{text}")
+            continue
+        for index, word in enumerate(words):
+            start = chunk["start"] if index == 0 else word["start"]
+            end = words[index + 1]["start"] if index + 1 < len(words) else chunk["end"]
+            if end <= start:
+                continue
+            parts = [
+                (f"{{\\c{accent}\\fscx108\\fscy108}}{clean(w['word'])}{{\\r}}" if k == index
+                 else clean(w["word"]))
+                for k, w in enumerate(words)
+            ]  # fmt: skip
+            lines.append(f"Dialogue: 0,{_stamp(start)},{_stamp(end)},Cap,{' '.join(parts)}")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
 
@@ -137,10 +172,12 @@ def render_picture(
     if chunks:
         ass = write_ass(chunks, folder / "captions.ass", caption_style)
         escaped = str(ass).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
+        fonts = str(FONTS_DIR).replace(":", "\\:").replace("'", "\\'")
         _run(
             [
                 _ffmpeg(), "-y", "-loglevel", "error", "-i", str(raw),
-                "-vf", f"subtitles='{escaped}'", "-r", str(fps), "-frames:v", str(frames),
+                "-vf", f"subtitles='{escaped}':fontsdir='{fonts}'",
+                "-r", str(fps), "-frames:v", str(frames),
                 "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
                 "-pix_fmt", "yuv420p", "-video_track_timescale", "15360", str(picture),
             ]

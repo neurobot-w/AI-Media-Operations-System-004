@@ -2016,7 +2016,9 @@ class SectionService:
                 shots=board["shots"], folder=folder, frames=frames, fps=fps,
                 tag=title[:60], look=look.to_dict() if not look.is_house else None, brief=brief,
                 previous_frame=previous_frame, captions=bool(brief.get("captions", True)),
-                caption_style=(profile or {}).get("captions"), cancel=cancel,
+                caption_style={**((profile or {}).get("captions") or {}),
+                               "accent": tuple(look.accent)},
+                cancel=cancel,
             )  # fmt: skip
             report("rendering_preview", 0.85)
             preview = await asyncio.to_thread(
