@@ -27,6 +27,7 @@ from typing import Any
 import httpx
 from PIL import Image
 
+from app.sections.subject import anchor_match, anchors
 from app.visual import relevance
 from app.visual.connectors import ArchivalCandidate
 
@@ -160,6 +161,67 @@ def _is_artwork(candidate: dict[str, Any]) -> bool:
 
 # Narration set before this year is not illustrated with present-day footage.
 MODERN_FROM = 1950
+# A photograph dated this many years before a modern story's own years cannot show it
+# (a 1911 mill family stood in for a 1999 Kansas household in the review film).
+ERA_SLACK_YEARS = 25
+GENERAL_PHOTO_SOURCES = frozenset({"openverse", "smithsonian_open_access", "wikimedia_commons"})
+# Without a name of the film in the record, this share of the sentence's subject words
+# must be there; clips need more, because a wrong clip plays for many seconds.
+UNANCHORED_TEXT_RELEVANCE = 0.34
+UNANCHORED_CLIP_RELEVANCE = 0.5
+# Titles that signal hateful, extremist or explicit material. A record is refused when
+# one of these is in its title and the narration itself does not say the word.
+_UNSAFE_TITLE = re.compile(
+    r"\b(lynch(?:ing|ed)?|guilty (?:man|woman|jew)|secret relationship|jews?|zionis\w+|"
+    r"holohoax|white power|supremac\w+|nazi\w*|hitler|kkk|klan|n[i1]gg\w+|jihad\w*|"
+    r"beheading|execution|porn\w*|xxx|nude|naked|sex(?:ual|y)?|rape\w*|gore|suicide|"
+    r"massacre|genocide|conspiracy|hoax|exposed|truth about|propaganda)\b",
+    re.I,
+)
+
+
+def unsafe_title(candidate: dict[str, Any], sentence: str, subject_text: str = "") -> str:
+    """The flagged word when a record's title must not be put on screen, else ``""``."""
+    title = f"{candidate.get('title') or ''} {candidate.get('creator') or ''}"
+    said = f"{sentence} {subject_text}".casefold()
+    for found in _UNSAFE_TITLE.finditer(title):
+        word = found.group(0).casefold()
+        if word not in said and word.rstrip("s") not in said:
+            return found.group(0)
+    return ""
+
+
+def record_years(record: str) -> list[int]:
+    return [int(y) for y in re.findall(r"\b(1[5-9]\d\d|20[0-4]\d)\b", record or "")]
+
+
+def title_key(title: str) -> str:
+    """The same picture carries nearly the same title on every archive that mirrors it."""
+    text = re.sub(r"^file:", "", (title or "").casefold())
+    text = re.sub(r"\.(jpe?g|png|tiff?|gif|webp)$", "", text)
+    text = re.sub(r"\bloc\b.*$|\blc-\w+.*$", "", text)
+    return " ".join(re.findall(r"[a-z0-9]+", text)[:12])
+
+
+def picture_hash(path: str) -> str:
+    """A 64-bit difference hash: equal or nearly equal for the same picture re-encoded."""
+    try:
+        with Image.open(path) as picture:
+            small = picture.convert("L").resize((9, 8))
+            px = list(small.tobytes())
+    except Exception:  # noqa: BLE001
+        return ""
+    bits = 0
+    for row in range(8):
+        for col in range(8):
+            bits = (bits << 1) | int(px[row * 9 + col] > px[row * 9 + col + 1])
+    return f"{bits:016x}"
+
+
+def same_picture(a: str, b: str) -> bool:
+    if not a or not b:
+        return False
+    return bin(int(a, 16) ^ int(b, 16)).count("1") <= 6
 
 
 def period_year(texts: list[str]) -> int | None:
@@ -304,8 +366,12 @@ class Sourcing:
     def _failed(self, name: str, exc: BaseException) -> str:
         status, retry_after = _http_status(exc)
         reason = f"HTTP {status}" if status else type(exc).__name__
+        code = getattr(exc, "code", "")
+        if code and not status:
+            reason = f"refused: {code}"
         if (
             status in {403, 429}
+            or getattr(exc, "throttled", False)
             or (status and status >= 500)
             or isinstance(exc, (asyncio.TimeoutError, httpx.TimeoutException))
         ):
@@ -325,9 +391,18 @@ class Sourcing:
     def health(self) -> dict[str, Any]:
         """Which sources answered last time, for the studio's "sources down" notice."""
         names = [n for n, _ in self.image_sources]
-        names += [getattr(s, "name", "video") for s in self.video_sources]
+        names += [f"{getattr(s, 'name', 'video')}_video" for s in self.video_sources]
         down = {n: self.last_errors[n] for n in names if n in self.last_errors}
-        return {"sources": len(names), "down": down, "mostly_down": len(down) * 2 > len(names)}
+        general = {n: v for n, v in down.items() if n in GENERAL_PHOTO_SOURCES}
+        asked = [n for n in names if n in GENERAL_PHOTO_SOURCES]
+        return {
+            "sources": len(names),
+            "down": down,
+            "mostly_down": len(down) * 2 > len(names),
+            # Photographs of modern events live in these libraries; when two or more of
+            # them are down the search is running on museums and government archives only.
+            "general_down": general if asked and len(general) >= min(2, len(asked)) else {},
+        }
 
     def providers(self) -> list[dict[str, str]]:
         active = [name for name, _ in self.image_sources]
@@ -338,7 +413,9 @@ class Sourcing:
                 rows.append({"provider": name, "status": "unavailable", "note": note})
         return rows
 
-    async def _search_images(self, query: str) -> tuple[list[dict[str, Any]], list[str]]:
+    async def _search_images(
+        self, query: str, skip: frozenset[str] | set[str] = frozenset()
+    ) -> tuple[list[dict[str, Any]], list[str]]:
         async def one(name: str, connector: Any) -> tuple[str, list[ArchivalCandidate] | None]:
             cached = self.cache.get((name, query))
             if cached and cached[0] > time.monotonic():
@@ -354,7 +431,9 @@ class Sourcing:
             self.cache[(name, query)] = (time.monotonic() + CACHE_SECONDS, found)
             return name, found
 
-        results = await asyncio.gather(*(one(n, c) for n, c in self.image_sources))
+        results = await asyncio.gather(
+            *(one(n, c) for n, c in self.image_sources if n not in skip)
+        )
         found: list[dict[str, Any]] = []
         down: list[str] = []
         for name, candidates in results:
@@ -393,7 +472,9 @@ class Sourcing:
         found: list[dict[str, Any]] = []
         down: list[str] = []
         for source in self.video_sources:
-            name = getattr(source, "name", "video")
+            # Film and stills of one archive are separate services with separate limits:
+            # a failing video search must not rest the picture search of the same name.
+            name = f"{getattr(source, 'name', 'video')}_video"
             if self._cooling_down(name):
                 down.append(name)
                 continue
@@ -442,6 +523,17 @@ class Sourcing:
         policy = {**DEFAULT_POLICY, **(policy or {})}
         sentence = need["need"]
         subject = str(need.get("subject") or "")
+        film = need.get("film_subject") or {}
+        film_anchors = anchors(film)
+        period_hint = need.get("period_year")
+        # A painting cannot show a modern event: the art museums are not even asked.
+        skip = (
+            frozenset(ARTWORK_PROVIDERS)
+            if period_hint and int(period_hint) >= MODERN_FROM
+            else frozenset()
+        )
+        shown_titles = set(need.get("shown_titles") or [])
+        shown_hashes = list(need.get("shown_hashes") or [])
         found = need.get("entities") or {}
         named = bool(
             need.get("places")
@@ -455,7 +547,7 @@ class Sourcing:
         unavailable: set[str] = set()
         searches: list[dict[str, Any]] = []
         for query in need["queries"]:
-            images, down = await self._search_images(query)
+            images, down = await self._search_images(query, skip)
             videos, vdown = (
                 await self._search_video(query) if need.get("wants_footage") else ([], [])
             )
@@ -474,8 +566,8 @@ class Sourcing:
                 for c in considered
                 if not rights_gate(c, policy)
                 and (
-                    self._text(c, sentence) > 0
-                    or (subject and subject_match(subject, c["record"]) > 0)
+                    self._about(film, subject, c["record"])[0] > 0
+                    or self._text(c, sentence) >= UNANCHORED_TEXT_RELEVANCE
                 )
             ]
             if len(usable) >= 6:
@@ -508,6 +600,26 @@ class Sourcing:
                 reason = "Replaced at the reviewer's request."
             if not reason and candidate["asset_id"] in used:
                 reason = "Already shown earlier in this documentary."
+            if not reason and title_key(candidate["title"]) in shown_titles:
+                reason = "The same picture was already shown, from another archive."
+            flagged = "" if reason else unsafe_title(candidate, sentence, " ".join(film_anchors))
+            if flagged:
+                reason = (
+                    f"The record's title contains “{flagged}”, which the narration does not "
+                    "say: unrelated or offensive material is never put on screen."
+                )
+            years = record_years(candidate["record"])
+            if (
+                not reason
+                and period
+                and int(period) >= MODERN_FROM
+                and years
+                and max(years) < int(period) - ERA_SLACK_YEARS
+                and candidate["provider"] != "user_upload"
+            ):
+                reason = (
+                    f"The record is dated {max(years)}; it cannot show events of {period}."
+                )
             if (
                 not reason
                 and need.get("identity_required")
@@ -537,8 +649,9 @@ class Sourcing:
                         f"The clip is a {talk.group(0).lower()} recording, not footage of what "
                         "the narration describes."
                     )
-            about = subject_match(subject, candidate["record"]) if subject else 0.0
+            about, anchor = self._about(film, subject, candidate["record"])
             candidate["subject_relevance"] = about
+            candidate["subject_anchor"] = anchor
             if not reason and candidate["text_relevance"] <= 0 and about <= 0:
                 reason = "The source record shares no subject words with the narration."
             if (
@@ -551,6 +664,25 @@ class Sourcing:
                 reason = (
                     f"Only {candidate['text_relevance']:.0%} of the sentence's subject words are "
                     "in the source record; too weak a match to show."
+                )
+            floor = (
+                UNANCHORED_CLIP_RELEVANCE
+                if candidate["media_kind"] == "video"
+                else UNANCHORED_TEXT_RELEVANCE
+            )
+            if (
+                not reason
+                and film_anchors
+                and about < 1.0
+                and candidate["provider"] != "user_upload"
+                and candidate["text_relevance"] < floor
+            ):
+                # No person or place of the film in the record: only a strong match with
+                # what the sentence says is shown, never a loose one.
+                reason = (
+                    "The source record names none of the film's people or places "
+                    f"({', '.join(film_anchors[:3])}) and matches only "
+                    f"{candidate['text_relevance']:.0%} of the sentence."
                 )
             if not reason and subject and about <= 0 and not named:
                 # "Labourers" alone would bring in any labourers from any century.
@@ -597,6 +729,15 @@ class Sourcing:
             if candidate.get("sha256") in {s.get("sha256") for s in selected}:
                 candidate["rejected_reason"] = "Same file as another chosen asset."
                 continue
+            if candidate["media_kind"] == "image":
+                candidate["picture_hash"] = picture_hash(candidate["path"])
+                candidate["title_key"] = title_key(candidate["title"])
+                seen_before = shown_hashes + [s.get("picture_hash", "") for s in selected]
+                if any(same_picture(candidate["picture_hash"], h) for h in seen_before):
+                    candidate["rejected_reason"] = (
+                        "The same picture was already shown, from another archive."
+                    )
+                    continue
             selected.append(candidate)
             if progress is not None:
                 progress(candidate["title"][:60])
@@ -616,6 +757,15 @@ class Sourcing:
             "searches": searches,
             "unavailable": sorted(unavailable),
         }
+
+    @staticmethod
+    def _about(film: dict[str, Any], subject: str, record: str) -> tuple[float, str]:
+        """How far the record is about the film: its people and places, not title words."""
+        if anchors(film):
+            return anchor_match(film, record)
+        if subject and subject_match(subject, record) > 0:
+            return 1.0, subject
+        return 0.0, ""
 
     @staticmethod
     def _text(candidate: dict[str, Any], sentence: str) -> float:
@@ -715,6 +865,8 @@ def default_sourcing(settings: Any) -> Sourcing:
 
     timeout = float(getattr(settings, "research_connector_timeout_seconds", 15) or 15)
     archive = FreeArchiveSearch(
+        openverse_client_id=getattr(settings, "openverse_client_id", ""),
+        openverse_client_secret=getattr(settings, "openverse_client_secret", None),
         wikimedia=WikimediaCommonsVisualConnector(timeout_seconds=timeout),
         smithsonian_api_key=settings.smithsonian_api_key,
         pixabay_api_key=settings.pixabay_api_key,

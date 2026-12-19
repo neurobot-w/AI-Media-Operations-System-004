@@ -545,6 +545,13 @@ BANNED_PHRASES = (
     "delve",
     "tapestry",
     "testament to",
+    "proof note",
+    "for the editor",
+    "note to the editor",
+    "this film will",
+    "this documentary will",
+    "this video will",
+    "display on screen",
 )
 
 # Template and meta text (from rules-drafted briefs and plans) that is never narration.
@@ -553,7 +560,11 @@ META_PATTERNS = re.compile(
     r"omit artificial suspense|documented forces shaped it|structural draft|rewrite with ai|"
     r"word allocation|narration block|editor note|b-roll|on screen:|\[(?:music|sfx|cut)|"
     r"^so: what did the evidence change|the record so far leaves this open|"
-    r"that leaves the harder part of the story still to come|a documented choice, consequence)",
+    r"that leaves the harder part of the story still to come|a documented choice, consequence|"
+    # An instruction to the writer or editor, spoken by mistake ("Detail the systemic…").
+    r"^(?:detail|display|outline|summari[sz]e|highlight|illustrate|depict|insert|overlay|"
+    r"cut to|fade to|establish|reconstruct) (?:the|a|an|how|why|what|where|on)\b|"
+    r"\bon[- ]screen\b|\b(?:display|show|put)s? .{0,60} on (?:the )?screen)",
     re.I,
 )
 

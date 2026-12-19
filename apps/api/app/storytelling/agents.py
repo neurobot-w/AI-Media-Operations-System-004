@@ -1159,6 +1159,14 @@ class DocumentaryScriptwriterAgent:
         claims = [c for c in dossier_claims if str(c.get("id")) in essential]
         # Widen the evidence: a chapter usually runs short because it ran out of claims.
         claims += [c for c in dossier_claims if str(c.get("id")) not in essential][:12]
+        if not claims:
+            # Nothing researched is left to say. Asking for more words here is how a
+            # script got fourteen blocks of invented names, dates and amounts.
+            return AgentResult(
+                ChapterNarration.model_construct(chapter_key=chapter.chapter_key, narration=[]),
+                "rules",
+                ("no_research_left_to_extend_chapter",),
+            )
         payload = {
             "configuration": config,
             "subject": brief.subject,
@@ -1193,10 +1201,20 @@ class DocumentaryScriptwriterAgent:
             )
             for block in output.narration
         ]
+        # Added length must stand on a researched claim; a block tied to none is padding.
+        unsupported = [b for b in blocks if not b.claim_ids]
+        blocks = [
+            b.model_copy(update={"text": scrub_narration(b.text)}) for b in blocks if b.claim_ids
+        ]
+        blocks = [b for b in blocks if b.text]
         return AgentResult(
             output.model_copy(update={"chapter_key": chapter.chapter_key, "narration": blocks}),
             "llm",
-            (),
+            (
+                (f"continuation_blocks_without_research_dropped:{len(unsupported)}",)
+                if unsupported
+                else ()
+            ),
             response.provider if response else None,
             response.model if response else None,
             response.input_tokens or 0 if response else 0,
@@ -1326,10 +1344,28 @@ class DocumentaryScriptwriterAgent:
         if blocks:
             output = output.model_copy(update={"narration": blocks})
         craft_notes = script_craft_warnings(" ".join(block.text for block in blocks))
+        invented = unsupported_names(
+            " ".join(block.text for block in blocks),
+            " ".join(
+                [
+                    json.dumps(payload["supporting_claims"], default=str),
+                    brief.subject,
+                    brief.central_question,
+                    " ".join(brief.key_figures),
+                    " ".join(brief.institutions),
+                    str(config.get("title") or "") if isinstance(config, dict) else "",
+                ]
+            ),
+        )
         return AgentResult(
             output,
             "llm",
             (
+                *(
+                    (f"names_not_in_research:{', '.join(invented[:8])}"[:300],)
+                    if invented
+                    else ()
+                ),
                 *((f"narration_blocks_without_claim_links:{unlinked}",) if unlinked else ()),
                 *((f"stock_or_template_lines_removed:{scrubbed}",) if scrubbed else ()),
                 *(f"craft:{note}"[:200] for note in craft_notes[:5]),
@@ -1376,6 +1412,23 @@ def _as_question(text: str) -> str:
 
 
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+(?=[\"'\u201c(]?[A-Z0-9])")
+
+
+def unsupported_names(narration: str, research: str) -> list[str]:
+    """Proper names the narration says that the research never mentions.
+
+    A surname the research does contain counts as supported (a first name may differ in
+    spelling); anything else is listed for the reviewer and the integrity check.
+    """
+    from app.sections.subject import clean_names
+
+    known = set(re.findall(r"[a-z]+", research.casefold()))
+    out: list[str] = []
+    for name in clean_names(narration):
+        parts = [w for w in re.findall(r"[a-z]+", name.casefold()) if len(w) > 2]
+        if parts and parts[-1] not in known and name not in out:
+            out.append(name)
+    return out
 
 
 def scrub_narration(text: str) -> str:

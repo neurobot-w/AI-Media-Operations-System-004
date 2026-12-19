@@ -215,6 +215,16 @@ class PrelingerVideoSearch(ArchiveOrgVideoSearch):
     free = (*_FREE_LICENCES, "licenses/publicdomain")
 
 
+class CommonsApiError(httpx.HTTPError):
+    """An error Commons returned in the body of an answered request."""
+
+    def __init__(self, message: str, code: str) -> None:
+        super().__init__(message)
+        self.code = code
+        # Throttling codes rest the source like an HTTP 429 would.
+        self.throttled = code in {"ratelimited", "maxlag", "readonly", "internal_api_error"}
+
+
 class CommonsVideoSearch:
     name = "wikimedia_commons"
     endpoint = "https://commons.wikimedia.org/w/api.php"
@@ -242,7 +252,10 @@ class CommonsVideoSearch:
             response.raise_for_status()
             payload = response.json()
         if "error" in payload:
-            raise httpx.HTTPError(str(payload["error"].get("code") or "commons error"))
+            # Commons reports throttling inside a 200 answer; say which error it was so
+            # the search can rest this source instead of logging a bare "HTTPError".
+            code = str(payload["error"].get("code") or "commons error")
+            raise CommonsApiError(f"Wikimedia Commons video search refused: {code}", code)
         output: list[ClipCandidate] = []
         for page in ((payload.get("query") or {}).get("pages") or {}).values():
             info = (page.get("imageinfo") or [{}])[0]

@@ -339,7 +339,9 @@ def prepare_photo(path: str | Path, box: tuple[int, int]) -> Image.Image | None:
         return None
     image = ImageOps.autocontrast(image, cutoff=1)
     image = ImageEnhance.Contrast(image).enhance(1.2)
-    image = ImageOps.fit(image, box, Image.LANCZOS, centering=(0.5, 0.35))
+    # A standing portrait cropped to a wide frame keeps the head, not the waistcoat.
+    tall = image.height > image.width * 1.15
+    image = ImageOps.fit(image, box, Image.LANCZOS, centering=(0.5, 0.14 if tall else 0.35))
     return ImageOps.colorize(image, black=(9, 12, 20), white=(240, 236, 224), mid=(112, 122, 136))
 
 
@@ -1165,6 +1167,12 @@ _OWN_CAMERA = {
     "terrain": "none",
     "crowd": "push",
     "blocks": "pull",
+    "network": "none",
+    "versions": "none",
+    "countdown": "none",
+    "redacted": "none",
+    "annotated": "none",
+    "atmosphere": "none",
 }
 
 
@@ -1178,8 +1186,10 @@ def beat_events(beat: dict[str, Any]) -> list[dict[str, Any]]:
     seconds = float(beat.get("seconds") or TARGET_BEAT_SECONDS)
     events: list[dict[str, Any]] = []
     transition = str(beat.get("transition") or "cut")
-    if transition.startswith("whip") or transition == "zoom":
+    if transition.startswith(("whip", "push")) or transition in {"zoom", "wipe"}:
         events.append({"t": 0.0, "sfx": "whoosh"})
+    elif transition in {"dip_black", "iris"}:
+        events.append({"t": 0.0, "sfx": "sub_drop"})
     elif transition == "leak":
         events.append({"t": 0.0, "sfx": "swell"})
     if kind == "chapter":
@@ -1212,7 +1222,7 @@ def beat_events(beat: dict[str, Any]) -> list[dict[str, Any]]:
         events += [{"t": round(1.8 + i * 0.9, 2), "sfx": "ping"} for i in range(min(count, 4))]
     elif kind == "dateflip":
         count = len(str(beat.get("value") or ""))
-        events += [{"t": round(0.25 + i * 0.08, 2), "sfx": "tick"} for i in range(min(count, 8))]
+        events += [{"t": round(0.25 + i * 0.08, 2), "sfx": "flip"} for i in range(min(count, 8))]
         events.append({"t": round(0.7 + count * 0.08, 2), "sfx": "hit"})
     elif kind == "crowd":
         events += [{"t": round(0.15 + i * 0.28, 2), "sfx": "tick"} for i in range(4)]
@@ -1221,6 +1231,33 @@ def beat_events(beat: dict[str, Any]) -> list[dict[str, Any]]:
         events += [{"t": 0.0, "sfx": "swell"}, {"t": 1.0, "sfx": "ping"}]
     elif kind == "blocks":
         events += [{"t": 0.2, "sfx": "ticker"}, {"t": 1.2, "sfx": "hit"}]
+    elif kind == "network":
+        count = len(beat.get("nodes") or [])
+        events += [{"t": round(0.15 + i * 0.3, 2), "sfx": "ping"} for i in range(min(count, 5))]
+        events.append({"t": round(0.5 + 0.35 * max(count - 1, 1) + 0.6, 2), "sfx": "hit"})
+    elif kind == "versions":
+        events += [{"t": 0.15, "sfx": "paper"}, {"t": 1.05, "sfx": "paper"},
+                   {"t": 1.5, "sfx": "pen"}]  # fmt: skip
+    elif kind == "countdown":
+        from app.visual import cinema
+
+        ticks = cinema.countdown_ticks(beat)
+        events += [{"t": at, "sfx": "flip"} for at in ticks]
+        events.append({"t": round((ticks[-1] if ticks else 1.0) + 0.1, 2), "sfx": "thud"})
+    elif kind == "redacted":
+        events += [{"t": 0.05, "sfx": "paper"}, {"t": 0.3, "sfx": "pen"},
+                   {"t": 0.62, "sfx": "pen"}, {"t": 1.2, "sfx": "keys"}]  # fmt: skip
+    elif kind == "annotated":
+        events.append({"t": 0.15, "sfx": "shutter"})
+        events += [{"t": round(0.9 + i * 0.9, 2), "sfx": "ping"}
+                   for i in range(len(beat.get("notes") or []))]  # fmt: skip
+    elif kind == "atmosphere":
+        events.append({"t": 0.0, "sfx": "drone"})
+    elif kind == "statement":
+        events.append({"t": 0.2, "sfx": "thud"})
+    if beat.get("riser") and seconds > 2.2:
+        # The breath before a chapter turn: ends exactly on the cut out of this beat.
+        events.append({"t": round(seconds - 2.0, 2), "sfx": "riser"})
     return [e for e in events if e["t"] < seconds]
 
 
@@ -1276,7 +1313,10 @@ def render_frame(
     kind = str(beat.get("kind"))
     number = int(beat.get("_index") or 0)
     frame = _card_ground(scene, beat) if kind in _CARD_KINDS else scene.base.copy()
-    if kind not in {"map", "parallax", "still", "globe", "terrain", "footage"}:
+    if kind not in {
+        "map", "parallax", "still", "globe", "terrain", "footage", "annotated", "atmosphere",
+        "redacted",
+    }:  # fmt: skip
         _dust(_Pen(frame), 3, t + index * 0.01)
     if kind == "footage":
         _draw_footage(scene, frame, beat, t)
@@ -1288,8 +1328,16 @@ def render_frame(
         from app.visual import scenery
 
         scenery.DRAW[kind](scene, frame, beat, t)
+    elif kind in {"network", "versions", "countdown", "redacted", "annotated", "atmosphere"}:
+        from app.visual import cinema
+
+        cinema.DRAW[kind](scene, frame, {**beat, "seconds": seconds}, t)
     else:
         _DRAW.get(kind, _draw_statement)(scene, frame, beat, t)
+    if beat.get("particles"):
+        from app.visual import cinema
+
+        cinema.particles(frame, number + 1, t)
     if look.callouts and kind in {"photo", "parallax"} and beat.get("callout"):
         from app.visual import motion
 
@@ -1304,14 +1352,27 @@ def render_frame(
     move = _OWN_CAMERA.get(kind) or _MOVES[number % len(_MOVES)]
     if look.camera_still(number) and kind not in _OWN_CAMERA:
         move = "none"
-    frame = _camera_move(frame, move, t / max(seconds, 0.1), max(look.max_zoom - 1.0, 0.0))
+    camera = beat.get("camera")
+    if isinstance(camera, dict) and camera.get("start") and camera.get("end"):
+        # A keyframed move from the scene plan replaces the generic one.
+        from app.visual import cinema
+
+        frame = cinema.apply_camera(frame, camera, t / max(seconds, 0.1), t, number)
+    else:
+        frame = _camera_move(
+            frame, move, t / max(seconds, 0.1), max(look.max_zoom - 1.0, 0.0)
+        )
     # Pinned to the screen, not the picture, so camera moves never crop it.
     if scene.tag and look.corner_tag:
         pen = _Pen(frame)
         pen.rectangle((40, 32, 43, 44), fill=RED)
         pen.text((50, 30), _spaced(scene.tag)[:60], font=_font(_MONO, 13), fill=DIM)
     transition = str(beat.get("transition") or "cut")
-    span = DISSOLVE_SECONDS if transition == "dissolve" else TRANSITION_SECONDS
+    span = float(beat.get("transition_seconds") or 0) or (
+        DISSOLVE_SECONDS
+        if transition in {"dissolve", "dip_black", "dip_white", "iris"}
+        else TRANSITION_SECONDS
+    )
     if t < span and transition != "cut":
         frame = _transition(frame, previous or scene.base, transition, t / span)
     return _finish(frame, index, look)
@@ -1342,6 +1403,10 @@ def _transition(
         shift = int((p - 0.5) * WIDTH * 0.8)
         moved = ImageChops.offset(leak, shift, 0)
         return ImageChops.add(frame, ImageEnhance.Brightness(moved).enhance(energy * 0.9))
+    from app.visual import cinema
+
+    if kind in cinema.TRANSITIONS:
+        return cinema.transition(frame, previous, kind, progress)
     return frame
 
 
@@ -1550,12 +1615,21 @@ def _figure_label(sentence: str, figure: str) -> str:
     return " ".join(words[-2:]) or "total"
 
 
+_ABBREVIATION = re.compile(r"\b(Mr|Mrs|Ms|Dr|St|Gen|Col|Lt|Sgt|Prof|Jr|Sr|vs|No|Mt|Ft)\.$")
+
+
 def _sentences(text: str) -> list[str]:
-    return [
-        s.strip()
-        for s in re.split(r"(?<=[.!?][\"\u201d])\s+|(?<=[.!?])\s+", text.strip())
-        if s.strip()
-    ]
+    out: list[str] = []
+    for piece in re.split(r"(?<=[.!?][\"\u201d])\s+|(?<=[.!?])\s+", text.strip()):
+        piece = piece.strip()
+        if not piece:
+            continue
+        # "the St." is not the end of a sentence; "Francis Dam stood…" is not a new one.
+        if out and _ABBREVIATION.search(out[-1]):
+            out[-1] = f"{out[-1]} {piece}"
+        else:
+            out.append(piece)
+    return out
 
 
 _GRIEF = re.compile(
@@ -1702,7 +1776,53 @@ def plan_beats(
     names_seen: list[str] = []
     total_words = max(sum(len(x.split()) for x in sentences), 1)
     hold_words = total_words * MAX_HOLD_SECONDS / budget
-    held = {"still", "parallax", "photo", "footage", "map", "terrain", "crowd"}
+    held = {
+        "still", "parallax", "photo", "footage", "map", "terrain", "crowd", "annotated",
+        "atmosphere", "redacted", "network",
+    }  # fmt: skip
+    from app.sections.subject import clean_names
+    from app.visual import cinema
+
+    def often(kind: str, scene_limit: int = 1, film_limit: int = 4) -> bool:
+        return (
+            signature_count.get(kind, 0) < scene_limit
+            and shown.get(f"kind:{kind}", 0) < film_limit
+        )
+
+    def count(kind: str) -> None:
+        signature_count[kind] = signature_count.get(kind, 0) + 1
+        shown[f"kind:{kind}"] = shown.get(f"kind:{kind}", 0) + 1
+
+    def drawn_place(sentence: str) -> dict[str, Any]:
+        """A lit, drawn place for a sentence no picture exists for (never a text card)."""
+        last = ""
+        if "place:last" in shown:
+            last = cinema.PLACES[shown["place:last"] % len(cinema.PLACES)]
+        place = cinema.place_for(sentence, avoid=last)
+        shown["place:last"] = cinema.PLACES.index(place)
+        shown["place:count"] = shown.get("place:count", 0) + 1
+        return {"kind": "atmosphere", "place": place, "seed": shown["place:count"]}
+
+    def no_picture(sentence: str, names: list[str]) -> dict[str, Any]:
+        """What to show when nothing real exists: a diagram, a struck-out page, a drawn
+        place; a typed line only for a short sentence and never twice running."""
+        recent = [b["kind"] for b in beats[-3:]]
+        record = cinema.redacted_from(sentence, _keyword(sentence))
+        if record and "redacted" not in recent and often("redacted", 1, 6):
+            count("redacted")
+            record["seed"] = shown.get("kind:redacted", 0)
+            return record
+        if (
+            len(sentence) <= 90
+            and not {"statement", "name"} & set(recent)
+            and signature_count.get("text", 0) < 1
+        ):
+            signature_count["text"] = signature_count.get("text", 0) + 1
+            if names and first_time(f"name:{names[0]}"):
+                return {"kind": "name", "text": names[0], "label": title[:60]}
+            return {"kind": "statement", "text": sentence, "highlight": _keyword(sentence)}
+        return drawn_place(sentence)
+
     used_images = 0
     mapped: set[str] = set()
     documents = 0
@@ -1753,6 +1873,26 @@ def plan_beats(
             else:
                 beat = {"kind": "quote", "text": text, "highlight": tail, "label": "On the record"}
             documents += 1
+        elif (found_versions := cinema.versions_from(sentence)) and often("versions", 1, 4):
+            beat = found_versions
+            count("versions")
+        elif (
+            len(linked := cinema.linked_names(sentence, clean_names(sentence))) >= 2
+            and often("network", 1, 4)
+            and first_time("network:" + "|".join(sorted(linked)))
+        ):
+            beat = cinema.network_from(sentence, linked, []) or {}
+            beat["particles"] = True
+            count("network")
+        elif (
+            (span := cinema.countdown_from(sentence))
+            and not date
+            and often("countdown", 1, 4)
+            and first_time(f"span:{span['value']}{span['unit']}")
+        ):
+            beat = span
+            beat["particles"] = True
+            count("countdown")
         elif len(places) >= 2 or (places and len(mapped) >= 1 and not figure):
             route = places[:4]
             mapped.update(p["name"] for p in route)
@@ -1813,7 +1953,8 @@ def plan_beats(
                 "value": figure.group(0).strip(),
                 "label": " ".join(label.strip(" ,.").split()[:8]),
             }
-        elif places:
+        elif places and not (images and used_images == 0):
+            # A real picture chosen for this sentence is shown before any map of it.
             mapped.update(p["name"] for p in places[:1])
             beat = {"kind": "map", "places": places[:1], "label": places[0]["name"]}
         elif (
@@ -1823,7 +1964,11 @@ def plan_beats(
             and first_time("timeline:" + "|".join(d["date"] for d in dated[-5:]))
         ):
             beat = {"kind": "timeline", "events": dated[-5:]}
-        elif date and first_time(f"year:{date.group(0)[-4:]}"):
+        elif (
+            date
+            and not (images and used_images == 0)
+            and first_time(f"year:{date.group(0)[-4:]}")
+        ):
             year = _YEAR.search(date.group(0))
             beat = {
                 "kind": "year",
@@ -1844,6 +1989,15 @@ def plan_beats(
                     "labels": [labels[at + k] if at + k < len(labels) else "" for k in range(2)],
                 }
                 used_images += 1
+            elif at % 3 == 1 and cinema.notes_from_label(label) and often("annotated", 1, 8):
+                # A real picture with labels read from its own record, on leader lines.
+                beat = {
+                    "kind": "annotated",
+                    "images": [images[at]],
+                    "labels": [label],
+                    "notes": cinema.notes_from_label(label),
+                }
+                count("annotated")
             elif at % 3 == 2:
                 beat = {"kind": "parallax", "images": [images[at]], "labels": [label]}
                 if treatment == "callout" and label:
@@ -1856,13 +2010,8 @@ def plan_beats(
             beats[-1]["_w"] += words
             beats[-1]["_s"] = f"{beats[-1].get('_s', '')} {sentence}".strip()
             continue
-        elif names and first_time(f"name:{names[0]}"):
-            beat = {"kind": "name", "text": names[0], "label": title[:60]}
-        elif len(sentence) <= 170:
-            beat = {"kind": "statement", "text": sentence, "highlight": _keyword(sentence)}
         else:
-            head = re.split(r"(?<=[,;:])\s+", sentence, maxsplit=1)[0]
-            beat = {"kind": "statement", "text": head[:150], "highlight": _keyword(head)}
+            beat = no_picture(sentence, names)
         beat["_w"] = words
         beat["_s"] = sentence
         beats.append(beat)
@@ -1885,7 +2034,7 @@ def plan_beats(
     for index, beat in enumerate(beats):
         if used_images >= len(images):
             break
-        if beat["kind"] in {"statement", "name"}:
+        if beat["kind"] in {"statement", "name", "atmosphere"}:
             beats[index] = {
                 "kind": "still",
                 "images": [images[used_images]],
@@ -1941,10 +2090,13 @@ def plan_beats(
                         "highlight": beat.get("highlight") or "",
                         "label": beat.get("source") or "On the record",
                     }
-                elif beat["kind"] != "statement" and spoken and len(spoken) <= 170:
-                    extra = {"kind": "statement", "text": spoken, "highlight": _keyword(spoken)}
-                elif person:
+                elif beat["kind"] != "atmosphere" and spoken:
+                    # A drawn place carries the rest of the sentence, not the sentence
+                    # typed out again.
+                    extra = drawn_place(spoken)
+                elif person and signature_count.get("text", 0) < 1:
                     used_names.add(person)
+                    signature_count["text"] = signature_count.get("text", 0) + 1
                     extra = {"kind": "name", "text": person, "label": title[:60]}
                 else:
                     beat["_w"] = half * 2
@@ -1975,6 +2127,14 @@ def plan_beats(
         elif kind in {"photo", "parallax"}:
             beat["transition"] = "leak" if number % 2 else "whip_left"
         elif kind == "number":
+            beat["transition"] = "cut"
+        elif kind in {"atmosphere", "annotated"}:
+            beat["transition"] = "dissolve"
+        elif kind == "redacted":
+            beat["transition"] = "push_up"
+        elif kind in {"network", "versions"}:
+            beat["transition"] = "wipe"
+        elif kind == "countdown":
             beat["transition"] = "cut"
         else:
             beat["transition"] = cycle[number % len(cycle)]

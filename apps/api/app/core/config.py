@@ -92,6 +92,10 @@ class Settings(BaseSettings):
     # are never included in connector status, persisted query parameters, or application logs.
     openalex_api_key: SecretStr = Field(default_factory=lambda: SecretStr(""))
     smithsonian_api_key: SecretStr = Field(default_factory=lambda: SecretStr(""))
+    # Openverse rate-limits anonymous calls per address; a free registered client
+    # (https://api.openverse.org/v1/#tag/auth) gets its own allowance. Blank = anonymous.
+    openverse_client_id: str = ""
+    openverse_client_secret: SecretStr = Field(default_factory=lambda: SecretStr(""))
     # Pixabay photos and stock film for the visual autopilot (free key, Pixabay Content
     # License). Blank leaves Pixabay off.
     pixabay_api_key: SecretStr = Field(default_factory=lambda: SecretStr(""))

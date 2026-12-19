@@ -96,6 +96,11 @@ def snapshot(
         "shown": dict(memory.get("shown") or {}),
         "used_assets": sorted(set(memory.get("used_assets") or [])),
         "last_3d_template": memory.get("last_3d_template"),
+        "shown_titles": list(dict.fromkeys(memory.get("shown_titles") or []))[-400:],
+        "shown_hashes": list(dict.fromkeys(memory.get("shown_hashes") or []))[-400:],
+        "device_counts": dict(memory.get("device_counts") or {}),
+        "shot_count": int(memory.get("shot_count") or 0),
+        "last_chapter": memory.get("last_chapter"),
         "assets_in_section": [a["asset_id"] for a in assets if a.get("selected")],
         "unresolved": (
             ["A sentence is in progress: the next section opens on a straight cut."]

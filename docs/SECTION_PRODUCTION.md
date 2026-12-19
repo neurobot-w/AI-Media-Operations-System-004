@@ -146,6 +146,78 @@ approved. Approved versions and the final film are never removed.
   count cannot be approved, even when acknowledged. A second Start of the same script within ten
   minutes returns the production already made.
 
+## Cinematic direction (Creative Director, scene plan, repair)
+
+**Film subject.** `sections/subject.py` works out who and what the film is about from
+the script (names the script repeats, places it names, the years it states). Every
+picture search starts from those anchors; a record counts as "about the film" only if
+it names a film person, organisation or place. Title words are never searched on their
+own.
+
+**Film brief.** `sections/director.film_brief` records how the film is directed, and the
+basis of every setting:
+
+| Basis | Meaning |
+|---|---|
+| OBSERVED | measured on the saved reference by Reference Intelligence |
+| INFERRED | worked out from the script, or read from the reference's contact sheet |
+| DEFAULT | a house value; not measured |
+| EDITED | set by a person for this film |
+
+The reference is the profile chosen for the production, else the default approved
+profile, else the most recent approved one, else house defaults. It is read from the
+database; nothing is uploaded or downloaded again.
+
+**Per-shot direction.** `director.direct` gives each shot an intent, the reason for its
+treatment, a camera move with keyframes and easing, and a transition with its reason.
+It is rule-based: no model call, same plan on every render. The profile's share of
+static shots and its mix of cuts are honoured; a flourish the reference does not use is
+limited to about one cut in six.
+
+**Scene plan.** Every shot is validated as a `SceneSpec` (Pydantic, `sections/scene_spec.py`):
+whole frames, shots tile the section with no gap, a transition is shorter than its shot,
+sound cues land inside their shot, a picture shot has an asset. An invalid plan fails
+the section (`scene_spec_invalid`, cannot be acknowledged).
+
+**Visual vocabulary.** Besides pictures, clips, maps, figures and 3D:
+
+| Kind | Used when |
+|---|---|
+| `network` | a sentence connects two or more named people or bodies |
+| `versions` | a sentence sets one account against another |
+| `countdown` | a sentence states a span of time |
+| `redacted` | a sentence is about a record; drawn page, labelled an illustration |
+| `annotated` | a verified picture whose source record names what is in it |
+| `atmosphere` | nothing real exists to show: a drawn, lit place with floating dust |
+
+A sentence with no picture becomes a diagram or a drawn place, not its own words on a
+card. At most one short statement or name card per scene.
+
+**Repair.** Before rendering, the plan is repaired at the shot at fault (a text card
+over the limit, a device four times in a row) and the repair is listed in the Quality
+tab. After rendering, a finding that has a known fix carries a **Repair** button that
+re-makes only that section with the matching request. There is no unattended
+re-render loop.
+
+**QA states.** Each report has one state: `PASS`, `WARNING`, `NEEDS_REPAIR` (every
+failure has a repair), `BLOCKED` (a failure without one), `HUMAN_REVIEW_REQUIRED`
+(nothing fails, but identity or script facts need a person).
+
+**Hard gate additions.** `too_much_text` (words on screen for more than 40 % of a
+section), `scene_spec_invalid`, `text_dominates_film` (more than 40 % of the film's
+shots are text). `one_device_dominates` (one treatment above 60 % of shots) fails but
+can be acknowledged.
+
+**Script gate.** A script version whose integrity check is blocked, or with no block
+tied to research, is refused (HTTP 409). The studio then offers "Produce it anyway";
+every section of such a film carries the `script_not_verified` warning.
+
+**Sound.** Narration takes are compressed 3:1 before the mix so the loudness target can
+be reached. New effects: `flip`, `pen`, `thud`, `riser`, `drone`, `stamp`. Music cues
+carry a state (`opening`, `build`, `tension`, `turn`, `release`, `close`, `silence`).
+
+**3D.** New Blender templates: `institution`, `archive`, `network`.
+
 ## Worker and diagnostics
 
 The section worker runs inside the API process (`SECTIONS_WORKER_ENABLED`, on by default outside

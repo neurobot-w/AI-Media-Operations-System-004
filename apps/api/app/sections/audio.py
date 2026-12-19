@@ -42,6 +42,21 @@ AMBIENCE = {
 }
 
 
+MUSIC_STATES = ("opening", "build", "tension", "turn", "release", "close", "silence")
+
+
+def music_state(mood: str, first: int, last: int, total: int) -> str:
+    """Where a cue sits in the film's arc: what the music is doing, not just its colour."""
+    if mood == "none":
+        return "silence"
+    if first == 0:
+        return "opening"
+    if total and last >= total - 1:
+        return "close"
+    return {"tension": "tension", "pulse": "build", "reveal": "turn", "solemn": "release",
+            "warm": "release"}.get(mood, "build")  # fmt: skip
+
+
 def plan_music(
     script: list[dict[str, Any]], *, palette: dict[str, str] | None = None
 ) -> list[dict[str, Any]]:
@@ -103,6 +118,7 @@ def plan_music(
             {
                 "cue_id": f"M{number + 1:02d}",
                 "mood": mood,
+                "state": music_state(mood, first, last, len(script)),
                 "purpose": PURPOSE.get(mood, PURPOSE["ambient"]),
                 "first_sentence": first,
                 "last_sentence": last,

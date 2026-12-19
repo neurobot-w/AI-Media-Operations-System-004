@@ -23,15 +23,16 @@ import numpy as np
 RATE = 32000
 SFX_NAMES = (
     "whoosh", "swell", "sub_drop", "paper", "marker", "keys", "ticker", "hit", "tick",
-    "ping", "shutter",
+    "ping", "shutter", "flip", "pen", "thud", "riser", "drone", "stamp",
 )  # fmt: skip
 # How loud each effect sits against a narrator mastered to about -14 LUFS.
 SFX_GAIN = {
     "whoosh": 0.16, "swell": 0.20, "sub_drop": 0.42, "paper": 0.13, "marker": 0.07,
     "keys": 0.09, "ticker": 0.07, "hit": 0.34, "tick": 0.10, "ping": 0.10, "shutter": 0.12,
+    "flip": 0.12, "pen": 0.09, "thud": 0.26, "riser": 0.17, "drone": 0.15, "stamp": 0.24,
 }  # fmt: skip
 # Effects that are meant to come in quick runs (counters, typing, map points).
-_RAPID = {"tick", "ping", "keys", "ticker", "marker"}
+_RAPID = {"tick", "ping", "keys", "ticker", "marker", "flip", "pen"}
 BED_GAIN = 0.11
 BED_DUCKED = 0.42  # share of the bed left under the narrator
 MOODS = ("ambient", "tension", "pulse", "reveal", "warm", "solemn")
@@ -98,7 +99,7 @@ def effect_variant(name: str, variant: int) -> np.ndarray:
     return np.interp(at, np.arange(len(base), dtype=np.float32), base).astype(np.float32)
 
 
-@lru_cache(maxsize=16)
+@lru_cache(maxsize=32)
 def effect(name: str) -> np.ndarray:
     """One effect as mono float samples, peak-normalised."""
     if name == "whoosh":
@@ -167,6 +168,49 @@ def effect(name: str) -> np.ndarray:
         out = np.zeros(int(0.2 * RATE), dtype=np.float32)
         _place(out, _click(10, 0.035, 900), 0.0)
         _place(out, _click(11, 0.045, 700), 0.075, 0.8)
+        return _norm(out)
+    if name == "flip":
+        # A split-flap tile: a soft clack, then the tile settling.
+        out = np.zeros(int(0.16 * RATE), dtype=np.float32)
+        _place(out, _click(12, 0.03, 520), 0.0)
+        _place(out, _click(13, 0.02, 2600), 0.012, 0.35)
+        _place(out, _click(14, 0.03, 380), 0.07, 0.4)
+        return _norm(out)
+    if name == "pen":
+        # One firm stroke of a felt pen across paper.
+        seconds = 0.42
+        t = _t(seconds)
+        envelope = np.minimum(t / 0.03, 1.0) * np.minimum((seconds - t) / 0.05, 1.0)
+        grit = 0.75 + 0.25 * np.sin(2 * np.pi * 55 * t)
+        return _norm(_band(_noise(seconds, 15), 900, 4200) * envelope * grit)
+    if name == "thud":
+        # A low, dry impact: weight under a line without the click of a "hit".
+        seconds = 0.9
+        t = _t(seconds)
+        out = _sweep(seconds, 68, 36) * np.exp(-t * 5.5) * np.minimum(t / 0.006, 1.0)
+        out += _band(_noise(seconds, 16), 80, 400) * np.exp(-t * 18) * 0.35
+        return _norm(out)
+    if name == "riser":
+        # Two seconds of rising air and tone that stops dead: the breath before a turn.
+        seconds = 2.0
+        t = _t(seconds)
+        rise = (t / seconds) ** 2.4
+        air = _band(_noise(seconds, 17), 500, 7000) * rise
+        tone = _sweep(seconds, 180, 620) * rise * 0.5
+        return _norm((air + tone) * np.minimum((seconds - t) / 0.015, 1.0))
+    if name == "drone":
+        # Room tone that swells and settles under a drawn place.
+        seconds = 3.2
+        t = _t(seconds)
+        envelope = np.sin(np.pi * t / seconds) ** 1.5
+        tone = np.sin(2 * np.pi * 55 * t) + 0.5 * np.sin(2 * np.pi * 82.5 * t + 0.4)
+        air = _band(_noise(seconds, 18), 120, 900) * 0.6
+        return _norm((tone * (0.8 + 0.2 * np.sin(2 * np.pi * 0.7 * t)) + air) * envelope)
+    if name == "stamp":
+        seconds = 0.5
+        t = _t(seconds)
+        out = _sweep(seconds, 140, 60) * np.exp(-t * 16)
+        out += _band(_noise(seconds, 19), 600, 5000) * np.exp(-t * 55) * 0.8
         return _norm(out)
     raise KeyError(name)
 

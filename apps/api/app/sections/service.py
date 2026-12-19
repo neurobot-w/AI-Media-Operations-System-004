@@ -38,11 +38,20 @@ from app.models import (
     WorkerHeartbeat,
 )
 from app.sections import audio as sound
-from app.sections import continuity, handoff, materials, quality, render, storyboard
+from app.sections import (
+    continuity,
+    director,
+    handoff,
+    materials,
+    quality,
+    render,
+    storyboard,
+)
 from app.sections import script as scripts
 from app.sections.narration import RATE, NarrationTrack, Synth, read_wav, total_seconds, write_wav
 from app.sections.sourcing import DEFAULT_POLICY, Sourcing
 from app.sections.sourcing import period_year as sourcing_period
+from app.sections.subject import film_subject
 from app.storytelling.story_shape import choose_shape, genre_look
 from app.visual import blender3d, origins
 from app.visual.look import Look
@@ -378,6 +387,7 @@ class SectionService:
         voice: dict[str, Any] | None = None,
         creative_brief: dict[str, Any] | None = None,
         rights_policy: dict[str, Any] | None = None,
+        accept_unverified_script: bool = False,
     ) -> dict[str, Any]:
         if not 5.0 <= float(section_seconds) <= 120.0:
             raise SectionError("Section length must be between 5 and 120 seconds.")
@@ -387,6 +397,8 @@ class SectionService:
             raise SectionError(f"Section length must be a whole number of frames at {fps} fps.")
         async with self.database.session_factory() as session:
             script_project_id = None
+            script_brief: dict[str, Any] = {}
+            script_integrity: dict[str, Any] = {}
             if script_version_id is not None:
                 from app.models import ScriptVersion
 
@@ -405,6 +417,21 @@ class SectionService:
                     )
                 script_project_id = getattr(version, "project_id", None)
                 title = title or found_title
+                script_brief = dict(getattr(version, "narrative_brief", None) or {})
+                script_integrity = scripts.integrity_summary(
+                    getattr(version, "integrity_report", None) or {}
+                )
+                if script_integrity.get("blocked") and not accept_unverified_script:
+                    # The review film was written from an empty dossier: every block was
+                    # unsupported and the names in it were invented. That is stopped here,
+                    # before any narration is recorded.
+                    raise SectionError(
+                        "This script failed its integrity check: "
+                        f"{script_integrity['reason']} Send it back to the Script Studio for "
+                        "research, or start again and tick “Produce it anyway” to accept an "
+                        "unverified script.",
+                        409,
+                    )
             else:
                 sentences = scripts.from_text(script_text or "", title)
             # Stock lines, template text, spliced titles and repeated sentences never reach
@@ -438,6 +465,7 @@ class SectionService:
                     raise SectionError("That style profile does not exist.", 404)
                 if profile_row.status != "approved":
                     raise SectionError("Only an approved style profile can direct a production.")
+                profile_basis = "chosen for this production"
             else:
                 profile_row = (
                     await session.scalars(
@@ -446,6 +474,22 @@ class SectionService:
                         )
                     )
                 ).first()
+                profile_basis = "the default approved reference profile"
+                if profile_row is None:
+                    # No default set: the most recent approved profile still directs the
+                    # film rather than silently falling back to house settings.
+                    profile_row = (
+                        await session.scalars(
+                            select(StyleProfile)
+                            .where(StyleProfile.status == "approved")
+                            .order_by(StyleProfile.created_at.desc())
+                        )
+                    ).first()
+                    profile_basis = (
+                        "the most recent approved reference profile (no default is set)"
+                        if profile_row is not None
+                        else "no approved reference profile exists: house defaults are used"
+                    )
             from app.visual.direction import build_brief
 
             text = " ".join(s["text"] for s in sentences)
@@ -464,6 +508,25 @@ class SectionService:
             )
             brief.update(genre_look(shape))
             brief.update(creative_brief or {})
+            # Who and what the film is about: every picture search starts from these.
+            brief["film_subject"] = film_subject(
+                title, [s["text"] for s in sentences], script_brief
+            )
+            brief["reference_basis"] = profile_basis
+            # The film's direction, with the basis of every setting: measured on the saved
+            # reference, worked out from the script, a house default, or set by a person.
+            brief["film_brief"] = director.film_brief(
+                title=title or "Untitled documentary",
+                profile=dict(profile_row.profile) if profile_row else None,
+                profile_name=(
+                    f"{profile_row.name} v{profile_row.version}" if profile_row else ""
+                ),
+                reference_basis=profile_basis,
+                subject=brief["film_subject"],
+                story=shape,
+                brief=brief,
+                edited=creative_brief,
+            )
             chosen = dict(voice or {})
             if chosen.get("voice_id"):
                 chosen.setdefault("provider", "pocket")
@@ -491,6 +554,12 @@ class SectionService:
                     },
                     "script_removed": script_removed[:200],
                     "script_hash": script_hash,
+                    "script_integrity": {
+                        **script_integrity,
+                        "accepted_unverified": bool(
+                            script_integrity.get("blocked") and accept_unverified_script
+                        ),
+                    },
                     "estimated_seconds": round(words / 2.55 + 0.35 * len(sentences), 1),
                     "word_count": words,
                     "overrides": {},
@@ -1559,6 +1628,7 @@ class SectionService:
             script, timeline = list(production.script), list(production.narration_timeline)
             voice, brief = dict(production.voice), dict(production.creative_brief)
             policy, plan = dict(production.rights_policy), list(production.music_plan)
+            integrity = dict((production.memory or {}).get("script_integrity") or {})
 
         directives = storyboard.interpret(instructions, overrides)
         directives.setdefault("allow_3d", bool(brief.get("allow_3d", True)))
@@ -1568,10 +1638,30 @@ class SectionService:
             "shown": dict((previous or {}).get("shown") or {}),
             "used_assets": list((previous or {}).get("used_assets") or []),
             "last_3d_template": (previous or {}).get("last_3d_template"),
+            "shown_titles": list((previous or {}).get("shown_titles") or []),
+            "shown_hashes": list((previous or {}).get("shown_hashes") or []),
+            "device_counts": dict((previous or {}).get("device_counts") or {}),
+            "shot_count": int((previous or {}).get("shot_count") or 0),
+            "last_chapter": (previous or {}).get("last_chapter"),
         }
+        subject = dict(brief.get("film_subject") or {})
+        if not subject:
+            # Productions started before the subject was recorded work it out now.
+            subject = film_subject(title, [str(r.get("text") or "") for r in script])
         folder = self.version_folder(pid, index, version)
         await asyncio.to_thread(shutil.rmtree, folder, True)
         failures: list[dict[str, Any]] = []
+        if integrity.get("accepted_unverified"):
+            failures.append(
+                {
+                    "code": "script_not_verified", "severity": "warn", "area": "story",
+                    "message": "This script was produced although its research check did not "
+                    f"pass ({integrity.get('reason') or integrity.get('status')}). Names, "
+                    "dates and amounts in the narration may not be supported.",
+                    "fix": "Check the narration of this section against the dossier before "
+                    "approving it.",
+                }
+            )  # fmt: skip
         start, end = start_frame / fps, end_frame / fps
 
         # ---- researching: the narration decides what this window contains
@@ -1606,7 +1696,9 @@ class SectionService:
             await session.commit()
         check()
         segments = storyboard.window_segments(timeline, script, start, end)
-        needs = storyboard.requirements(segments, title=title, directives=directives, memory=memory)
+        needs = storyboard.requirements(
+            segments, title=title, directives=directives, memory=memory, subject=subject
+        )
         report("researching", 1.0)
 
         # ---- sourcing
@@ -1642,6 +1734,8 @@ class SectionService:
                     need["period_year"] = sourcing_period(
                         [str(row.get("text") or "") for row in script[: int(need["sentence"]) + 1]]
                     ) or sourcing_period([str(row.get("text") or "") for row in script])
+                    need["shown_titles"] = list(memory["shown_titles"])
+                    need["shown_hashes"] = list(memory["shown_hashes"])
                     found = await sourcing.find(
                         need=need, policy=policy, folder=self.folder(pid) / "assets",
                         used=used, exclude=exclude,
@@ -1661,6 +1755,11 @@ class SectionService:
                             }
                         )  # fmt: skip
                     used |= {c["asset_id"] for c in found["selected"]}
+                    for c in found["selected"]:
+                        if c.get("title_key"):
+                            memory["shown_titles"].append(c["title_key"])
+                        if c.get("picture_hash"):
+                            memory["shown_hashes"].append(c["picture_hash"])
                     considered += found["considered"]
                     searches.append(
                         {
@@ -1695,6 +1794,18 @@ class SectionService:
                         "message": f"Most picture sources were not answering ({down}), so "
                         "this section has fewer real pictures than it should.",
                         "fix": "Request a revision later to search again.",
+                    }
+                )  # fmt: skip
+            elif health.get("general_down"):
+                names = ", ".join(f"{k} ({v})" for k, v in health["general_down"].items())
+                failures.append(
+                    {
+                        "code": "photo_sources_down", "severity": "warn", "area": "visual",
+                        "message": "The general photograph libraries did not answer "
+                        f"({names}); only museum and government archives were searched.",
+                        "fix": "Set OPENVERSE_CLIENT_ID / OPENVERSE_CLIENT_SECRET and "
+                        "SMITHSONIAN_API_KEY on the api service so these libraries stop "
+                        "rate-limiting the shared address, then request a revision.",
                     }
                 )  # fmt: skip
         report("sourcing_assets", 1.0)

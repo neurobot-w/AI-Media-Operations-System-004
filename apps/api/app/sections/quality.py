@@ -22,7 +22,77 @@ from app.reference import analyzer
 BLOCKING = frozenset({
     "black_frames", "spoken_template_text", "frame_count",
     "rights_not_declared", "rights_incomplete", "asset_not_stored",
+    "too_much_text", "scene_spec_invalid", "text_dominates_film",
 })  # fmt: skip
+TEXT_KINDS = frozenset({"statement", "name", "quote", "versions"})
+TEXT_LIMIT = 0.4
+DEVICE_LIMIT = 0.6
+# Findings a person has to judge: no measurement can settle them.
+HUMAN = frozenset({"identity_unverified", "script_not_verified", "instruction_not_applied"})
+# What fixes each finding, as a revision request the studio can send in one click. Only
+# requests the revision parser understands are listed; a finding with none needs a person.
+REPAIRS: dict[str, dict[str, str]] = {
+    "too_much_text": {"instruction": "too much text", "scope": "storyboard"},
+    "text_heavy": {"instruction": "too much text", "scope": "storyboard"},
+    "repeated_device": {"instruction": "vary the visual treatments", "scope": "storyboard"},
+    "repeated_asset": {"instruction": "different pictures", "scope": "assets"},
+    "black_frames": {"instruction": "different pictures", "scope": "assets"},
+    "frozen_picture": {"instruction": "different pictures", "scope": "assets"},
+    "identity_unverified": {"instruction": "different pictures", "scope": "assets"},
+    "rights_incomplete": {"instruction": "different pictures", "scope": "assets"},
+    "music_masks_voice": {"instruction": "quieter music", "scope": "audio"},
+    "audio_peak": {"instruction": "fewer sound effects", "scope": "audio"},
+    "style_editorial_rhythm": {"instruction": "slower", "scope": "storyboard"},
+    "style_transition_mix": {"instruction": "straight cuts only", "scope": "storyboard"},
+}
+STATES = ("PASS", "WARNING", "NEEDS_REPAIR", "BLOCKED", "HUMAN_REVIEW_REQUIRED")
+
+
+def qa_state(findings: list[dict[str, Any]]) -> dict[str, Any]:
+    """One state for a report, and why.
+
+    BLOCKED: a failure with no automatic repair (or a hard-gate code) stands.
+    NEEDS_REPAIR: every failure has a targeted repair the studio can run.
+    HUMAN_REVIEW_REQUIRED: nothing fails, but a finding needs a person's judgement.
+    WARNING / PASS: only warnings, or nothing.
+    """
+    fails = [f for f in findings if f.get("severity") == "fail"]
+    warns = [f for f in findings if f.get("severity") == "warn"]
+    if fails:
+        unrepairable = [f["code"] for f in fails if f["code"] not in REPAIRS]
+        if unrepairable:
+            return {"state": "BLOCKED", "because": sorted(set(unrepairable))}
+        return {"state": "NEEDS_REPAIR", "because": sorted({f["code"] for f in fails})}
+    human = sorted({f["code"] for f in warns if f["code"] in HUMAN})
+    if human:
+        return {"state": "HUMAN_REVIEW_REQUIRED", "because": human}
+    if warns:
+        return {"state": "WARNING", "because": sorted({f["code"] for f in warns})}
+    return {"state": "PASS", "because": []}
+
+
+def creative_review(storyboard: dict[str, Any]) -> dict[str, Any]:
+    """Measurements of the plan a viewer would feel: text, variety, motion, sound cues."""
+    shots = storyboard.get("shots") or []
+    frames = int(storyboard.get("frames") or 0) or 1
+    by_kind: dict[str, int] = {}
+    for shot in shots:
+        by_kind[shot["kind"]] = by_kind.get(shot["kind"], 0) + int(shot["frames"])
+    text = sum(v for k, v in by_kind.items() if k in TEXT_KINDS)
+    real = sum(v for k, v in by_kind.items() if k in {"still", "photo", "parallax", "annotated",
+                                                      "footage"})  # fmt: skip
+    moves = [str((s.get("direction") or {}).get("camera") or "own") for s in shots]
+    transitions = [str(s.get("transition_in") or "cut") for s in shots]
+    top = max(by_kind.items(), key=lambda kv: kv[1], default=("", 0))
+    return {
+        "text_share": round(text / frames, 3),
+        "real_picture_share": round(real / frames, 3),
+        "distinct_treatments": len(by_kind),
+        "most_used_treatment": {"kind": top[0], "share": round(top[1] / frames, 3)},
+        "camera_moves": {m: moves.count(m) for m in sorted(set(moves))},
+        "transitions": {t: transitions.count(t) for t in sorted(set(transitions))},
+        "plan_repairs": len(storyboard.get("repairs") or []),
+    }
 
 
 def blocking(findings: list[dict[str, Any]]) -> list[str]:
@@ -32,7 +102,7 @@ def blocking(findings: list[dict[str, Any]]) -> list[str]:
     )
 
 
-def _finding(code: str, severity: str, area: str, message: str, fix: str) -> dict[str, str]:
+def _finding(code: str, severity: str, area: str, message: str, fix: str) -> dict[str, Any]:
     return {"code": code, "severity": severity, "area": area, "message": message, "fix": fix}
 
 
@@ -91,7 +161,7 @@ def check_section(
     directives: dict[str, Any],
     targets: dict[str, float],
 ) -> dict[str, Any]:
-    findings: list[dict[str, str]] = []
+    findings: list[dict[str, Any]] = []
     frames, fps = int(storyboard["frames"]), int(storyboard["fps"])
     seconds = frames / fps
     shots = storyboard["shots"]
@@ -123,14 +193,20 @@ def check_section(
             f"The picture does not move for {seen['longest_freeze_seconds']} s.",
             "Add a second picture or a graphic for that sentence.",
         ))  # fmt: skip
-    typography = sum(s["frames"] for s in shots if s["kind"] in {"statement", "name", "quote"})
-    if typography / frames > 0.4:
+    typography = sum(s["frames"] for s in shots if s["kind"] in TEXT_KINDS)
+    if typography / frames > TEXT_LIMIT:
         findings.append(_finding(
-            "text_heavy", "warn", "visual",
-            f"{typography / frames:.0%} of the section is text on a plain ground: research "
-            "found too few usable pictures.",
-            "Request a revision with “different pictures”, add a provider key (Pixabay), or "
-            "widen the rights policy.",
+            "too_much_text", "fail", "visual",
+            f"{typography / frames:.0%} of the section is words on the screen (the limit is "
+            f"{TEXT_LIMIT:.0%}); the reference film shows text cards in about one shot in ten.",
+            "Run the repair: text cards are replaced by pictures, diagrams or drawn places.",
+        ))  # fmt: skip
+    plan = storyboard.get("scene_plan") or {}
+    if plan and not plan.get("valid", True):
+        findings.append(_finding(
+            "scene_spec_invalid", "fail", "visual",
+            "The shot plan does not hold together: " + "; ".join(plan.get("problems", [])[:3]),
+            "Render the section again; if it repeats, report the plan shown in the studio.",
         ))  # fmt: skip
     kinds = [s["kind"] for s in shots]
     for number in range(len(kinds) - 3):
@@ -262,8 +338,14 @@ def check_section(
         ))  # fmt: skip
     fails = sum(1 for f in findings if f["severity"] == "fail")
     warns = sum(1 for f in findings if f["severity"] == "warn")
+    for finding in findings:
+        if finding["code"] in REPAIRS:
+            finding["repair"] = dict(REPAIRS[finding["code"]])
     return {
         "passed": fails == 0,
+        "qa": qa_state(findings),
+        "creative": creative_review(storyboard),
+        "plan_repairs": list(storyboard.get("repairs") or []),
         "blocking": blocking(findings),
         "score": max(0, 100 - fails * 25 - warns * 6),
         "fail_count": fails,
@@ -340,7 +422,7 @@ def check_final(
     *, final: Path, expected_frames: int, fps: int, sections: list[dict[str, Any]],
     targets: dict[str, float], assets: list[dict[str, Any]],
 ) -> dict[str, Any]:  # fmt: skip
-    findings: list[dict[str, str]] = []
+    findings: list[dict[str, Any]] = []
     probe = probe_video(final)
     if probe.get("frames") != expected_frames:
         findings.append(_finding(
@@ -390,18 +472,28 @@ def check_final(
             kinds[kind] = kinds.get(kind, 0) + count
     total = sum(kinds.values()) or 1
     for kind, count in kinds.items():
-        if count / total > 0.6 and total >= 8:
+        if count / total > DEVICE_LIMIT and total >= 8 and kind not in {"still", "footage"}:
             findings.append(_finding(
-                "one_device_dominates", "warn", "story",
-                f"{count / total:.0%} of all shots are “{kind}”.",
-                "Revise a few sections to vary the visual treatment.",
+                "one_device_dominates", "fail", "story",
+                f"{count / total:.0%} of all shots are “{kind}” (the limit is "
+                f"{DEVICE_LIMIT:.0%}).",
+                "Revise the sections that lean on it: ask to “vary the visual treatments”.",
             ))  # fmt: skip
+    words = sum(count for kind, count in kinds.items() if kind in TEXT_KINDS)
+    if words / total > TEXT_LIMIT and total >= 8:
+        findings.append(_finding(
+            "text_dominates_film", "fail", "story",
+            f"{words / total:.0%} of all shots are words on the screen (the limit is "
+            f"{TEXT_LIMIT:.0%}). The film cannot be approved like this.",
+            "Revise the text-heavy sections with “too much text”.",
+        ))  # fmt: skip
     unverified = [
         a["title"] for a in assets if a.get("verification_status") == "identity_unverified"
     ]
     fails = sum(1 for f in findings if f["severity"] == "fail")
     return {
         "passed": fails == 0,
+        "qa": qa_state(findings),
         "blocking": blocking(findings),
         "fail_count": fails,
         "warn_count": len(findings) - fails,

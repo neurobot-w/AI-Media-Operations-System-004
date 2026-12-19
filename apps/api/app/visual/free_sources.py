@@ -203,8 +203,20 @@ class OpenverseImagesConnector:
     """Openverse, limited to public-domain-mark and CC0 files."""
 
     endpoint = "https://api.openverse.org/v1/images/"
+    token_endpoint = "https://api.openverse.org/v1/auth_tokens/token/"
 
-    def __init__(self, *, timeout_seconds: float = 15, transport: Any | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        timeout_seconds: float = 15,
+        transport: Any | None = None,
+        client_id: str = "",
+        client_secret: str = "",
+    ) -> None:
+        # Anonymous calls share one small allowance per address, which a hosted service
+        # exhausts at once (HTTP 429). A registered client gets its own allowance.
+        self._client_id, self._client_secret = client_id.strip(), client_secret.strip()
+        self._token, self._token_until = "", 0.0
         self._client = httpx.AsyncClient(
             timeout=httpx.Timeout(timeout_seconds),
             follow_redirects=True,
@@ -212,6 +224,28 @@ class OpenverseImagesConnector:
             transport=transport,
             headers={"User-Agent": USER_AGENT},
         )
+
+    async def _bearer(self) -> dict[str, str]:
+        if not (self._client_id and self._client_secret):
+            return {}
+        import time
+
+        if self._token and time.monotonic() < self._token_until:
+            return {"Authorization": f"Bearer {self._token}"}
+        response = await self._client.post(
+            self.token_endpoint,
+            data={
+                "grant_type": "client_credentials",
+                "client_id": self._client_id,
+                "client_secret": self._client_secret,
+            },
+        )
+        response.raise_for_status()
+        body = response.json()
+        self._token = str(body.get("access_token") or "")
+        lifetime = float(body.get("expires_in") or 3600)
+        self._token_until = time.monotonic() + max(60.0, lifetime - 120)
+        return {"Authorization": f"Bearer {self._token}"} if self._token else {}
 
     async def search(self, query: str, *, limit: int = 6) -> list[ArchivalCandidate]:
         try:
@@ -223,6 +257,7 @@ class OpenverseImagesConnector:
                     "page_size": min(limit, 10),
                     "mature": "false",
                 },
+                headers=await self._bearer(),
             )
             response.raise_for_status()
             payload = response.json()
@@ -277,6 +312,8 @@ class FreeArchiveSearch:
         pixabay_api_key: SecretStr | None = None,
         timeout_seconds: float = 15,
         connectors: list[tuple[str, Any]] | None = None,
+        openverse_client_id: str = "",
+        openverse_client_secret: SecretStr | None = None,
     ) -> None:
         if connectors is not None:
             self.connectors = connectors
@@ -291,7 +328,18 @@ class FreeArchiveSearch:
                 SmithsonianOpenImagesConnector(api_key=key, timeout_seconds=timeout_seconds),
             ),
             ("nasa_images", NasaImagesConnector(timeout_seconds=timeout_seconds)),
-            ("openverse", OpenverseImagesConnector(timeout_seconds=timeout_seconds)),
+            (
+                "openverse",
+                OpenverseImagesConnector(
+                    timeout_seconds=timeout_seconds,
+                    client_id=openverse_client_id,
+                    client_secret=(
+                        openverse_client_secret.get_secret_value()
+                        if openverse_client_secret
+                        else ""
+                    ),
+                ),
+            ),
         ]
         from app.visual.museum_sources import keyless_connectors
 
