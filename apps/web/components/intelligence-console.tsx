@@ -1180,7 +1180,10 @@ const PLATFORM_LABELS: Record<string, string> = {
   mastodon: "Mastodon",
   hackernews: "Hacker News",
   lemmy: "Lemmy",
-  x: "X",
+  bing_news: "Bing News",
+  google_trends: "Google Trends",
+  youtube: "YouTube",
+  wikipedia: "Wikipedia",
 };
 
 function SocialTrending() {
@@ -1192,7 +1195,6 @@ function SocialTrending() {
   const social = useRemote(loadSocial);
   const data = social.data;
   const items = (data?.items ?? []).filter((item) => !platform || item.platform === platform);
-  const xMissing = data?.platforms.some((item) => item.platform === "x" && !item.configured);
 
   async function saveTopic(url: string, title: string, author: string) {
     setSavedUrl((current) => ({ ...current, [url]: "saving" }));
@@ -1228,7 +1230,6 @@ function SocialTrending() {
           </button>
         ))}
       </div>
-      {xMissing ? <div className="intel-info-banner"><CircleHelp size={15} /><span>X (Twitter) is not connected. X has no free search, so it needs an API bearer token saved as X_BEARER_TOKEN.</span></div> : null}
       {social.error ? <Notice message={social.error} tone="error" onDismiss={social.refresh} /> : null}
       {social.loading && !data ? <LoadingRows /> : null}
       {!social.loading && data && !items.length ? <EmptyState icon={BarChart3} title="Nothing found on these platforms" description="Try a shorter search, such as one or two words." /> : null}

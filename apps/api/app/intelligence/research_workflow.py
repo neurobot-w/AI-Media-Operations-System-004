@@ -810,6 +810,10 @@ class ResearchWorkflow:
             if url
             else f"{doc.provider}|{doc.title.casefold()}|{doc.publisher.casefold()}"
         )
+        section = str((doc.metadata or {}).get("section") or "")
+        if section and section != "lead":
+            # One encyclopedia article gives several sections; each is its own passage.
+            key = f"{key}#{section.casefold()}"
         source_hash = sha256_text(key)
         excerpt = " ".join(doc.excerpt.split())[:1600]
         if _looks_like_instruction_or_private_data(excerpt):

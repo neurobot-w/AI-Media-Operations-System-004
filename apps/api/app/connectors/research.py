@@ -461,6 +461,8 @@ class WikipediaResearchConnector(ResearchSearchProvider):
                 pages = (page.get("query") or {}).get("pages") or {}
                 for item in pages.values():
                     text = str(item.get("extract") or "")
+                    if not wikipedia_relevant(str(item.get("title") or title), text, words):
+                        continue
                     url = self._safe_url(item.get("fullurl")) or (
                         "https://en.wikipedia.org/wiki/" + title.replace(" ", "_")
                     )
@@ -499,6 +501,22 @@ _STOP = {
     "the", "and", "for", "with", "that", "this", "from", "what", "how", "why", "who",
     "does", "did", "was", "were", "are", "into", "about", "after", "case", "story",
 }
+
+
+def wikipedia_relevant(title: str, text: str, words: list[str]) -> bool:
+    """Keep an article only when it is about the query, not a namesake.
+
+    Every word of the article title appears in the query ("D. B. Cooper" for a film
+    about D. B. Cooper), or its lead shares at least two distinct query words
+    ("Jilly Cooper" shares only "Cooper" with "The Hijacker Who Vanished").
+    """
+    title_words = _query_words(title)
+    if title_words and all(word in words for word in title_words):
+        return True
+    lead = re.split(r"\n=+", text, maxsplit=1)[0].casefold()
+    stems = {word[:5] for word in words}
+    lead_stems = {word[:5] for word in re.findall(r"[a-z0-9]+", lead) if len(word) > 2}
+    return len(stems & lead_stems) >= min(2, len(stems))
 
 
 def _query_words(query: str) -> list[str]:

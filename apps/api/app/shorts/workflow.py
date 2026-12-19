@@ -18,6 +18,8 @@ the lease-based ``ShortRenderWorkerLoop``.
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -521,7 +523,7 @@ class ShortsService:
     ) -> dict[str, dict[str, Any]]:
         source_path = await self._resolve_source_sync(session, project.id)
         processor = self.processor
-        probe = processor.probe(source_path)
+        probe = await asyncio.to_thread(processor.probe, source_path)
         video = probe.get("video") or {}
         fps = float(video.get("fps") or 30)
         duration = float(video.get("duration_seconds") or 0.0)
@@ -539,7 +541,7 @@ class ShortsService:
             frames = _sample_times(window, count=5)
             if duration > 0:
                 frames = [min(t, max(0.0, duration - 0.1)) for t in frames]
-            images = _extract_samples(processor, source_path, frames)
+            images = await asyncio.to_thread(_extract_samples, processor, source_path, frames)
             measurements = [_measure(img) for img in images]
             analysis = classify(measurements)
             plan = select_adaptation(analysis)
@@ -711,7 +713,9 @@ class ShortsService:
         work_dir = (
             Path(self.settings.shorts_storage_root) / str(job.short_project_id) / label / mode
         )
-        outcome = render_vertical(
+        # FFmpeg work runs off the event loop so the API keeps answering while it renders.
+        outcome = await asyncio.to_thread(
+            render_vertical,
             self.processor,
             self.settings,
             source_path=source_path,
@@ -869,6 +873,65 @@ class ShortsService:
 
     # ------------------------------------------------------------ pipeline
 
+    async def start_pipeline(self, project_id: UUID, *, actor: str, mode: str = "clip") -> UUID:
+        """Start (or resume) the pipeline in the background and return its run id at once.
+
+        A whole-video pipeline takes minutes (transcript, discovery, vertical framing,
+        render); the request that starts it must not wait for it, or the web proxy gives
+        up after 20 s and the user sees a failure while the work is still going.
+        """
+        running = _PIPELINES.get(project_id)
+        async with self.session_factory() as session:
+            project = await session.get(ShortFormProject, project_id)
+            if project is None:
+                raise ShortsWorkflowError(
+                    "Short-form project not found.", status_code=404, code="not_found"
+                )
+            readiness = await self.readiness(session, project)
+            blocking = [item for item in readiness if item["blocking"]]
+            if blocking:
+                raise ShortsWorkflowError(
+                    "Readiness blocked: " + ", ".join(i["id"] for i in blocking),
+                    status_code=409,
+                    code="readiness_blocked",
+                )
+            latest = await session.scalar(
+                select(ShortDiscoveryRun)
+                .where(ShortDiscoveryRun.short_project_id == project.id)
+                .order_by(ShortDiscoveryRun.created_at.desc())
+                .limit(1)
+            )
+            if running is not None and not running.done() and latest is not None:
+                return latest.id
+            if latest is None or latest.status in {"completed", "failed", "cancelled"}:
+                await self._reset_artifacts(session, project.id)
+                latest = ShortDiscoveryRun(
+                    id=uuid4(),
+                    short_project_id=project.id,
+                    status="running",
+                    config={"mode": mode, "method": "pipeline_v1"},
+                    weights={},
+                    candidate_count=0,
+                )
+                session.add(latest)
+            else:
+                latest.status = "running"
+            await session.commit()
+            run_id = latest.id
+
+        async def work() -> None:
+            try:
+                await self.run_pipeline(project_id, actor=actor, mode=mode)
+            except ShortsWorkflowError:
+                pass  # recorded on the run row by run_pipeline
+            except Exception:  # noqa: BLE001 - recorded on the run row by run_pipeline
+                logging.getLogger(__name__).exception("shorts_pipeline_task_failed")
+            finally:
+                _PIPELINES.pop(project_id, None)
+
+        _PIPELINES[project_id] = asyncio.create_task(work())
+        return run_id
+
     async def run_pipeline(
         self,
         project_id: UUID,
@@ -990,6 +1053,30 @@ class ShortsService:
             project.updated_at = _utcnow()
             await session.commit()
             return dict(final_state)
+
+
+# Pipelines running in this process, by project (strong references keep the tasks alive).
+_PIPELINES: dict[UUID, asyncio.Task[None]] = {}
+
+
+def pipeline_result(report: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The outcome a finished run shows: chosen clip, candidates, QA and renders."""
+    final = (report or {}).get("node_states") or {}
+    if not final.get("renders"):
+        return None
+    return {
+        "chosen_label": final.get("chosen_label"),
+        "candidates": final.get("candidates"),
+        "qa": final.get("qa"),
+        "renders": {
+            label: {
+                "video_path": render.get("video_path"),
+                "probe": render.get("probe"),
+                "warnings": render.get("warnings"),
+            }
+            for label, render in (final.get("renders") or {}).items()
+        },
+    }
 
 
 def _content_type(kind: str) -> str:

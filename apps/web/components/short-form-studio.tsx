@@ -407,7 +407,11 @@ export default function ShortFormStudio() {
               disabled={busy !== null || blockingReadiness.length > 0}
               onClick={() =>
                 run("pipeline", async () => {
-                  const result = await runShortsPipeline(projectId, { mode: renderMode });
+                  const result = await runShortsPipeline(projectId, {
+                    mode: renderMode,
+                    onProgress: () =>
+                      setNotice("Clipping the video in the background. A whole video takes a few minutes."),
+                  });
                   setPipeline(result);
                   await refreshProjectData(projectId);
                   setNotice(`Pipeline completed for ${result.candidates.length} candidate(s).`);

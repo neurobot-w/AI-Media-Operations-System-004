@@ -197,11 +197,32 @@ export function setShortsRights(
   });
 }
 
-export function runShortsPipeline(
+export function startShortsPipeline(
   id: string,
   input: { mode?: string; actor?: string } = {},
+): Promise<{ project_id: string; run_id: string; status: string }> {
+  return send<{ project_id: string; run_id: string; status: string }>(`/projects/${id}/run`, {
+    mode: input.mode ?? "clip",
+    actor: input.actor ?? "studio",
+  });
+}
+
+/** Start the pipeline and wait for it: it runs in the background on the server (a whole
+ *  video takes minutes), so the run is polled until it finishes. */
+export async function runShortsPipeline(
+  id: string,
+  input: { mode?: string; actor?: string; onProgress?: (run: ShortsRun) => void } = {},
 ): Promise<ShortsPipelineResult> {
-  return send<ShortsPipelineResult>(`/projects/${id}/run`, { mode: input.mode ?? "clip", actor: input.actor ?? "studio" });
+  const started = await startShortsPipeline(id, input);
+  for (;;) {
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    const run = await getShortsRun(started.run_id);
+    input.onProgress?.(run);
+    if (run.status === "completed" && run.result) return { project_id: id, ...run.result };
+    if (run.status === "failed" || run.status === "cancelled" || run.status === "completed") {
+      throw new Error(run.error?.message ?? `The clipping run ${run.status} without a clip.`);
+    }
+  }
 }
 
 export function getShortsRun(runId: string): Promise<ShortsRun> {

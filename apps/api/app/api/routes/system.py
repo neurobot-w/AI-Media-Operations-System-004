@@ -12,14 +12,12 @@ from sqlalchemy import func, select
 from app.core.niche_context import load_niche_summary
 from app.intelligence.niche_scope import _niche_run_ids, active_niche_slug
 from app.models import (
-    AudioProject,
     DocumentaryProposal,
     PublishingPackage,
     ResearchDossier,
     ScriptProject,
+    SectionProduction,
     ShortFormProject,
-    VideoProject,
-    VisualProject,
 )
 from app.schemas.system import (
     ActivityResponse,
@@ -40,9 +38,9 @@ _PIPELINE_STAGES: tuple[tuple[str, str, Any, str | None], ...] = (
     ("proposals", "Proposals", DocumentaryProposal, "/intelligence/proposals"),
     ("research", "Research", ResearchDossier, "/intelligence/research"),
     ("scripts", "Scripts", ScriptProject, "/intelligence/scripts"),
-    ("visuals", "Visuals", VisualProject, "/intelligence/visuals"),
-    ("audio", "Audio", AudioProject, "/intelligence/audio"),
-    ("video", "Video", VideoProject, "/intelligence/video"),
+    # One stage for the unified Production Studio (pictures, sound and edit, section by
+    # section); the separate visual, audio and video studios were folded into it.
+    ("production", "Production Studio", SectionProduction, "/intelligence/production"),
     ("shorts", "Shorts", ShortFormProject, "/intelligence/shorts"),
     ("publishing", "Publishing", PublishingPackage, None),
 )

@@ -48,7 +48,7 @@ from app.schemas.shorts import (
 from app.shorts.captions import CAPTION_STYLES
 from app.shorts.errors import ShortsWorkflowError
 from app.shorts.platforms import validate_clip
-from app.shorts.workflow import ShortsService
+from app.shorts.workflow import ShortsService, pipeline_result
 from app.video.processing import FFmpegVideoProcessor
 
 router = APIRouter(prefix="/shorts", tags=["shorts"])
@@ -898,23 +898,9 @@ async def run_pipeline(request: Request, project_id: str, body: PipelineRequest)
     try:
         async with service.session_factory() as session:
             project = await _project(session, project_id)
-        final = await service.run_pipeline(project.id, actor=body.actor, mode=body.mode)
-        return _data(
-            {
-                "project_id": project.id,
-                "chosen_label": final.get("chosen_label"),
-                "candidates": final.get("candidates"),
-                "qa": final.get("qa"),
-                "renders": {
-                    label: {
-                        "video_path": render.get("video_path"),
-                        "probe": render.get("probe"),
-                        "warnings": render.get("warnings"),
-                    }
-                    for label, render in (final.get("renders") or {}).items()
-                },
-            }
-        )
+        run_id = await service.start_pipeline(project.id, actor=body.actor, mode=body.mode)
+        # The pipeline runs in the background; poll GET /runs/{run_id} for its outcome.
+        return _data({"project_id": project.id, "run_id": run_id, "status": "running"}, 202)
     except ShortsWorkflowError as exc:
         return _err(exc)
 
@@ -938,6 +924,7 @@ async def get_run(request: Request, run_id: str) -> Response:
                 "created_at": run.created_at,
                 "completed_at": run.completed_at,
                 "nodes": sorted((report.get("node_states") or {}).keys()),
+                "result": pipeline_result(report) if run.status == "completed" else None,
             }
         )
 

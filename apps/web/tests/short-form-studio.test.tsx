@@ -164,7 +164,15 @@ function stubFetch(): ReturnType<typeof vi.fn> {
     }
     if (url.includes("/clips/clip-01/assets")) return jsonResponse([]);
     if (url.endsWith("/clips")) return jsonResponse([clip]);
-    if (url.includes("/run")) return jsonResponse(pipeline);
+    if (url.includes("/runs/run-1")) {
+      const { project_id: _projectId, ...result } = pipeline;
+      void _projectId;
+      return jsonResponse({
+        id: "run-1", status: "completed", config: {}, weights: {}, candidate_count: 1, error: null,
+        created_at: "2026-12-19T00:00:00Z", completed_at: "2026-12-19T00:01:00Z", nodes: [], result,
+      });
+    }
+    if (url.includes("/run")) return jsonResponse({ project_id: project.id, run_id: "run-1", status: "running" }, 202);
     if (method === "POST" && url.endsWith("/shorts/projects")) return jsonResponse(project, 201);
     if (url.endsWith("/shorts/projects")) return jsonResponse([project]);
     return errorResponse(`Unhandled ${method} ${url}`, 500);
@@ -216,11 +224,12 @@ describe("ShortFormStudio", () => {
     expect(screen.getByText(/leads with a concrete number\/date/)).toBeInTheDocument();
   });
 
-  it("runs the pipeline and reports the real vertical probe", async () => {
+  it("runs the pipeline and reports the real vertical probe", { timeout: 10000 }, async () => {
     render(<ShortFormStudio />);
     await waitFor(() => expect(screen.getByTestId("readiness-platform_profiles")).toBeInTheDocument());
     fireEvent.click(screen.getByRole("button", { name: /Run full pipeline/ }));
-    await waitFor(() => expect(screen.getByTestId("pipeline-summary")).toBeInTheDocument());
+    // The run is started in the background and polled every 3 seconds.
+    await waitFor(() => expect(screen.getByTestId("pipeline-summary")).toBeInTheDocument(), { timeout: 6000 });
     expect(screen.getByText(/1080×1920 h264/)).toBeInTheDocument();
     expect(screen.getByText(/QA opportunity-001/)).toBeInTheDocument();
     expect(screen.getByText(/human review/)).toBeInTheDocument();

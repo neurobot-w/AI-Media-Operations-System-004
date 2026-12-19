@@ -13,7 +13,6 @@ import {
   Play,
   Plus,
   RefreshCw,
-  ShieldAlert,
   ShieldCheck,
   X,
 } from "lucide-react";
@@ -39,6 +38,7 @@ import {
   updateResearchSource,
 } from "@/lib/api";
 import { ApiError } from "@/lib/api";
+import { StudioMeter, StudioSteps, type StudioStepState } from "@/components/studio-steps";
 import type {
   Proposal,
   ResearchClaim,
@@ -49,6 +49,7 @@ import type {
 } from "@/lib/types";
 
 const connectorNames: Record<ResearchConnectorName, string> = {
+  wikipedia: "Wikipedia (full text, always on)",
   existing_search: "Configured web search",
   openalex: "OpenAlex scholarly catalog",
   library_of_congress: "Library of Congress",
@@ -56,6 +57,8 @@ const connectorNames: Record<ResearchConnectorName, string> = {
 };
 
 const activeStatuses = ["queued", "running", "retrying"];
+// Same floor as the API (research_service.MIN_SCRIPT_CLAIMS).
+const MIN_SCRIPT_CLAIMS = 6;
 const lockedStatuses = ["queued", "running", "retrying", "cancelled", "rejected"];
 
 function messageFor(error: unknown): string {
@@ -460,35 +463,54 @@ export default function ResearchStudio() {
     <div className="research-studio">
       {feedback ? <Notice tone={feedback.tone}>{feedback.message}</Notice> : null}
 
-      <div className="research-banner">
-        <ShieldAlert size={18} aria-hidden="true" />
-        <div>
-          <strong>Evidence workflow, not a truth machine</strong>
-          <p>Phase 3 only starts from a human-approved Phase 2 proposal. Automated gates measure evidence coverage and provenance, never historical truth. This studio does not create scripts, media, or production tasks.</p>
-        </div>
-      </div>
+      <StudioSteps
+        label="Research steps"
+        steps={[
+          {
+            title: "Pick an approved idea",
+            detail: `${approvedProposals.length} approved idea${approvedProposals.length === 1 ? "" : "s"} waiting.`,
+            state: (dossierItems.length ? "done" : approvedProposals.length ? "active" : "blocked") as StudioStepState,
+          },
+          {
+            title: "Gather evidence",
+            detail: "Wikipedia, archives and search are read; facts become claims with a source.",
+            state: (!dossierItems.length ? "waiting" : detail && activeStatuses.includes(detail.dossier.status) ? "active" : "done") as StudioStepState,
+          },
+          {
+            title: "Check the claims",
+            detail: `A script needs at least ${MIN_SCRIPT_CLAIMS} sourced claims${detail ? `; this dossier has ${detail.claims.length}` : ""}.`,
+            state: (!detail ? "waiting" : detail.claims.length >= MIN_SCRIPT_CLAIMS ? "done" : activeStatuses.includes(detail.dossier.status) ? "waiting" : "blocked") as StudioStepState,
+          },
+          {
+            title: "Mark it ready for a script",
+            detail: "Then open the Script Studio. This studio does not create scripts, media, or production tasks.",
+            state: (detail && detail.claims.length >= MIN_SCRIPT_CLAIMS ? "active" : "waiting") as StudioStepState,
+          },
+        ]}
+      />
 
       <Panel
-        eyebrow="APPROVED PHASE 2 INPUTS"
-        title="Start a research dossier"
-        description="Choose bounded public catalogs, then explicitly queue a dossier. Model processing is off unless you opt in. Provider charges are separate from application limits."
+        eyebrow="STEP 1 · PICK AN IDEA"
+        title="Start research"
+        description="Wikipedia is always read. Add other sources if you like, then start research on an approved idea."
         action={<span className="activity-count">{approvedProposals.length} approved</span>}
       >
         <ErrorOrLoading error={proposals.error} loading={proposals.loading} />
         {connectors.error ? <Notice tone="error">{connectors.error}</Notice> : null}
         {connectors.data ? (
           <>
-            <div className="research-provider-selection">
-              <div className="research-provider-heading">
-                <div><span className="intel-kicker">CONNECTOR SELECTION</span><h3>External sources are opt-in</h3></div>
+            <details className="research-provider-selection research-sources-disclosure">
+              <summary>
+                <span className="intel-kicker">SOURCES</span>
+                <strong>Wikipedia + {selectedConnectors.filter((name) => name !== "wikipedia").length} more</strong>
                 <span className="intel-muted">Request cap: {connectors.data.limits.max_external_requests ?? "not reported"}</span>
-              </div>
+              </summary>
               <div className="research-connector-grid">
                 {connectorItems.map((connector) => (
                   <label className={`research-connector-option ${connector.configured ? "" : "is-disabled"}`} key={connector.name}>
                     <input
-                      checked={selectedConnectors.includes(connector.name)}
-                      disabled={!connector.configured}
+                      checked={connector.name === "wikipedia" || selectedConnectors.includes(connector.name)}
+                      disabled={!connector.configured || connector.name === "wikipedia"}
                       onChange={() => toggleConnector(connector.name)}
                       type="checkbox"
                     />
@@ -501,8 +523,8 @@ export default function ResearchStudio() {
                 <input checked={allowModelProcessing} onChange={(event) => setAllowModelProcessing(event.target.checked)} type="checkbox" />
                 <span><strong>Allow model processing</strong><small>May send the approved proposal and bounded excerpts to the configured LLM provider. No content is sent unless this is selected; model calls and token caps still apply.</small></span>
               </label>
-              <p className="intel-muted">Selected connectors: {selectedConnectors.length ? selectedConnectors.map((name) => connectorNames[name]).join(", ") : "none — choose at least one"}. {connectors.data.notice}</p>
-            </div>
+              <p className="intel-muted">Reads: {["wikipedia" as ResearchConnectorName, ...selectedConnectors.filter((name) => name !== "wikipedia")].map((name) => connectorNames[name]).join(", ")}. {connectors.data.notice}</p>
+            </details>
             {approvedProposals.length === 0 && !proposals.loading ? (
               <div className="intel-empty"><span><Archive size={18} /></span><strong>No approved proposals available</strong><p>Review and approve a proposal in Phase 2 before creating a Phase 3 dossier.</p></div>
             ) : (
@@ -533,12 +555,12 @@ export default function ResearchStudio() {
                         </button>
                         <button
                           className="intel-approve-button"
-                          disabled={busyAction === `create:${proposal.id}` || selectedConnectors.length === 0}
+                          disabled={busyAction === `create:${proposal.id}`}
                           onClick={() => void createDossier(proposal)}
                           type="button"
                         >
                           {busyAction === `create:${proposal.id}` ? <LoaderCircle className="spin" size={13} /> : <FilePlus2 size={14} />}
-                          Queue Phase 3
+                          Start research
                         </button>
                         </div>
                       )}
@@ -552,9 +574,9 @@ export default function ResearchStudio() {
       </Panel>
 
       <Panel
-        eyebrow="DURABLE CHECKPOINTS"
-        title="Research dossiers"
-        description="Active work is checkpointed through the shared durable job queue and refreshes while open."
+        eyebrow="STEP 2 · EVIDENCE"
+        title="Dossiers"
+        description="Open one to see what was found, the claims a script can cite, and what is still missing."
         action={<button className="intel-secondary-button" onClick={() => { dossiers.refresh(); if (selectedDossierId) setDetailRevision((value) => value + 1); }} type="button"><RefreshCw size={13} /> Refresh</button>}
       >
         <ErrorOrLoading error={dossiers.error} loading={dossiers.loading} />
@@ -597,6 +619,16 @@ export default function ResearchStudio() {
               <div><span>External requests</span><strong>{detail.dossier.latest_run?.external_request_count ?? 0} / {String(detail.dossier.cost_controls.max_external_requests ?? "—")}</strong></div>
               <div><span>Model calls</span><strong>{detail.dossier.latest_run?.model_call_count ?? 0} / {String(detail.dossier.cost_controls.max_model_calls ?? "—")}</strong></div>
             </div>
+
+            <StudioMeter
+              label="Evidence for a script"
+              note={detail.claims.length >= MIN_SCRIPT_CLAIMS
+                ? "Enough sourced claims to write from. Review them, then mark the dossier ready below."
+                : "Too few sourced claims to write a full film. Add a source or a claim below, or retry the research."}
+              target={MIN_SCRIPT_CLAIMS}
+              unit="claims"
+              value={detail.claims.length}
+            />
 
             {detail.dossier.latest_run?.error_summary && Object.keys(detail.dossier.latest_run.error_summary).length > 0 ? (
               <details className="research-disclosure"><summary>Run warnings and errors</summary><pre>{JSON.stringify(detail.dossier.latest_run.error_summary, null, 2)}</pre></details>
@@ -660,6 +692,8 @@ export default function ResearchStudio() {
               </section>
             </div>
 
+            <details className="research-disclosure research-add-evidence">
+            <summary>Add your own source or claim</summary>
             <div className="research-edit-grid">
               <section className="research-subsection">
                 <div className="research-section-heading"><div><span className="intel-kicker">HUMAN-SUPPLIED PROVENANCE</span><h4><Plus size={14} /> Attach source</h4></div></div>
@@ -689,6 +723,7 @@ export default function ResearchStudio() {
                 </form>
               </section>
             </div>
+            </details>
 
             <section className="research-subsection research-readiness">
               <div className="research-section-heading"><div><span className="intel-kicker">PROCESS GATES ONLY</span><h4><ShieldCheck size={15} /> Readiness and human review</h4></div><StatusBadge value={readiness?.status ?? "not computed"} /></div>

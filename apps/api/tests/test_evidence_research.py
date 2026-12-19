@@ -95,3 +95,13 @@ def test_a_32_word_script_is_too_short_for_a_five_minute_film() -> None:
     long_enough = [{"text": " ".join(["word"] * 20)} for _ in range(30)]
     assert not length_check(long_enough, 5)["short"]
     assert not length_check(sentences, None)["short"]
+
+
+def test_wikipedia_skips_namesakes() -> None:
+    from app.connectors.research import _query_words, wikipedia_relevant
+
+    words = _query_words("D. B. Cooper: The Hijacker Who Vanished")
+    assert wikipedia_relevant("D. B. Cooper", "In 1971 a man hijacked a Boeing 727.", words)
+    assert not wikipedia_relevant(
+        "Jilly Cooper", "Dame Jilly Cooper was an English author and journalist.", words
+    )
