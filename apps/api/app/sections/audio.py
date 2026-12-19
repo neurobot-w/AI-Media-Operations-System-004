@@ -42,14 +42,46 @@ AMBIENCE = {
 }
 
 
-def plan_music(script: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Music cues for the whole script, by sentence, before any audio exists."""
+def plan_music(
+    script: list[dict[str, Any]], *, palette: dict[str, str] | None = None
+) -> list[dict[str, Any]]:
+    """Music cues for the whole script, by sentence, before any audio exists.
+
+    ``palette`` is the genre's music (``hook``, ``body``, ``turn``, ``close`` moods):
+    sentences with no strong mood of their own take the genre's bed instead of the
+    same neutral air, the hook is never silent, and silence is kept for at most about a
+    quarter of the film so it stays a choice rather than the default.
+    """
+    palette = {k: v for k, v in (palette or {}).items() if v in sfx.MOODS}
     moods: list[str] = []
+    last_chapter = script[-1].get("chapter_index") if script else None
+    multi_chapter = bool(script) and script[0].get("chapter_index") != last_chapter
     for number, sentence in enumerate(script):
         opens = number == 0 or script[number - 1].get("chapter_index") != sentence.get(
             "chapter_index"
         )
-        moods.append(origins.music_mood(sentence["text"], opens_chapter=opens))
+        mood = origins.music_mood(sentence["text"], opens_chapter=opens)
+        if palette:
+            closing = number >= len(script) * 0.85 or (
+                multi_chapter and sentence.get("chapter_index") == last_chapter
+            )
+            if number < 3 and mood in {"ambient", "reveal", "none"}:
+                mood = palette.get("hook", mood)
+            elif closing and mood in {"ambient", "reveal"}:
+                mood = palette.get("close", mood)
+            elif mood == "ambient":
+                mood = palette.get("body", mood)
+            elif mood == "reveal":
+                mood = palette.get("turn", mood)
+        moods.append(mood)
+    if palette:
+        allowed = max(1, len(moods) // 4)
+        for number, mood in enumerate(moods):
+            if mood == "none":
+                if allowed > 0:
+                    allowed -= 1
+                else:
+                    moods[number] = palette.get("body", "ambient")
     runs: list[list[Any]] = []
     for number, mood in enumerate(moods):
         chapter = script[number].get("chapter_index")

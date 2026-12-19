@@ -219,6 +219,14 @@ export interface Production {
   error_message: string | null;
   voice?: { provider?: string; voice_id?: string; source?: string };
   style_profile?: { id: string; name: string; version: number } | null;
+  story?: {
+    genre?: string;
+    genre_label?: string;
+    hook?: string;
+    arc?: string;
+    outro?: string;
+    removed?: { index: number | null; text: string; reason: string }[];
+  };
   final_report?: { passed?: boolean; findings?: Finding[]; measurements?: Record<string, unknown> };
   sections?: SectionRow[];
   events?: { action: string; section: number | null; version: number | null; note: string; actor: string; at: string }[];

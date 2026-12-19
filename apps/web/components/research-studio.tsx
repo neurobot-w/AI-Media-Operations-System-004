@@ -29,6 +29,7 @@ import {
   getResearchConnectorStatus,
   getResearchDossier,
   listProposals,
+  updateProposal,
   listResearchDossiers,
   pauseResearchDossier,
   resumeResearchDossier,
@@ -238,6 +239,19 @@ export default function ResearchStudio() {
       if (timer !== null) window.clearInterval(timer);
     };
   }, [selectedDossierId, shouldPoll, detailRevision]);
+
+  async function archiveProposal(proposal: Proposal) {
+    setBusyAction(`archive:${proposal.id}`);
+    try {
+      await updateProposal(proposal.id, { status: "archived" });
+      setFeedback({ tone: "success", message: `“${proposal.working_title}” was removed from Research. It is still in Proposal Review.` });
+      proposals.refresh();
+    } catch (reason) {
+      setFeedback({ tone: "error", message: messageFor(reason) });
+    } finally {
+      setBusyAction(null);
+    }
+  }
 
   async function createDossier(proposal: Proposal) {
     setBusyAction(`create:${proposal.id}`);
@@ -507,6 +521,16 @@ export default function ResearchStudio() {
                           Open dossier <ChevronRight size={13} />
                         </button>
                       ) : (
+                        <div className="research-card-actions">
+                        <button
+                          className="intel-secondary-button"
+                          disabled={busyAction !== null}
+                          onClick={() => void archiveProposal(proposal)}
+                          title="Remove it from this list. It stays in Proposal Review."
+                          type="button"
+                        >
+                          Remove
+                        </button>
                         <button
                           className="intel-approve-button"
                           disabled={busyAction === `create:${proposal.id}` || selectedConnectors.length === 0}
@@ -516,6 +540,7 @@ export default function ResearchStudio() {
                           {busyAction === `create:${proposal.id}` ? <LoaderCircle className="spin" size={13} /> : <FilePlus2 size={14} />}
                           Queue Phase 3
                         </button>
+                        </div>
                       )}
                     </article>
                   );

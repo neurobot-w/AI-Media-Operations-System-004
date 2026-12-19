@@ -43,6 +43,7 @@ from app.sections import script as scripts
 from app.sections.narration import RATE, NarrationTrack, Synth, read_wav, total_seconds, write_wav
 from app.sections.sourcing import DEFAULT_POLICY, Sourcing
 from app.sections.sourcing import period_year as sourcing_period
+from app.storytelling.story_shape import choose_shape, genre_look
 from app.visual import blender3d, origins
 from app.visual.look import Look
 
@@ -69,6 +70,9 @@ class SectionError(Exception):
     def __init__(self, message: str, status: int = 400) -> None:
         super().__init__(message)
         self.status = status
+
+
+DUPLICATE_WINDOW = timedelta(minutes=10)
 
 
 class StageFailed(Exception):
@@ -403,8 +407,30 @@ class SectionService:
                 title = title or found_title
             else:
                 sentences = scripts.from_text(script_text or "", title)
+            # Stock lines, template text, spliced titles and repeated sentences never reach
+            # the narrator; what was removed is kept on the production for the reviewer.
+            sentences, script_removed = scripts.lint(sentences, title)
             if not sentences:
                 raise SectionError("The script has no narration to produce.")
+            # A second Start (a double click, a retried request) within a few minutes is the
+            # same production, not a new half-made one beside it.
+            script_hash = hashlib.sha256(
+                json.dumps([s["text"] for s in sentences]).encode("utf-8")
+            ).hexdigest()
+            recent = (
+                await session.scalars(
+                    select(SectionProduction)
+                    .where(
+                        SectionProduction.title == (title or "Untitled documentary")[:500],
+                        SectionProduction.created_at >= datetime.now(UTC) - DUPLICATE_WINDOW,
+                        SectionProduction.status.not_in(["failed", "cancelled"]),
+                    )
+                    .order_by(SectionProduction.created_at.desc())
+                )
+            ).all()
+            for row in recent:
+                if (row.memory or {}).get("script_hash") == script_hash:
+                    return await self.get_production(row.id)
             profile_row = None
             if style_profile_id is not None:
                 profile_row = await session.get(StyleProfile, style_profile_id)
@@ -424,6 +450,9 @@ class SectionService:
 
             text = " ".join(s["text"] for s in sentences)
             brief = build_brief(title, title, text).to_dict()
+            # The genre decides the look and the music palette: a true-crime film is not
+            # directed like a technology explainer.
+            shape = choose_shape(title, text, genre=(creative_brief or {}).get("genre"))
             brief.update(
                 {
                     "captions": True,
@@ -433,6 +462,7 @@ class SectionService:
                     "subject": title,
                 }
             )
+            brief.update(genre_look(shape))
             brief.update(creative_brief or {})
             chosen = dict(voice or {})
             if chosen.get("voice_id"):
@@ -454,8 +484,13 @@ class SectionService:
                 creative_brief=brief,
                 voice=chosen,
                 rights_policy={**DEFAULT_POLICY, **(rights_policy or {})},
-                music_plan=sound.plan_music(sentences),
+                music_plan=sound.plan_music(sentences, palette=shape["music"]),
                 memory={
+                    "story_shape": {
+                        k: shape[k] for k in ("genre", "genre_label", "hook", "arc", "outro")
+                    },
+                    "script_removed": script_removed[:200],
+                    "script_hash": script_hash,
                     "estimated_seconds": round(words / 2.55 + 0.35 * len(sentences), 1),
                     "word_count": words,
                     "overrides": {},
@@ -554,7 +589,12 @@ class SectionService:
             ).all()
             by_id = {s.id: s.index + 1 for s in sections}
             out = self._production_summary(row, sections)
+            memory = dict(row.memory or {})
             out |= {
+                "story": {
+                    **dict(memory.get("story_shape") or {}),
+                    "removed": list(memory.get("script_removed") or [])[:50],
+                },
                 "creative_brief": row.creative_brief,
                 "voice": row.voice,
                 "rights_policy": row.rights_policy,
@@ -687,6 +727,13 @@ class SectionService:
             ).first()
             if version is None:
                 raise SectionError("The section has no rendered version to approve.")
+            hard = quality.blocking(list(version.quality.get("findings") or []))
+            if hard:
+                raise SectionError(
+                    "This version cannot be approved until these checks pass: "
+                    f"{', '.join(c.replace('_', ' ') for c in hard)}. Request a revision.",
+                    409,
+                )
             if not version.quality.get("passed", False) and not acknowledge_failures:
                 raise SectionError(
                     "This version has failing quality checks. Request a revision, or approve "
@@ -834,6 +881,14 @@ class SectionService:
                 raise SectionError("That production does not exist.", 404)
             if row.status != "awaiting_final_approval":
                 raise SectionError("The finished film is not waiting for approval.")
+            hard = quality.blocking(list(row.final_report.get("findings") or []))
+            if hard:
+                raise SectionError(
+                    "The finished film cannot be approved until these checks pass: "
+                    f"{', '.join(c.replace('_', ' ') for c in hard)}. Revise the sections "
+                    "concerned and assemble again.",
+                    409,
+                )
             if not row.final_report.get("passed", False) and not acknowledge_failures:
                 raise SectionError(
                     "The final checks have failures. Fix the sections, or approve again "
@@ -1460,6 +1515,7 @@ class SectionService:
                 else None
             )
             profile = dict(profile_row.profile) if profile_row else None
+            last_attempt = section.attempt_count >= section.max_attempts
             previous: dict[str, Any] | None = None
             prior_assets: set[str] = set()
             if section.index > 0:
@@ -1581,9 +1637,11 @@ class SectionService:
                 for number, need in enumerate(needs):
                     if need["sentence"] is None or not need["queries"]:
                         continue
+                    # The year stated so far, else the film's own era (a sentence with no
+                    # date in a 2003 story is still in 2003, never an 18th-century portrait).
                     need["period_year"] = sourcing_period(
                         [str(row.get("text") or "") for row in script[: int(need["sentence"]) + 1]]
-                    )
+                    ) or sourcing_period([str(row.get("text") or "") for row in script])
                     found = await sourcing.find(
                         need=need, policy=policy, folder=self.folder(pid) / "assets",
                         used=used, exclude=exclude,
@@ -1591,6 +1649,17 @@ class SectionService:
                     for candidate in found["considered"]:
                         candidate["segment"] = number
                     chosen[number] = chosen.get(number, []) + found["selected"]
+                    if need.get("asked") and not found["selected"]:
+                        failures.append(
+                            {
+                                "code": "requested_picture_not_found", "severity": "warn",
+                                "area": "visual",
+                                "message": "No licensed picture of “"
+                                f"{'; '.join(need['asked'])[:120]}” was found in the archives.",
+                                "fix": "Add your own picture of it under Your material, or "
+                                "reword the request.",
+                            }
+                        )  # fmt: skip
                     used |= {c["asset_id"] for c in found["selected"]}
                     considered += found["considered"]
                     searches.append(
@@ -1609,6 +1678,25 @@ class SectionService:
                     "asset_failed", "sourcing_failed",
                     f"Visual research failed ({type(exc).__name__}: {exc}).",
                 ) from exc  # fmt: skip
+            health = sourcing.health()
+            pictures = sum(1 for picks in chosen.values() for c in picks if c.get("selected"))
+            if health["mostly_down"]:
+                down = ", ".join(f"{k} ({v})" for k, v in health["down"].items())
+                if pictures == 0 and not last_attempt:
+                    # Rendering now would fill the section with text cards; try again later.
+                    raise StageFailed(
+                        "asset_failed", "sources_down",
+                        f"Most picture sources are not answering ({down}). The section will "
+                        "be retried automatically instead of being cut from text cards.",
+                    )  # fmt: skip
+                failures.append(
+                    {
+                        "code": "sources_down", "severity": "warn", "area": "visual",
+                        "message": f"Most picture sources were not answering ({down}), so "
+                        "this section has fewer real pictures than it should.",
+                        "fix": "Request a revision later to search again.",
+                    }
+                )  # fmt: skip
         report("sourcing_assets", 1.0)
 
         # ---- generated assets: 3D where the storyboard asked for it

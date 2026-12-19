@@ -24,6 +24,7 @@ import csv
 import hashlib
 import json
 import math
+import os
 import re
 import shutil
 import subprocess
@@ -1044,7 +1045,12 @@ def transcribe(
     import scipy.signal
 
     audio16 = scipy.signal.resample_poly(samples, 16000, AUDIO_RATE).astype(np.float32)
-    model = WhisperModel("base.en", device="cpu", compute_type="int8")
+    model = WhisperModel(
+        "base.en",
+        device="cpu",
+        compute_type="int8",
+        download_root=os.environ.get("WHISPER_MODEL_DIR") or None,
+    )
     segments, info = model.transcribe(audio16, word_timestamps=True, vad_filter=True)
     words = []
     sentences = []

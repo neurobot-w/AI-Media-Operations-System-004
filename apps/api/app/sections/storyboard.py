@@ -289,7 +289,15 @@ def requirements(
         year = found["years"][0] if found["years"] else ""
         keywords = _keywords(text, limit=4)
         title_words = _keywords(title, limit=3)
+        # What the reviewer asked to see ("show the body in the compactor") is searched
+        # first, on the segment whose words it matches best.
+        asked = [
+            phrase
+            for phrase in directives.get("show") or []
+            if _words_overlap(phrase, text) >= 0.5
+        ]
         for query in (
+            *(_keywords(phrase, limit=4) for phrase in asked),
             f"{subject} {year}".strip(),
             subject,
             keywords,
@@ -327,6 +335,8 @@ def requirements(
                 "places": places,
                 "identity_required": named[:2],
                 "queries": queries[:4],
+                "asked": asked,
+                "strict_match": bool(directives.get("strict_match") or asked),
                 "wanted": (
                     ["archival_footage", "archival_photograph"]
                     if seconds >= 4.5
@@ -380,6 +390,63 @@ def _prefer_real_pictures(
             }
         out.append(beat)
     return out
+
+
+# Text-only cards (a sentence or a name typed on a plain ground) may fill at most this
+# share of a section; the review film was 65 % text cards. "Too much text" lowers it.
+TEXT_SHARE = 0.25
+TEXT_KINDS = {"statement", "name"}
+
+
+def limit_text_cards(beats: list[dict[str, Any]], cap: float) -> list[dict[str, Any]]:
+    """Fold text cards into the neighbouring picture until they are at most ``cap`` of time.
+
+    A folded card's frames go to the picture shot before it (or after it), so the picture
+    simply holds longer under the words. Sections with no picture at all keep their cards.
+    """
+    total = sum(int(b["_frames"]) for b in beats) or 1
+    text = sum(int(b["_frames"]) for b in beats if b.get("kind") in TEXT_KINDS)
+    if text / total <= cap or all(b.get("kind") in TEXT_KINDS for b in beats):
+        return beats
+    out = list(beats)
+    # Longest cards go first: they cost the most screen time.
+    order = sorted(
+        (i for i, b in enumerate(out) if b.get("kind") in TEXT_KINDS),
+        key=lambda i: -int(out[i]["_frames"]),
+    )
+    removed: set[int] = set()
+    for i in order:
+        if text / total <= cap:
+            break
+        host = next(
+            (
+                j
+                for j in [*range(i - 1, -1, -1), *range(i + 1, len(out))]
+                if j not in removed and out[j].get("kind") not in TEXT_KINDS
+            ),
+            None,
+        )
+        if host is None:
+            break
+        out[host] = {**out[host], "_frames": int(out[host]["_frames"]) + int(out[i]["_frames"])}
+        out[host]["seconds"] = float(out[host].get("seconds", 0)) + float(out[i].get("seconds", 0))
+        out[host]["absorbed_text_card"] = True
+        text -= int(out[i]["_frames"])
+        removed.add(i)
+    kept = [b for i, b in enumerate(out) if i not in removed]
+    if kept and kept[0] is not out[0] and "transition" in out[0]:
+        kept[0] = {**kept[0], "transition": out[0]["transition"]}
+    return kept
+
+
+def _give_cards_a_backdrop(beats: list[dict[str, Any]]) -> None:
+    """A remaining card sits on the softened picture nearest to it in the section."""
+    pictures = [
+        (i, (b.get("images") or [None])[0]) for i, b in enumerate(beats) if b.get("images")
+    ]
+    for i, beat in enumerate(beats):
+        if beat.get("kind") in TEXT_KINDS and pictures and not beat.get("backdrop"):
+            beat["backdrop"] = min(pictures, key=lambda p: abs(p[0] - i))[1]
 
 
 def build(
@@ -469,6 +536,9 @@ def build(
     if not beats:
         beats = [{"kind": "statement", "text": title, "seconds": seconds_total, "_frames": frames,
                   "_segment": 0, "_assets": [], "transition": "cut"}]  # fmt: skip
+    cap = float(directives.get("text_share", TEXT_SHARE))
+    beats = limit_text_cards(beats, cap)
+    _give_cards_a_backdrop(beats)
     # The first cut of a section continues the sentence in progress: no flourish there.
     if segments and segments[0]["continues_from_previous"]:
         beats[0]["transition"] = "cut"
@@ -621,6 +691,15 @@ _DIRECTIVES: tuple[tuple[str, re.Pattern[str], dict[str, Any]], ...] = (
     ("Fewer sound effects", re.compile(r"\b(fewer|less|reduce) (sound effects|sfx)\b", re.I),
      {"sfx": "fewer"}),
     ("No 3D shot", re.compile(r"\b(no|remove|without) 3-?d\b", re.I), {"allow_3d": False}),
+    ("Less text on screen: pictures instead of text cards",
+     re.compile(r"\b(too much|less|fewer|no more|reduce( the)?|cut( the)?) (on-?screen )?"
+                r"(text|words|writing|text cards?|title cards?|cards)\b|\btext[- ]heavy\b", re.I),
+     {"text_share": 0.08}),
+    ("Pictures must match the narration",
+     re.compile(r"\b(no|not|bad|poor|wrong)( an?)? (image|picture|visual)s?[ -]"
+                r"(alignment|match(ing)?|sync)\b|\bnot a representation\b|"
+                r"\b(images?|pictures?|visuals?) (do(es)? not|don'?t) match\b", re.I),
+     {"replace_assets": True, "strict_match": True}),
     ("Add a 3D shot", re.compile(r"\b(add|use|include|more) (a )?3-?d\b", re.I),
      {"force_3d": True}),
     ("Replace the pictures", re.compile(r"\b(different|replace|change|new|other|better) "
@@ -647,6 +726,21 @@ _MOOD = re.compile(
     re.I,
 )
 _TEMPLATE = re.compile(r"\b(globe|terrain|city|factory|crowd|historical)\b", re.I)
+
+
+_QUOTED = re.compile(r"[\"“”']([^\"“”']{6,140})[\"“”']")
+_SHOW = re.compile(
+    r"\b(?:show|picture of|image of|depict|illustrate)\s+(?:me\s+|us\s+)?(?:the\s+|a\s+)?"
+    r"([a-z][^.,;!?\n]{3,80})",
+    re.I,
+)
+
+
+def _words_overlap(phrase: str, text: str) -> float:
+    wanted = {w for w in re.findall(r"[a-z]{4,}", phrase.casefold())}
+    if not wanted:
+        return 0.0
+    return len(wanted & set(re.findall(r"[a-z]{4,}", text.casefold()))) / len(wanted)
 
 
 def interpret(instructions: str, overrides: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -676,6 +770,17 @@ def interpret(instructions: str, overrides: dict[str, Any] | None = None) -> dic
             directives["force_3d_template"] = (
                 "historical_environment" if name == "historical" else name
             )
+    # A quoted line from the script, or "show X", is a request to picture that moment.
+    show = [m.group(1).strip() for m in _QUOTED.finditer(instructions or "")]
+    show += [m.group(1).strip() for m in _SHOW.finditer(instructions or "")]
+    show = [p for p in dict.fromkeys(show) if len(p.split()) >= 2]
+    if show:
+        directives["show"] = show[:4]
+        directives.setdefault("replace_assets", True)
+        understood.append("Picture what the narration says: " + "; ".join(show[:4]))
+        for phrase in show:
+            remaining = remaining.replace(phrase, "")
+        remaining = _SHOW.sub("", _QUOTED.sub("", remaining)).replace('""', "")
     for key, value in (overrides or {}).items():
         directives[key] = value
         understood.append(f"{key} = {value}")

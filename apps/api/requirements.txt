@@ -25,3 +25,6 @@ tokenizers==0.23.3
 # Picture check: a local CLIP model scores each archive picture or film frame against
 # the sentence it should show (app/visual/relevance.py). Public weights, no key.
 transformers==5.27.1
+# Word timing for section narration and reference transcripts (app/sections/narration.py,
+# app/reference/analyzer.py). The base.en model is baked into the image at build time.
+faster-whisper==1.2.1

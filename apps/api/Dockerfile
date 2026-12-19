@@ -20,6 +20,12 @@ RUN addgroup --system app && adduser --system --ingroup app app
 COPY requirements.lock /tmp/requirements.lock
 RUN python -m pip install --upgrade pip && python -m pip install -r /tmp/requirements.lock
 
+# Speech-recognition model for word timing, fetched once at build so the workers never
+# depend on a download at run time (public weights, no key).
+ENV WHISPER_MODEL_DIR=/opt/models/whisper
+RUN python -c "from faster_whisper import WhisperModel; WhisperModel('base.en', device='cpu', compute_type='int8', download_root='/opt/models/whisper')" \
+    && chmod -R a+rX /opt/models
+
 COPY app ./app
 COPY alembic ./alembic
 COPY alembic.ini ./alembic.ini

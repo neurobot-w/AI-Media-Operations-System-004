@@ -26,6 +26,7 @@ from app.audio import reclaim
 from app.core.config import Settings
 from app.database.engine import Database
 from app.models.audio import AudioAsset, AudioJob, AudioProject
+from app.models.intelligence import DocumentaryProposal
 from app.models.publishing import Publication, PublishingPackage, PublishQueueItem
 from app.models.research import ResearchDossier
 from app.models.shorts import ShortFormProject, ShortRenderJob
@@ -515,6 +516,11 @@ async def delete_item(
             ).all():
                 paths += await _delete_script(session, settings, script)
             await session.flush()
+            # The approved proposal it came from would otherwise reappear in the Research
+            # Studio as if the dossier still existed; archive it (it stays in Proposal Review).
+            proposal = await session.get(DocumentaryProposal, row.proposal_id)
+            if proposal is not None and proposal.status == "approved":
+                proposal.status = "archived"
             await session.delete(row)
         # Records first: if the database refuses, no file has been touched.
         await session.commit()

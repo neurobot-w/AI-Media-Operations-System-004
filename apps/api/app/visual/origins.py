@@ -1224,6 +1224,39 @@ def beat_events(beat: dict[str, Any]) -> list[dict[str, Any]]:
     return [e for e in events if e["t"] < seconds]
 
 
+# Text cards sit on a lit ground: the softened picture from the same passage when there is
+# one, else a lifted grey. On the charcoal base they read as black frames (the review
+# film measured 18 s of "black" that was text cards and their empty lead-in).
+_CARD_KINDS = {"statement", "name"}
+_CARD_FLOOR = (36, 38, 45)
+
+
+def _card_ground(scene: _Scene, beat: dict[str, Any]) -> Image.Image:
+    path = str(beat.get("backdrop") or "")
+    key = ("card", path)
+    if key not in scene.cache:
+        ground = None
+        if path:
+            photo = scene.photo(path, (LOGICAL_W, LOGICAL_H))
+            if photo is not None:
+                ground = photo.convert("RGB").resize((WIDTH, HEIGHT))
+                ground = ground.filter(ImageFilter.GaussianBlur(_px(22)))
+                ground = ImageEnhance.Brightness(ground).enhance(0.42)
+        if ground is None:
+            small = (WIDTH // 8, HEIGHT // 8)
+            glow = Image.new("L", small, 0)
+            ImageDraw.Draw(glow).ellipse(
+                (small[0] * 0.12, small[1] * 0.08, small[0] * 0.88, small[1] * 0.92), fill=255
+            )
+            glow = glow.filter(ImageFilter.GaussianBlur(small[1] // 4)).resize((WIDTH, HEIGHT))
+            tint = accent()
+            lit = tuple(int(46 + c * 0.08) for c in tint)
+            ground = Image.new("RGB", (WIDTH, HEIGHT), _CARD_FLOOR)
+            ground.paste(Image.new("RGB", (WIDTH, HEIGHT), lit), (0, 0), glow)
+        scene.cache[key] = ImageChops.lighter(ground, Image.new("RGB", ground.size, _CARD_FLOOR))
+    return scene.cache[key].copy()
+
+
 def render_frame(
     scene: _Scene,
     beat: dict[str, Any],
@@ -1242,7 +1275,7 @@ def render_frame(
     look = look or _HOUSE
     kind = str(beat.get("kind"))
     number = int(beat.get("_index") or 0)
-    frame = scene.base.copy()
+    frame = _card_ground(scene, beat) if kind in _CARD_KINDS else scene.base.copy()
     if kind not in {"map", "parallax", "still", "globe", "terrain", "footage"}:
         _dust(_Pen(frame), 3, t + index * 0.01)
     if kind == "footage":

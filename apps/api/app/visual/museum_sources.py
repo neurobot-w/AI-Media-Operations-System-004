@@ -15,7 +15,10 @@ import httpx
 
 from app.visual.connectors import ArchivalCandidate, ArchivalConnectorError
 
-USER_AGENT = "NeuroDocumentaryAI/0.1 (visual asset research; contact configured operator)"
+USER_AGENT = (
+    "NeuroDocumentaryAI/0.2 (documentary picture research; "
+    "+https://github.com/neurobot-w/AI-Media-Operations-System-004)"
+)
 CC0_URL = "https://creativecommons.org/publicdomain/zero/1.0/"
 
 

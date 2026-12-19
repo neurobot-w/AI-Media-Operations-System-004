@@ -17,6 +17,20 @@ from typing import Any
 
 from app.reference import analyzer
 
+# Failures that no acknowledgement can approve: a black picture, narration that reads out
+# template text, a picture with no rights record, a section of the wrong length.
+BLOCKING = frozenset({
+    "black_frames", "spoken_template_text", "frame_count",
+    "rights_not_declared", "rights_incomplete", "asset_not_stored",
+})  # fmt: skip
+
+
+def blocking(findings: list[dict[str, Any]]) -> list[str]:
+    """Codes of failing findings that cannot be acknowledged away."""
+    return sorted(
+        {f["code"] for f in findings if f.get("severity") == "fail" and f["code"] in BLOCKING}
+    )
+
 
 def _finding(code: str, severity: str, area: str, message: str, fix: str) -> dict[str, str]:
     return {"code": code, "severity": severity, "area": area, "message": message, "fix": fix}
@@ -225,6 +239,19 @@ def check_section(
                 "style_" + row["dimension"].replace(" ", "_"), "warn", "style", row["note"],
                 row["fix"],
             ))  # fmt: skip
+    from app.storytelling.story_shape import stock_phrase
+
+    spoken = [
+        str(seg.get("text") or "")
+        for seg in storyboard.get("segments") or []
+        if stock_phrase(str(seg.get("text") or ""))
+    ]
+    if spoken:
+        findings.append(_finding(
+            "spoken_template_text", "fail", "story",
+            f"The narration speaks template or production text: “{spoken[0][:160]}”.",
+            "Edit the script to remove the line, then produce the section again.",
+        ))  # fmt: skip
     if directives.get("not_interpreted"):
         findings.append(_finding(
             "instruction_not_applied", "warn", "revision",
@@ -237,6 +264,7 @@ def check_section(
     warns = sum(1 for f in findings if f["severity"] == "warn")
     return {
         "passed": fails == 0,
+        "blocking": blocking(findings),
         "score": max(0, 100 - fails * 25 - warns * 6),
         "fail_count": fails,
         "warn_count": warns,
@@ -374,6 +402,7 @@ def check_final(
     fails = sum(1 for f in findings if f["severity"] == "fail")
     return {
         "passed": fails == 0,
+        "blocking": blocking(findings),
         "fail_count": fails,
         "warn_count": len(findings) - fails,
         "findings": findings,

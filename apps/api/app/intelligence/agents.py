@@ -730,9 +730,13 @@ class ContentStrategistAgent:
                 f"What Nobody Tells You About {short_topic}",
                 f"{short_topic}: The Questions Still Unanswered",
             ]
-        title_stems = [
+        ranked_titles = [
             check.title for check in rank_titles([fit_title(item) for item in candidates if item])
-        ][:5]
+        ]
+        # The best-ranked pattern used to win every time, so every proposal ended in the same
+        # words. Rotate among the strongest few, by topic, so titles differ from film to film.
+        lead = sum(topic.encode("utf-8")) % max(1, min(3, len(ranked_titles)))
+        title_stems = (ranked_titles[lead:] + ranked_titles[:lead])[:5]
         titles = [
             ProposalTitle(
                 title=title,
@@ -799,7 +803,7 @@ class ContentStrategistAgent:
             main_subject=topic,
             category=payload.category,
             subcategory=payload.subcategory or "",
-            central_question=f"How did {topic} develop, and which documented forces shaped it?",
+            central_question=_template_question(short_topic, topic),
             core_premise=(
                 f"A research proposal to examine {topic} through the supplied evidence "
                 "and clearly identify remaining unknowns."
@@ -876,3 +880,20 @@ class _ProposalAgentInput(BaseModel):
     competitor_observations: list[str]
     content_gaps: list[str]
     sources: list[AgentEvidence]
+
+
+def _template_question(short_topic: str, topic: str) -> str:
+    """A plain central question for a proposal written without a model, by genre."""
+    from app.storytelling.story_shape import detect_genre
+
+    genre = detect_genre(topic)
+    subject = short_topic or "this subject"
+    if genre in {"true_crime", "mystery"}:
+        return f"What does the record actually show about {subject}, and what is still unexplained?"
+    if genre in {"disaster", "war"}:
+        return f"Which decisions led to {subject}, and could it have gone differently?"
+    if genre in {"science", "technology", "nature"}:
+        return f"How does {subject} work, and what do most people get wrong about it?"
+    if genre in {"biography", "business"}:
+        return f"What turned {subject} into the story people remember?"
+    return f"How did {subject} come about, and what changed because of it?"

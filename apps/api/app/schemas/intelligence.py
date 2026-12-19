@@ -382,7 +382,7 @@ class ProposalGenerateRequest(BaseModel):
 class ProposalUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    status: Literal["draft", "saved", "approved", "rejected"] | None = None
+    status: Literal["draft", "saved", "approved", "rejected", "archived"] | None = None
     notes: str | None = Field(default=None, max_length=3000)
     revised_angle: str | None = Field(default=None, min_length=10, max_length=1200)
 

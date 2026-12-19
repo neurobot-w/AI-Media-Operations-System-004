@@ -390,6 +390,13 @@ class ScriptDevelopmentWorkflow:
         retention = RetentionBlueprint.model_validate(state["retention_blueprint"])
         chapters = [ChapterDraft.model_validate(item) for item in state.get("chapters", [])]
         completed = {chapter.chapter_key for chapter in chapters}
+        # Findings an earlier chapter narrated, so a rules-written draft never repeats them.
+        used_claim_ids: set[str] = {
+            str(claim)
+            for done in chapters
+            for block in done.blocks
+            for claim in getattr(block, "claim_ids", None) or []
+        }
         for chapter in architecture.chapters:
             if chapter.chapter_key in completed:
                 continue
@@ -422,6 +429,8 @@ class ScriptDevelopmentWorkflow:
                 previous_ending=(
                     " ".join(block.text for block in chapters[-1].blocks[-2:]) if chapters else ""
                 ),
+                already_said=" ".join(block.text for done in chapters for block in done.blocks),
+                used_claim_ids=used_claim_ids,
             )
             normalized_blocks: list[dict[str, Any]] = []
             for index, block in enumerate(result.output.narration):
