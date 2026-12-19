@@ -192,6 +192,27 @@ def lint(sentences: list[dict[str, Any]], title: str = "") -> tuple[list[dict[st
     return kept, removed
 
 
+# Narration pace used to turn words into seconds (the narrator's measured median).
+WORDS_PER_MINUTE = 150
+# A script shorter than this share of its target runtime is refused.
+SHORTEST_SHARE = 0.4
+
+
+def length_check(sentences: list[dict[str, Any]], target_minutes: float | None) -> dict[str, Any]:
+    """Whether a script is long enough for the film it was written for."""
+    words = sum(len(str(item.get("text", "")).split()) for item in sentences)
+    seconds = round(words / WORDS_PER_MINUTE * 60, 1)
+    target = float(target_minutes or 0)
+    short = target > 0 and seconds < target * 60 * SHORTEST_SHARE
+    reason = (
+        f"it is {words} words, about {seconds:g} s of narration, for a {target:g}-minute film."
+        if short
+        else ""
+    )
+    return {"words": words, "seconds": seconds, "target_minutes": target, "short": short,
+            "reason": reason}
+
+
 def integrity_summary(report: dict[str, Any]) -> dict[str, Any]:
     """Whether the Script Studio's own integrity check lets a script go into production.
 

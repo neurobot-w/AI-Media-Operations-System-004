@@ -421,6 +421,18 @@ class SectionService:
                 script_integrity = scripts.integrity_summary(
                     getattr(version, "integrity_report", None) or {}
                 )
+                length = scripts.length_check(
+                    sentences, getattr(version, "intended_runtime_minutes", None)
+                )
+                if length["short"] and not accept_unverified_script:
+                    # The D.B. Cooper script was 32 words against a 5-minute target and
+                    # became an 11-second film. A script that short is filler, not a film.
+                    raise SectionError(
+                        f"This script is too short: {length['reason']} It was written from a "
+                        "dossier without enough sourced claims. Run the research again, then "
+                        "rewrite the script, or start again and tick “Produce it anyway”.",
+                        409,
+                    )
                 if script_integrity.get("blocked") and not accept_unverified_script:
                     # The review film was written from an empty dossier: every block was
                     # unsupported and the names in it were invented. That is stopped here,

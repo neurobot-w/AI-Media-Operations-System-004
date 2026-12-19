@@ -418,6 +418,129 @@ class SmithsonianResearchConnector(ResearchSearchProvider):
             raise ConnectorError(self.name, "malformed_response") from None
 
 
+class WikipediaResearchConnector(ResearchSearchProvider):
+    """English Wikipedia: free, keyless, full article text (CC BY-SA 4.0).
+
+    Each matching article yields its lead and the sections that mention the query, one
+    document per passage, so later stages can quote exact sentences. Wikipedia is a
+    tertiary source: its sentences are leads to verify, not proof.
+    """
+
+    name = "wikipedia"
+    endpoint = "https://en.wikipedia.org/w/api.php"
+    _SKIP_SECTIONS = {
+        "references", "external links", "see also", "notes", "further reading",
+        "bibliography", "sources", "citations", "footnotes", "in popular culture",
+    }
+
+    async def search(self, query: str, *, max_results: int) -> list[ResearchDocument]:
+        limit = self._max(max_results)
+        try:
+            found = await self._get_json(
+                self.endpoint,
+                {
+                    "action": "query", "list": "search", "format": "json",
+                    "srlimit": 3, "srsearch": query[:300],
+                },
+            )
+            hits = (found.get("query") or {}).get("search") or []
+            words = _query_words(query)
+            output: list[ResearchDocument] = []
+            for hit in hits[:3]:
+                title = str(hit.get("title") or "").strip()
+                if not title:
+                    continue
+                page = await self._get_json(
+                    self.endpoint,
+                    {
+                        "action": "query", "prop": "extracts|info", "format": "json",
+                        "explaintext": 1, "exsectionformat": "wiki", "inprop": "url",
+                        "redirects": 1, "titles": title,
+                    },
+                )
+                pages = (page.get("query") or {}).get("pages") or {}
+                for item in pages.values():
+                    text = str(item.get("extract") or "")
+                    url = self._safe_url(item.get("fullurl")) or (
+                        "https://en.wikipedia.org/wiki/" + title.replace(" ", "_")
+                    )
+                    touched = _parse_provider_date(item.get("touched"))
+                    for heading, passage in wikipedia_passages(text, words, self._SKIP_SECTIONS):
+                        anchor = heading.replace(" ", "_")
+                        output.append(
+                            ResearchDocument(
+                                title=f"{title}: {heading}" if heading else title,
+                                url=f"{url}#{anchor}" if heading else url,
+                                publisher="Wikipedia",
+                                published_at=touched,
+                                source_type="encyclopedia",
+                                provider=self.name,
+                                access_level="full_text_excerpt",
+                                license_name="CC BY-SA 4.0",
+                                excerpt=passage[:1600],
+                                metadata={"article": title, "section": heading or "lead"},
+                            )
+                        )
+                        if len(output) >= limit:
+                            break
+                if len(output) >= limit:
+                    break
+            await self._record("success", len(output))
+            return output
+        except ConnectorError:
+            await self._record("provider_error")
+            raise
+        except (ValueError, TypeError, KeyError, AttributeError):
+            await self._record("malformed_response")
+            raise ConnectorError(self.name, "malformed_response") from None
+
+
+_STOP = {
+    "the", "and", "for", "with", "that", "this", "from", "what", "how", "why", "who",
+    "does", "did", "was", "were", "are", "into", "about", "after", "case", "story",
+}
+
+
+def _query_words(query: str) -> list[str]:
+    return [
+        word for word in re.findall(r"[a-z0-9]+", query.casefold())
+        if len(word) > 2 and word not in _STOP
+    ]
+
+
+def wikipedia_passages(
+    text: str, words: list[str], skip: set[str], *, size: int = 1500
+) -> list[tuple[str, str]]:
+    """The lead plus the sections that mention the query, each cut at a sentence end."""
+    sections: list[tuple[str, str]] = []
+    heading = ""
+    buffer: list[str] = []
+    for line in text.splitlines():
+        match = re.match(r"^=+\s*(.+?)\s*=+$", line.strip())
+        if match:
+            sections.append((heading, " ".join(buffer)))
+            heading, buffer = match.group(1), []
+        elif line.strip():
+            buffer.append(line.strip())
+    sections.append((heading, " ".join(buffer)))
+    scored: list[tuple[int, int, str, str]] = []
+    for order, (name, body) in enumerate(sections):
+        body = " ".join(body.split())
+        if len(body) < 120 or name.casefold() in skip:
+            continue
+        hits = sum(body.casefold().count(word) for word in words)
+        if order and not hits:
+            continue
+        passage = body[:size]
+        if len(body) > size:
+            cut = passage.rfind(". ")
+            passage = passage[: cut + 1] if cut > size // 3 else passage
+        # The lead always comes first; then the sections that say most about the query.
+        scored.append((0 if order == 0 else 1, -hits, name, passage))
+    scored.sort(key=lambda item: (item[0], item[1]))
+    return [(name, passage) for _, _, name, passage in scored]
+
+
 class ExistingSearchResearchConnector:
     name = "existing_search"
 
@@ -481,6 +604,12 @@ class ResearchConnectorRegistry:
             usage_recorder=usage_recorder,
             transport=transport(),
         )
+        self.wikipedia = WikipediaResearchConnector(
+            timeout_seconds=settings.research_connector_timeout_seconds,
+            max_results=settings.research_results_per_query,
+            usage_recorder=usage_recorder,
+            transport=transport(),
+        )
         self.search_provider = ExistingSearchResearchConnector(existing_search)
 
     def get(self, name: str) -> ExistingSearchResearchConnector | ResearchSearchProvider | None:
@@ -492,6 +621,8 @@ class ResearchConnectorRegistry:
             return self.loc
         if name == "smithsonian":
             return self.smithsonian
+        if name == "wikipedia":
+            return self.wikipedia
         return None
 
     def status(self) -> list[dict[str, Any]]:
@@ -524,6 +655,17 @@ class ResearchConnectorRegistry:
                     "abstract when indexed",
                     "open-access indicators",
                 ],
+            },
+            {
+                "name": "wikipedia",
+                "configured": True,
+                "status": "configured_not_live_tested",
+                "description": (
+                    "English Wikipedia full text (CC BY-SA 4.0), free and keyless. Gives "
+                    "quotable sentences to build claims from; verify them against primary "
+                    "sources."
+                ),
+                "data_types": ["article passages", "section links", "last edit date"],
             },
             {
                 "name": "library_of_congress",
@@ -559,6 +701,7 @@ class ResearchConnectorRegistry:
             self.openalex.close(),
             self.loc.close(),
             self.smithsonian.close(),
+            self.wikipedia.close(),
             return_exceptions=True,
         )
 

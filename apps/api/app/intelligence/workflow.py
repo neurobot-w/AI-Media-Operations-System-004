@@ -814,11 +814,6 @@ class DiscoveryWorkflow:
                         },
                     )
                 await self._update_query(query_id, "succeeded", len(posts))
-            if not social.x_configured:
-                warnings.append(
-                    "X (Twitter) was skipped: it has no keyless search. Set X_BEARER_TOKEN "
-                    "to include it."
-                )
 
         if (
             request_data.get("include_youtube_signals", True)

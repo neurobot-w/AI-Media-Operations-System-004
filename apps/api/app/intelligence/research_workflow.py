@@ -21,6 +21,7 @@ from app.intelligence.research_agents import (
     ResearchAgentSource,
     parse_date_label,
     quote_is_verbatim,
+    rule_findings,
     run_research_agent,
     sensitive_subject,
 )
@@ -472,6 +473,13 @@ class ResearchWorkflow:
         warnings = list(execution.warning_codes)
         if rejected:
             warnings.append("unverifiable_or_unsafe_model_citations_filtered")
+        if agent_name == "investigative_reporting" and accepted == 0 and not context.claims:
+            # No model claims (quota, outage or model processing off): lift exact fact
+            # sentences from the passages so the script has evidence to cite.
+            lifted = await self._rule_claims(dossier_id, context)
+            if lifted:
+                accepted += lifted
+                warnings.append("claims_extracted_by_rules")
         output_data = output.model_dump(mode="json")
         output_data["findings"] = min(accepted, len(findings))
         output_data["filtered_findings"] = rejected
@@ -673,6 +681,31 @@ class ResearchWorkflow:
                     )
                 ),
             )
+
+    async def _rule_claims(self, dossier_id: uuid.UUID, context: ResearchAgentContext) -> int:
+        async with self.database.session_factory() as session:
+            rows = list(
+                (
+                    await session.scalars(
+                        select(ResearchSource)
+                        .where(ResearchSource.dossier_id == dossier_id)
+                        .order_by(ResearchSource.evaluation_score.desc(), ResearchSource.created_at)
+                    )
+                ).all()
+            )
+        topic = " ".join(
+            [context.title, context.central_question, *context.research_questions[:6]]
+        )
+        findings = rule_findings(
+            [(str(row.id), row.title, row.excerpt or "") for row in rows if row.excerpt],
+            topic,
+            limit=self.service.settings.research_max_sources,
+        )
+        for finding in findings:
+            if _looks_like_instruction_or_private_data(finding.claim_text):
+                continue
+            await self._persist_finding(dossier_id, finding)
+        return len(findings)
 
     async def _persist_finding(self, dossier_id: uuid.UUID, finding: CitationFinding) -> None:
         fingerprint = sha256_text(" ".join(finding.claim_text.casefold().split()))

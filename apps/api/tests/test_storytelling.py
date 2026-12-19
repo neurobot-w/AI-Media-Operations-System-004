@@ -325,6 +325,21 @@ async def seed_ready_research_input(
                 created_by="human_researcher",
             )
         )
+        # A script needs at least six sourced claims; five more context assertions.
+        for number in range(5):
+            session.add(
+                ResearchClaim(
+                    dossier_id=dossier.id,
+                    fingerprint=f"phase4-context-{claim_id}-{number}",
+                    text=f"The reviewed test record holds supporting detail number {number + 2}.",
+                    claim_type="source_assertion",
+                    atomicity_status="candidate",
+                    review_status="unreviewed",
+                    is_material=True,
+                    scope_note="Context only.",
+                    created_by="agent",
+                )
+            )
         await session.flush()
         dossier.latest_run_id = research_run.id
         await session.commit()
