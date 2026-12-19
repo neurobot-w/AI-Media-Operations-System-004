@@ -176,3 +176,49 @@ async def test_cleanup_removes_folders_of_projects_that_no_longer_exist(
     assert response.json()["freed_bytes"] >= 2048
     assert not orphan.exists()
     assert ids["folders"]["visual"].exists()
+
+
+@pytest.mark.asyncio
+async def test_deleting_a_video_removes_its_production_studio_film(
+    app: Any, client: httpx.AsyncClient, admin_headers: dict[str, str]
+) -> None:
+    from app.models.sections import SectionProduction
+
+    ids = await _seed(app, client, admin_headers)
+    settings = get_settings()
+    async with app.state.database.session_factory() as session:
+        handed = SectionProduction(
+            title="Handed-off film", status="approved", video_project_id=ids["video_project_id"]
+        )
+        pasted = SectionProduction(title="Pasted-script film", status="awaiting_final_approval")
+        session.add_all([handed, pasted])
+        await session.commit()
+        handed_id, pasted_id = handed.id, pasted.id
+    folder = storage_manager._production_dir(settings, handed_id)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "final.mp4").write_bytes(b"x" * 2048)
+
+    listed = (await client.get("/api/v1/storage", headers=admin_headers)).json()
+    films = [
+        item for group in listed["productions"] for item in group["items"]
+        if item["kind"] == "production"
+    ]
+    assert {item["id"] for item in films} >= {str(handed_id), str(pasted_id)}
+
+    response = await client.delete(
+        f"/api/v1/storage/video/{ids['video_project_id']}", headers=admin_headers
+    )
+    assert response.status_code == 200, response.text
+    assert not folder.exists()
+    productions = (
+        await client.get("/api/v1/sections/productions", headers=admin_headers)
+    ).json()["productions"]
+    assert str(handed_id) not in {p["id"] for p in productions}
+
+    # A film with no video of its own can be deleted from Storage directly.
+    response = await client.delete(
+        f"/api/v1/storage/production/{pasted_id}", headers=admin_headers
+    )
+    assert response.status_code == 200, response.text
+    async with app.state.database.session_factory() as session:
+        assert await session.get(SectionProduction, pasted_id) is None

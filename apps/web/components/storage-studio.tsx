@@ -17,8 +17,9 @@ const WHAT_GOES: Record<StorageItem["kind"], string> = {
   video: "the final video, its downloads and its shorts",
   audio: "the voiceover, music, effects and final mix",
   visual: "every scene picture and clip",
-  script: "the script and everything made from it: visuals, audio, final videos and shorts",
+  script: "the script and everything made from it: films, visuals, audio, final videos and shorts",
   dossier: "the research dossier, every script written from it, and everything those scripts made",
+  production: "the Production Studio film: its sections, narration, renders and final cut",
 };
 
 function deleteLabel(item: StorageItem): string {
@@ -26,6 +27,7 @@ function deleteLabel(item: StorageItem): string {
   if (item.kind === "audio") return "Delete audio";
   if (item.kind === "visual") return "Delete visuals";
   if (item.kind === "script") return "Delete script";
+  if (item.kind === "production") return "Delete film";
   return "Delete dossier";
 }
 
@@ -138,7 +140,7 @@ export function StorageStudio() {
               {production.items.map((item) => {
                 const key = `${item.kind}:${item.id}`;
                 const blocked = item.busy || item.scheduled;
-                const files = item.kind === "video" || item.kind === "audio" || item.kind === "visual";
+                const files = item.kind === "video" || item.kind === "audio" || item.kind === "visual" || item.kind === "production";
                 return (
                   <li className="storage-item" key={key}>
                     <div className="storage-item-main">
