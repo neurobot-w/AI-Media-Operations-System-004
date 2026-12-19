@@ -29,6 +29,7 @@ from app.models.audio import AudioAsset, AudioJob, AudioProject
 from app.models.intelligence import DocumentaryProposal
 from app.models.publishing import Publication, PublishingPackage, PublishQueueItem
 from app.models.research import ResearchDossier
+from app.models.sections import ProductionSection, SectionProduction
 from app.models.shorts import ShortFormProject, ShortRenderJob
 from app.models.storytelling import ScriptProject
 from app.models.video import VideoProject, VideoRenderJob, VideoRenderOutput
@@ -36,7 +37,7 @@ from app.models.visual import VisualAsset, VisualProject, VisualRenderJob
 
 logger = logging.getLogger(__name__)
 
-KINDS = ("video", "audio", "visual", "script", "dossier")
+KINDS = ("video", "audio", "visual", "script", "dossier", "production")
 _BUSY = ("queued", "retrying", "running", "rendering", "processing", "claimed", "cancel_requested")
 _PUBLISHED = ("PUBLISHED", "published")
 _ORPHAN_MIN_AGE_SECONDS = 900
@@ -81,6 +82,10 @@ def _audio_dir(settings: Settings, project_id: uuid.UUID) -> Path:
 
 def _video_dir(settings: Settings, project_id: uuid.UUID) -> Path:
     return _root(settings.video_storage_root) / "video" / str(project_id)
+
+
+def _production_dir(settings: Settings, production_id: uuid.UUID) -> Path:
+    return _root(settings.sections_storage_root) / str(production_id)
 
 
 def _shorts_dir(settings: Settings, short_project_id: uuid.UUID) -> Path:
@@ -147,6 +152,16 @@ async def overview(database: Database, settings: Settings) -> dict[str, Any]:
         audios = list((await session.scalars(select(AudioProject))).all())
         videos = list((await session.scalars(select(VideoProject))).all())
         shorts = list((await session.scalars(select(ShortFormProject))).all())
+        films = list((await session.scalars(select(SectionProduction))).all())
+        busy_films = set(
+            (
+                await session.scalars(
+                    select(ProductionSection.production_id).where(
+                        ProductionSection.status.in_(_section_working())
+                    )
+                )
+            ).all()
+        )
         visual_rows = await _sums(
             session, VisualAsset.file_size_bytes, VisualAsset.visual_project_id
         )
@@ -172,6 +187,7 @@ async def overview(database: Database, settings: Settings) -> dict[str, Any]:
             "audio": {p.id: _dir_bytes(_audio_dir(settings, p.id)) for p in audios},
             "video": {p.id: _dir_bytes(_video_dir(settings, p.id)) for p in videos},
             "shorts": {p.id: _dir_bytes(_shorts_dir(settings, p.id)) for p in shorts},
+            "production": {p.id: _dir_bytes(_production_dir(settings, p.id)) for p in films},
         }
 
     on_disk = await asyncio.to_thread(measure)
@@ -186,6 +202,18 @@ async def overview(database: Database, settings: Settings) -> dict[str, Any]:
         return grouped
 
     visual_by, audio_by, video_by = by_script(visuals), by_script(audios), by_script(videos)
+    films_by = by_script(films)
+
+    def film_item(film: SectionProduction) -> dict[str, Any]:
+        return _item(
+            "production",
+            film,
+            "Production Studio film",
+            on_disk["production"].get(film.id, 0),
+            busy=film.id in busy_films,
+            note="Also removes it from the Production Studio.",
+        )
+
     dossier_by_id = {d.id: d for d in dossiers}
     scripts_per_dossier: dict[uuid.UUID, int] = {}
     for script in scripts:
@@ -195,7 +223,7 @@ async def overview(database: Database, settings: Settings) -> dict[str, Any]:
 
     productions: list[dict[str, Any]] = []
     for script in scripts:
-        items: list[dict[str, Any]] = []
+        items: list[dict[str, Any]] = [film_item(film) for film in films_by.get(script.id, [])]
         for video in video_by.get(script.id, []):
             linked = shorts_by_video.get(video.id, [])
             size = max(on_disk["video"].get(video.id, 0), video_rows.get(video.id, 0))
@@ -277,6 +305,21 @@ async def overview(database: Database, settings: Settings) -> dict[str, Any]:
                 "title": dossier.title,
                 "updated_at": item["updated_at"],
                 "bytes": 0,
+                "items": [item],
+            }
+        )
+    script_ids = {script.id for script in scripts}
+    for film in films:
+        if film.script_project_id in script_ids:
+            continue
+        # Films made from a pasted script have no script project of their own.
+        item = film_item(film)
+        productions.append(
+            {
+                "id": str(film.id),
+                "title": film.title,
+                "updated_at": item["updated_at"],
+                "bytes": item["bytes"],
                 "items": [item],
             }
         )
@@ -425,8 +468,47 @@ async def _delete_video(
             PublishingPackage.id.not_in(published),
         )
     )
+    # The Production Studio film this video was handed off from shows the same film; it
+    # would otherwise stay listed there after the user deleted the video.
+    paths += await _delete_films(
+        session, settings, await _films(session, SectionProduction.video_project_id, video.id)
+    )
     await session.delete(video)
     return paths
+
+
+def _section_working() -> set[str]:
+    from app.sections.service import WORKING
+
+    return set(WORKING)
+
+
+async def _delete_films(
+    session: AsyncSession, settings: Settings, films: list[SectionProduction]
+) -> list[Path]:
+    """Production Studio films go with what they were made from or handed off as."""
+    paths: list[Path] = []
+    for film in films:
+        busy = await session.scalar(
+            select(func.count())
+            .select_from(ProductionSection)
+            .where(
+                ProductionSection.production_id == film.id,
+                ProductionSection.status.in_(_section_working()),
+            )
+        )
+        if busy:
+            raise StorageBusy(
+                f"“{film.title}” is being produced right now. Cancel its section in the "
+                "Production Studio, then delete."
+            )
+        paths.append(_production_dir(settings, film.id))
+        await session.delete(film)
+    return paths
+
+
+async def _films(session: AsyncSession, column: Any, value: Any) -> list[SectionProduction]:
+    return list((await session.scalars(select(SectionProduction).where(column == value))).all())
 
 
 async def _delete_audio(
@@ -471,6 +553,9 @@ async def _delete_script(
         )
     ).all():
         paths += await _delete_visual(session, settings, visual)
+    paths += await _delete_films(
+        session, settings, await _films(session, SectionProduction.script_project_id, script.id)
+    )
     await session.flush()
     await session.delete(script)
     return paths
@@ -489,6 +574,7 @@ async def delete_item(
         "visual": VisualProject,
         "script": ScriptProject,
         "dossier": ResearchDossier,
+        "production": SectionProduction,
     }
     async with database.session_factory() as session:
         row = await session.get(models[kind], item_id)
@@ -503,6 +589,8 @@ async def delete_item(
             paths = await _delete_visual(session, settings, row)
         elif kind == "script":
             paths = await _delete_script(session, settings, row)
+        elif kind == "production":
+            paths = await _delete_films(session, settings, [row])
         else:
             if row.status in ("queued", "running"):
                 raise StorageBusy(

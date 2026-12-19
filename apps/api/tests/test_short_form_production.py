@@ -6,6 +6,7 @@ a completed Phase 7 documentary (ffprobe-validated) — no mock videos.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from pathlib import Path
 from typing import Any
@@ -380,8 +381,18 @@ async def test_end_to_end_renders_real_vertical_mp4(
         json={"mode": "clip"},
         headers=admin_headers,
     )
-    assert run.status_code == 200, run.text
-    payload = run.json()["data"]
+    # The run starts in the background and answers at once; poll it to the end.
+    assert run.status_code == 202, run.text
+    run_id = run.json()["data"]["run_id"]
+    for _ in range(600):
+        polled = (await client.get(f"/api/v1/shorts/runs/{run_id}", headers=admin_headers)).json()[
+            "data"
+        ]
+        if polled["status"] in {"completed", "failed", "cancelled"}:
+            break
+        await asyncio.sleep(0.5)
+    assert polled["status"] == "completed", polled
+    payload = polled["result"]
     assert payload["candidates"], payload
     qa = payload["qa"]
     assert qa, payload

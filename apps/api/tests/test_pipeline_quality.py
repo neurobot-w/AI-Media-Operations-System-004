@@ -75,7 +75,7 @@ async def test_social_collector_never_raises_when_every_source_is_down() -> None
     measured = await collector.measure("index funds")
     assert measured.youtube_results is None and measured.news_articles_7d is None
     platforms = {item["platform"]: item for item in collector.platforms()}
-    assert platforms["x"]["configured"] is False
+    assert "x" not in platforms and platforms["google_trends"]["configured"] is True
 
 
 def test_chapters_get_a_role_by_position() -> None:

@@ -666,30 +666,65 @@ def build_kit(
     script: str,
     chapters: list[dict[str, Any]] | None = None,
     sources: list[str] | None = None,
+    genre: str | None = None,
 ) -> dict[str, Any]:
     """Everything offered after the edit: six thumbnails (as PNG bytes) and the captions.
 
     ``sources`` are the scene films and pictures, which carry no burned captions; the
     strongest frames among them are used first, the finished film only to fill in.
+    Each thumbnail is a designed composition (``app.video.thumbnail_design``): a cut-out
+    subject in a spotlight, an evidence board, a monument word, or a two-way comparison.
     """
+    from app.storytelling.story_shape import detect_genre
+    from app.video import thumbnail_design as design
+
     captions = caption_options(title, script, chapters, duration)
     heads = captions["thumbnail_text"]
-    frames = source_frames(sources or [])
+    frames = source_frames(sources or [], count=6)
     if len(frames) < 3 and video_path:
         frames += candidate_frames(video_path, duration, 3 - len(frames))
+    genre = genre or detect_genre(title, script)
+    pictures = design.order_pictures(frames) if frames else []
+    surnames = list(dict.fromkeys(n.split()[-1].upper() for n in _names(title, script)))
+    # A comparison only when the title sets one up ("New York vs Madrid"), so a label never
+    # names a picture of someone or somewhere else.
+    sides = re.split(r"\s+(?:vs\.?|v\.|versus)\s+", craft.clean_subject(title), flags=re.I)
+    labels = None
+    if len(sides) == 2 and all(1 <= len(s.split()) <= 3 for s in sides):
+        labels = (sides[0].strip().upper(), sides[1].strip().upper())
+    # The title's own last word after a colon is usually its hook ("...: Who Vanished").
+    tail = title.split(":", 1)[1].split() if ":" in title else []
+    hook = tail[-1].strip(".,!?").upper() if tail and len(tail[-1]) >= 4 else ""
+    kinds = design.plan(has_pair=labels is not None and len(pictures) >= 2,
+                        picture_count=len(pictures))  # fmt: skip
     thumbnails: list[dict[str, Any]] = []
     for kind, size in (("long", LONG_SIZE), ("short", SHORT_SIZE)):
         for index in range(3):
             head = heads[index % len(heads)]
-            frame = frames[index % len(frames)] if frames else None
-            image = draw_thumbnail(frame, head, layout=index, size=size)
+            chosen = kinds[index % len(kinds)]
+            word = (punch_words(head, limit=1) or [""])[0].strip(".,!?:;").upper()
+            if chosen == "spotlight" and index == 0 and hook:
+                word = hook
+            if chosen == "monument":
+                word = next((n for n in surnames if n.lower() in title.lower()), word)
+            try:
+                image = design.design(
+                    chosen, pictures=pictures, word=word, title=title, labels=labels,
+                    size=size, genre=genre, seed=index + 7,
+                ).convert("RGB")  # fmt: skip
+                text = labels and chosen == "versus" and " vs ".join(labels) or word
+            except Exception:  # noqa: BLE001 - a plain layout is better than none
+                frame = frames[index % len(frames)] if frames else None
+                image = draw_thumbnail(frame, head, layout=index, size=size)
+                chosen, text = "plain", head["text"]
             buffer = io.BytesIO()
             image.save(buffer, format="PNG", optimize=True)
             thumbnails.append(
                 {
                     "name": f"thumbnail-{kind}-{index + 1}.png",
                     "format": kind,
-                    "text": head["text"],
+                    "design": chosen,
+                    "text": text,
                     "width": size[0],
                     "height": size[1],
                     "data": buffer.getvalue(),

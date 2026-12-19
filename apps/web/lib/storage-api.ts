@@ -2,7 +2,7 @@ import { ApiError } from "@/lib/api";
 
 // Types mirroring /api/v1/storage responses.
 
-export type StorageKind = "video" | "audio" | "visual" | "script" | "dossier";
+export type StorageKind = "video" | "audio" | "visual" | "script" | "dossier" | "production";
 
 export interface StorageItem {
   kind: StorageKind;

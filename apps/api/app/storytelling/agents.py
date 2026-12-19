@@ -1503,11 +1503,15 @@ def _fallback_chapter(
     pool = [item for item in brief.evidence_findings if item.claim_id not in used]
     if chapter.essential_claim_ids:
         findings = [item for item in pool if item.claim_id in chapter.essential_claim_ids]
+        if len(findings) < 3:
+            # Too few assigned claims for the chapter's length: top up from the unused ones.
+            findings += [item for item in pool if item not in findings][: 3 - len(findings)]
     else:
         # No claims assigned: take this chapter's fair share of what is still unused.
         share = max(1, ceil(len(pool) / max(total - index, 1)))
         findings = pool[:share]
-    findings = findings[:6]
+    # About 22 spoken words per finding: a 5-minute chapter plan of ~280 words takes ~12.
+    findings = findings[: max(6, int(getattr(chapter, "word_allocation", 0) or 0) // 22)]
     facts: list[tuple[str, list[str]]] = []
     seen: set[str] = set()
 

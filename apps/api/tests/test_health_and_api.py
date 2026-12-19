@@ -149,9 +149,7 @@ async def test_system_dashboard_returns_pipeline_funnel(
         "proposals",
         "research",
         "scripts",
-        "visuals",
-        "audio",
-        "video",
+        "production",
         "shorts",
         "publishing",
     ]

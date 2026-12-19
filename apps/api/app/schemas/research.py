@@ -6,14 +6,16 @@ from uuid import UUID
 
 from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, field_validator
 
-ResearchConnectorName = Literal["existing_search", "openalex", "library_of_congress", "smithsonian"]
+ResearchConnectorName = Literal[
+    "existing_search", "wikipedia", "openalex", "library_of_congress", "smithsonian"
+]
 
 
 class ResearchDossierCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     proposal_id: UUID
-    connectors: list[ResearchConnectorName] = Field(default_factory=list, max_length=4)
+    connectors: list[ResearchConnectorName] = Field(default_factory=list, max_length=5)
     allow_model_processing: bool = False
 
     @field_validator("connectors")

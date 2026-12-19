@@ -68,6 +68,10 @@ class ResearchNotFound(Exception):
     pass
 
 
+# Fewest sourced claims before a dossier can be marked ready for a script.
+MIN_SCRIPT_CLAIMS = 6
+
+
 class ResearchConflict(Exception):
     pass
 
@@ -241,11 +245,14 @@ class ResearchService:
                 "retained_full_document_bodies": False,
                 "cost_basis": "provider-specific charges are not estimated; use the provider dashboard",  # noqa: E501
             }
+            # Wikipedia is always read: it is free, keyless and gives full sentences that
+            # claims can quote, where search engines give only snippets.
+            connectors = list(dict.fromkeys(["wikipedia", *payload.connectors]))
             dossier = ResearchDossier(
                 proposal_id=proposal.id,
                 title=proposal.working_title[:500],
                 status="queued",
-                connector_selection=list(payload.connectors),
+                connector_selection=connectors,
                 allow_model_processing=payload.allow_model_processing,
                 progress=0.0,
                 readiness={},
@@ -261,7 +268,7 @@ class ResearchService:
                 state_json={
                     "dossier_id": str(dossier.id),
                     "proposal_id": str(proposal.id),
-                    "connector_selection": list(payload.connectors),
+                    "connector_selection": connectors,
                     "allow_model_processing": payload.allow_model_processing,
                     "warnings": [],
                 },
@@ -849,6 +856,13 @@ class ResearchService:
                 dossier_id,
                 sensitive_acknowledged=sensitive_ack,
             )
+            claims = int((readiness.get("metrics") or {}).get("material_claims") or 0)
+            if payload.outcome == "ready_for_future_development" and claims < MIN_SCRIPT_CLAIMS:
+                raise ResearchConflict(
+                    f"This dossier has {claims} sourced claim(s); a script needs at least "
+                    f"{MIN_SCRIPT_CLAIMS}. Run the research again, add claims by hand, or mark it "
+                    "as needing more research."
+                )
             dossier.sensitive_handling_acknowledged = sensitive_ack
             dossier.readiness = readiness
             dossier.reviewed_at = now
@@ -1080,12 +1094,25 @@ class ResearchService:
                     "reason": "No automated gate can establish historical truth, authenticity, completeness, or scholarly consensus.",  # noqa: E501
                 },
             ]
-            blocking_count = 0
+            enough_claims = len(material_claims) >= MIN_SCRIPT_CLAIMS
+            gates.insert(
+                0,
+                {
+                    "key": "evidence_for_a_script",
+                    "status": "pass" if enough_claims else "blocked",
+                    "blocking": not enough_claims,
+                    "reason": (
+                        f"{len(material_claims)} sourced claims; a script needs at least "
+                        f"{MIN_SCRIPT_CLAIMS} to cite."
+                    ),
+                },
+            )
+            blocking_count = 0 if enough_claims else 1
             open_gaps = sum(1 for item in gates if item["status"] == "warning")
             return {
                 "version": "phase3-readiness-v2-advisory",
                 "status": "eligible_for_human_review" if open_gaps == 0 else "advisory_gaps",
-                "can_approve": True,
+                "can_approve": enough_claims,
                 "open_gap_count": open_gaps,
                 "human_review_required": True,
                 "blocking_gate_count": blocking_count,

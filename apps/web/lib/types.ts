@@ -538,6 +538,7 @@ export interface ProposalList {
 }
 
 export type ResearchConnectorName =
+  | "wikipedia"
   | "existing_search"
   | "openalex"
   | "library_of_congress"
@@ -2220,6 +2221,7 @@ export interface ShortsRun {
   created_at: string;
   completed_at: string | null;
   nodes: string[];
+  result: Omit<ShortsPipelineResult, "project_id"> | null;
 }
 
 export interface CompetitorSuggestion {

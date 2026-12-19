@@ -170,8 +170,9 @@ describe("Phase 3 Research Studio", () => {
 
     expect(await screen.findByText("A human-approved history proposal")).toBeInTheDocument();
     expect(screen.getByText(/does not create scripts, media, or production tasks/)).toBeInTheDocument();
-    const queueButton = screen.getByRole("button", { name: /Queue Phase 3/i });
-    expect(queueButton).toBeDisabled();
+    const queueButton = screen.getByRole("button", { name: /Start research/i });
+    // Wikipedia is always read, so research can start without ticking another source.
+    expect(queueButton).toBeEnabled();
 
     fireEvent.click(screen.getByRole("checkbox", { name: /OpenAlex scholarly catalog/i }));
     expect(queueButton).toBeEnabled();

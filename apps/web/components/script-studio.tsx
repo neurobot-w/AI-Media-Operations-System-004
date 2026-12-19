@@ -21,7 +21,6 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldAlert,
-  ShieldCheck,
   Sparkles,
   X,
 } from "lucide-react";
@@ -50,6 +49,7 @@ import {
   startScriptProject,
 } from "@/lib/api";
 import { ApiError } from "@/lib/api";
+import { StudioMeter, StudioSteps, type StudioStep } from "@/components/studio-steps";
 import type {
   ScriptActionResult,
   ScriptProject,
@@ -60,6 +60,35 @@ import type {
 } from "@/lib/types";
 
 const processingStatuses = new Set(["queued", "running", "retrying"]);
+// Same reading pace the Production Studio uses to check a script's length.
+const WORDS_PER_MINUTE = 150;
+
+function scriptSteps(status: string | null): StudioStep[] {
+  const order = ["pick", "structure", "narration", "final", "approved"];
+  const at = !status || status === "draft"
+    ? "pick"
+    : status === "awaiting_story_approval"
+      ? "structure"
+      : status === "awaiting_final_approval" || status === "requires_correction"
+        ? "final"
+        : status === "approved"
+          ? "approved"
+          : "narration";
+  const blocked = status === "blocked_research" || status === "awaiting_research" || status === "failed";
+  const stateOf = (key: string): StudioStep["state"] => {
+    const here = order.indexOf(at);
+    const mine = order.indexOf(key);
+    if (mine < here) return "done";
+    if (mine === here) return blocked ? "blocked" : "active";
+    return "waiting";
+  };
+  return [
+    { title: "Pick an idea and its research", detail: "Only a dossier marked ready, with sourced claims, can be written from.", state: stateOf("pick") },
+    { title: "Approve the story shape", detail: "Check the question, the chapters and the hook before any narration is written.", state: stateOf("structure") },
+    { title: "Narration is written", detail: "Every line is tied to a claim from the research.", state: stateOf("narration") },
+    { title: "Final check and approve", detail: "Length, evidence links and integrity, then send it to the Production Studio.", state: stateOf("final") },
+  ];
+}
 const narrativeApproaches = [
   "chronological",
   "investigative",
@@ -582,16 +611,11 @@ export default function ScriptStudio() {
   }
 
   const submitDisabled = busyAction !== null;
+  const targetWords = Math.round((project?.config.target_runtime_minutes ?? 0) * WORDS_PER_MINUTE);
 
   return (
     <div className="script-studio">
-      <div className="script-boundary-banner">
-        <ShieldCheck aria-hidden="true" size={18} />
-        <div>
-          <strong>Phase 4 · human-controlled documentary writing</strong>
-          <p>Approved Phase 2 proposals and ready, human-reviewed Phase 3 dossiers are required. The workflow creates versioned narration and textual scene concepts only—no media assets, video, or publishing.</p>
-        </div>
-      </div>
+      <StudioSteps label="Script steps" steps={scriptSteps(project?.status ?? null)} />
 
       {feedback ? <Notice tone={feedback.tone}>{feedback.message}</Notice> : null}
 
@@ -629,6 +653,17 @@ export default function ScriptStudio() {
                   <div aria-label="Workflow progress" className="run-progress-track"><span style={{ width: `${Math.max(0, Math.min(100, project.progress * 100))}%` }} /></div>
                   <span>{Math.round(project.progress * 100)}% · {label(project.current_node ?? "not started")}</span>
                 </div>
+                {activeVersion && targetWords > 0 ? (
+                  <StudioMeter
+                    label="Length against the runtime target"
+                    note={activeVersion.word_count >= targetWords * 0.4
+                      ? `About ${activeVersion.estimated_runtime_minutes.toFixed(1)} min of narration.`
+                      : `Only about ${activeVersion.estimated_runtime_minutes.toFixed(1)} min of narration: the Production Studio refuses a script under 40% of its target. Send it back for more research.`}
+                    target={targetWords}
+                    unit="words"
+                    value={activeVersion.word_count}
+                  />
+                ) : null}
                 <div className="script-project-metrics">
                   <div><span>Runtime target</span><strong>{project.config.target_runtime_minutes} min</strong></div>
                   <div><span>Chapters</span><strong>{project.config.preferred_chapter_count > 0 ? project.config.preferred_chapter_count : (activeStoryChapters.length || "Automatic")}</strong></div>

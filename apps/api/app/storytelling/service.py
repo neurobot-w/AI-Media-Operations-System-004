@@ -131,6 +131,10 @@ def _draft_chapters_from_structure(state: dict[str, Any]) -> list[ChapterDraft]:
     return drafts
 
 
+# Fewest sourced claims a dossier needs before a script can be written from it.
+MIN_SCRIPT_CLAIMS = 6
+
+
 class ScriptNotFound(LookupError):
     pass
 
@@ -1564,6 +1568,24 @@ class DocumentaryScriptService:
             # Readiness gates are advisory; the human review outcome is the decision.
             (cutoff is not None, "A Phase 3 research cut-off timestamp is required."),
         ]
+        # A script is written from the dossier's claims; with too few it can only be filler
+        # (the D.B. Cooper dossier had none and its "5-minute" script came out 32 words).
+        claim_count = int(
+            await session.scalar(
+                select(func.count(ResearchClaim.id)).where(
+                    ResearchClaim.dossier_id == dossier.id,
+                    ResearchClaim.is_material.is_(True),
+                )
+            )
+            or 0
+        )
+        conditions.append(
+            (
+                claim_count >= MIN_SCRIPT_CLAIMS,
+                f"The dossier has {claim_count} sourced claim(s); a script needs at least "
+                f"{MIN_SCRIPT_CLAIMS}. Run the research again or add claims before writing.",
+            )
+        )
         missing = [reason for passed, reason in conditions if not passed]
         return {
             "status": "ready_for_script_development" if not missing else "blocked",

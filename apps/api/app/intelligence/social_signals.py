@@ -5,9 +5,10 @@ figures, so trend lists and opportunity scores can show where a number came
 from. Nothing is estimated by a language model. A provider that fails or is
 blocked simply contributes nothing: callers treat missing figures as unknown.
 
-Providers that need no key: Google News, Bluesky, Mastodon, Hacker News, Lemmy,
-Wikipedia pageviews and public YouTube search results. X (Twitter) is used when
-``X_BEARER_TOKEN`` is set, because X offers no keyless search.
+Every provider is free and needs no key: Google News, Bing News, Google Trends,
+Bluesky, Mastodon, Hacker News, Lemmy, Wikipedia pageviews and public YouTube search
+results. X (Twitter) and Reddit are not used: X has no free search and Reddit refuses
+requests from cloud servers.
 """
 
 from __future__ import annotations
@@ -74,7 +75,7 @@ def _overlap(words: list[str], text: str) -> float:
     if not words:
         return 0.0
     lowered = text.lower()
-    return sum(1 for word in words if word in lowered) / len(words)
+    return sum(1 for word in words if word.lower() in lowered) / len(words)
 
 
 def _clean(text: str, limit: int = 240) -> str:
@@ -208,6 +209,10 @@ def parse_youtube_results(html: str) -> list[dict[str, Any]]:
     return found
 
 
+# Sources whose own order already says what matters; their titles are not re-filtered.
+_RANKED_BY_SOURCE = frozenset({"google_news", "bing_news", "google_trends"})
+
+
 class SocialSignalCollector:
     """Fetches trending posts and public demand figures. Never raises."""
 
@@ -229,16 +234,20 @@ class SocialSignalCollector:
 
     @property
     def x_configured(self) -> bool:
-        return bool(self.x_bearer_token)
+        # Kept for callers that still ask; X is no longer searched (no free API).
+        return False
 
     def platforms(self) -> list[dict[str, Any]]:
         names = [
             ("google_news", "Google News", True),
+            ("bing_news", "Bing News", True),
+            ("google_trends", "Google Trends", True),
+            ("youtube", "YouTube", True),
+            ("wikipedia", "Wikipedia", True),
             ("bluesky", "Bluesky", True),
             ("mastodon", "Mastodon", True),
             ("hackernews", "Hacker News", True),
             ("lemmy", "Lemmy", True),
-            ("x", "X (Twitter)", self.x_configured),
         ]
         return [
             {"platform": key, "label": label, "configured": bool(ok and self.enabled)}
@@ -286,7 +295,10 @@ class SocialSignalCollector:
                 self._mastodon(client, query),
                 self._hackernews(client, query),
                 self._lemmy(client, query),
-                self._x(client, query),
+                self._bing_news(client, query),
+                self._google_trends(client, query),
+                self._youtube(client, query),
+                self._wikipedia(client, query),
                 return_exceptions=True,
             )
         posts: list[SocialPost] = []
@@ -300,7 +312,7 @@ class SocialSignalCollector:
             relevant = [
                 post
                 for post in group
-                if post.platform == "google_news" or _overlap(words, post.title) >= 0.5
+                if post.platform in _RANKED_BY_SOURCE or _overlap(words, post.title) >= 0.5
             ]
             ranked = sorted(relevant, key=lambda post: post.engagement, reverse=True)
             posts.extend(ranked[:per_platform])
@@ -500,52 +512,166 @@ class SocialSignalCollector:
             )
         return posts
 
-    async def _x(self, client: httpx.AsyncClient, query: str) -> list[SocialPost]:
-        if not self.x_configured:
-            return []
-        url = (
-            "https://api.x.com/2/tweets/search/recent"
-            f"?query={quote(query + ' -is:retweet lang:en')}&max_results=25"
-            "&sort_order=relevancy&tweet.fields=public_metrics,created_at"
-            "&expansions=author_id&user.fields=username"
-        )
+    async def _bing_news(self, client: httpx.AsyncClient, query: str) -> list[SocialPost]:
+        """Bing News RSS: free, keyless, ordered by Bing's own prominence."""
         response = await self._get(
-            client, url, headers={"Authorization": f"Bearer {self.x_bearer_token}"}
+            client, f"https://www.bing.com/news/search?q={quote(query)}&format=rss&setlang=en-US"
         )
         if response is None:
             return []
-        payload = response.json()
-        users = {
-            str(user.get("id")): str(user.get("username") or "")
-            for user in (payload.get("includes") or {}).get("users", [])
-        }
-        posts = []
-        for item in payload.get("data", []):
-            text = _clean(str(item.get("text") or ""))
-            public = item.get("public_metrics") or {}
-            metrics = {
-                "likes": int(public.get("like_count") or 0),
-                "reposts": int(public.get("retweet_count") or 0),
-                "replies": int(public.get("reply_count") or 0),
-                "quotes": int(public.get("quote_count") or 0),
-            }
-            if public.get("impression_count") is not None:
-                metrics["views"] = int(public.get("impression_count") or 0)
-            username = users.get(str(item.get("author_id")), "")
-            if len(text) < 20:
+        try:
+            root = ElementTree.fromstring(response.text)
+        except ElementTree.ParseError:
+            return []
+        cutoff = datetime.now(UTC) - timedelta(days=7)
+        posts: list[SocialPost] = []
+        for position, node in enumerate(list(root.iter("item"))[:15]):
+            title = _clean(node.findtext("title") or "", 300)
+            link = (node.findtext("link") or "").strip()
+            published = None
+            try:
+                published = parsedate_to_datetime(node.findtext("pubDate") or "")
+            except (TypeError, ValueError):
+                published = None
+            if not title or not link or (published and published < cutoff):
                 continue
+            source = ""
+            for child in node:
+                if child.tag.endswith("Source"):
+                    source = _clean(child.text or "", 120)
             posts.append(
                 SocialPost(
-                    platform="x",
-                    title=text,
-                    url=f"https://x.com/{username or 'i'}/status/{item.get('id')}",
-                    author=f"@{username}" if username else "X user",
-                    published_at=_parse_iso(item.get("created_at")),
-                    engagement=metrics["likes"]
-                    + metrics["reposts"]
-                    + metrics["replies"]
-                    + metrics["quotes"],
-                    metrics=metrics,
+                    platform="bing_news",
+                    title=title,
+                    url=link,
+                    author=source or "Bing News",
+                    published_at=published,
+                    engagement=max(1, 15 - position),
+                    metrics={"rank": position + 1},
+                )
+            )
+        return posts
+
+    async def _google_trends(self, client: httpx.AsyncClient, query: str) -> list[SocialPost]:
+        """Today's rising Google searches (free RSS) that touch the topic.
+
+        Each trending search comes with the news stories behind it; a search counts when
+        its words or its stories' headlines share the topic's words.
+        """
+        response = await self._get(client, "https://trends.google.com/trending/rss?geo=US")
+        if response is None:
+            return []
+        try:
+            root = ElementTree.fromstring(response.text)
+        except ElementTree.ParseError:
+            return []
+        ns = "{https://trends.google.com/trending/rss}"
+        words = keywords(query, limit=4)
+        posts: list[SocialPost] = []
+        for node in root.iter("item"):
+            title = _clean(node.findtext("title") or "", 200)
+            stories = [
+                (
+                    _clean(item.findtext(f"{ns}news_item_title") or "", 300),
+                    (item.findtext(f"{ns}news_item_url") or "").strip(),
+                    _clean(item.findtext(f"{ns}news_item_source") or "", 120),
+                )
+                for item in node.iter(f"{ns}news_item")
+            ]
+            text = " ".join([title, *(story[0] for story in stories)])
+            if not title or not words or _overlap(words, text) < 0.5:
+                continue
+            traffic = re.sub(r"[^\d]", "", node.findtext(f"{ns}approx_traffic") or "")
+            published = None
+            try:
+                published = parsedate_to_datetime(node.findtext("pubDate") or "")
+            except (TypeError, ValueError):
+                published = None
+            headline, url, source = next(
+                (story for story in stories if story[1]),
+                ("", f"https://trends.google.com/trends/explore?q={quote(title)}&geo=US", ""),
+            )
+            posts.append(
+                SocialPost(
+                    platform="google_trends",
+                    title=f"{title}: {headline}" if headline else title,
+                    url=url,
+                    author=source or "Google Trends",
+                    published_at=published,
+                    engagement=int(traffic or 0),
+                    metrics={"searches": int(traffic or 0)},
+                )
+            )
+        return posts
+
+    async def _youtube(self, client: httpx.AsyncClient, query: str) -> list[SocialPost]:
+        """Public YouTube results from the last month, ranked by their view counts."""
+        response = await self._get(
+            client,
+            f"https://www.youtube.com/results?search_query={quote(query)}&sp=EgIIBA%253D%253D"
+            "&hl=en&gl=US",
+            headers={"Cookie": "CONSENT=YES+1; SOCS=CAI"},
+        )
+        if response is None:
+            return []
+        posts: list[SocialPost] = []
+        for video in parse_youtube_results(response.text)[:20]:
+            if not video.get("video_id") or video.get("views") is None:
+                continue
+            age = video.get("age_days")
+            if age is not None and age > 31:
+                continue
+            published = datetime.now(UTC) - timedelta(days=float(age)) if age is not None else None
+            posts.append(
+                SocialPost(
+                    platform="youtube",
+                    title=_clean(str(video["title"]), 300),
+                    url=f"https://www.youtube.com/watch?v={video['video_id']}",
+                    author="YouTube",
+                    published_at=published,
+                    engagement=int(video["views"]),
+                    metrics={"views": int(video["views"])},
+                )
+            )
+        return posts
+
+    async def _wikipedia(self, client: httpx.AsyncClient, query: str) -> list[SocialPost]:
+        """Wikipedia articles on the topic, ranked by how often people read them this week."""
+        response = await self._get(
+            client,
+            "https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&srlimit=5"
+            f"&srsearch={quote(query)}",
+        )
+        if response is None:
+            return []
+        hits = (response.json().get("query") or {}).get("search") or []
+        end = datetime.now(UTC) - timedelta(days=1)
+        start = end - timedelta(days=6)
+        posts: list[SocialPost] = []
+        for hit in hits[:5]:
+            title = str(hit.get("title") or "")
+            if not title or _overlap(query.split(), title) == 0:
+                continue
+            views = await self._get(
+                client,
+                "https://wikimedia.org/api/rest_v1/metrics/pageviews/per-article/en.wikipedia/"
+                f"all-access/user/{quote(title.replace(' ', '_'), safe='')}/daily/"
+                f"{start:%Y%m%d}/{end:%Y%m%d}",
+            )
+            total = (
+                sum(int(item.get("views") or 0) for item in views.json().get("items", []))
+                if views is not None
+                else 0
+            )
+            posts.append(
+                SocialPost(
+                    platform="wikipedia",
+                    title=title,
+                    url=f"https://en.wikipedia.org/wiki/{quote(title.replace(' ', '_'))}",
+                    author="Wikipedia",
+                    published_at=None,
+                    engagement=total,
+                    metrics={"views_7d": total},
                 )
             )
         return posts
