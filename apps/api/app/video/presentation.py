@@ -658,6 +658,26 @@ def draw_thumbnail(
     return _grain(image, 22, seed)
 
 
+def _thumbnail_word(word: str, title: str) -> str:
+    """The heavy word on a thumbnail: never a filler word of the title.
+
+    "WORLD'S" (from "World's 100 Greatest Heists") says nothing about the film; the
+    title's own subject word ("HEISTS") does. A possessive loses its 's.
+    """
+    from app.core import subject_terms as st
+
+    clean = re.sub(r"['’]S$", "", word.strip(".,!?:;\"'").upper())
+    generic = clean.lower() in st.GENERIC or st._singular(clean.lower()) in st.GENERIC
+    if clean and not clean.isdigit() and not generic and len(clean) >= 3:
+        return clean
+    terms = st.subject_terms(title)
+    for raw in re.findall(r"[A-Za-z][A-Za-z'’-]+", title):
+        bare = re.sub(r"['’]s$", "", raw)
+        if terms and st._singular(bare.lower()) == terms[0]:
+            return bare.upper()
+    return terms[0].upper() if terms else clean
+
+
 def build_kit(
     *,
     video_path: str | Path | None,
@@ -707,6 +727,7 @@ def build_kit(
                 word = hook
             if chosen == "monument":
                 word = next((n for n in surnames if n.lower() in title.lower()), word)
+            word = _thumbnail_word(word, title)
             try:
                 image = design.design(
                     chosen, pictures=pictures, word=word, title=title, labels=labels,
