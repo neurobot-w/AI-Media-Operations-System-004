@@ -35,3 +35,62 @@ def test_script_that_never_names_its_subject_is_refused():
     assert check["off_subject"] and "heist" in check["reason"]
     sentences += [{"text": "The heist took two years to plan."}] * 2
     assert not scripts.subject_check(TITLE, sentences)["off_subject"]
+
+
+def test_list_titles_keep_their_genre_and_year_in_searches():
+    title = "9 Murder Mystery Books From 2026"
+    queries = search_queries(
+        title,
+        title,
+        ["What forces shaped the 9 gripping murder mystery, thriller and true crime books?"],
+        limit=8,
+    )
+    assert "murder mystery books 2026" in queries
+    assert all("2026" in query for query in queries)
+    assert not any("gripping" in query for query in queries)
+    assert "gripping" not in subject_terms("gripping murder thriller", title)
+
+
+def test_script_context_shrinks_instead_of_failing_on_long_rule_quotes():
+    from types import SimpleNamespace
+
+    from app.storytelling.service import DocumentaryScriptService
+
+    quote = "A long verbatim sentence lifted from a search snippet about the books. " * 14
+    claims = [
+        {
+            "id": f"c{i}",
+            "text": quote[:800],
+            "scope_note": "Verbatim source assertion.",
+            "evidence": [
+                {
+                    "source_id": f"s{i}-{j}",
+                    "source_title": "Title " * 50,
+                    "source_url": "https://www.example.com/search?q=" + "x" * 900,
+                    "quote": quote[:900],
+                    "locator": "L" * 300,
+                    "rationale": "R" * 500,
+                }
+                for j in range(4)
+            ],
+        }
+        for i in range(40)
+    ]
+    sources = [
+        {"id": f"s{i}-{j}", "title": "T", "url": "u", "excerpt": "E" * 700}
+        for i in range(40)
+        for j in range(4)
+    ]
+    context = {
+        "proposal": {"working_title": "9 Murder Mystery Books From 2026"},
+        "dossier": {"gaps": [{"text": "G" * 500}] * 50, "readiness": {"gates": [{}] * 20}},
+        "claims": claims,
+        "sources": sources,
+        "chronology": [],
+    }
+    fake = SimpleNamespace(settings=SimpleNamespace(script_max_context_chars=50000))
+    bounded = DocumentaryScriptService._bound_context(fake, context)
+    assert len(bounded["claims"]) >= 6
+    import json
+
+    assert len(json.dumps(bounded, separators=(",", ":"))) <= 50000

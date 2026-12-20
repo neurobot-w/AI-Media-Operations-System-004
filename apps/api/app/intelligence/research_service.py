@@ -19,7 +19,11 @@ from app.connectors.research import (
 from app.core.config import Settings
 from app.core.subject_terms import subject_share, subject_terms
 from app.intelligence.niche_scope import _niche_run_ids, active_niche_slug
-from app.intelligence.research_agents import quote_is_verbatim, sensitive_subject
+from app.intelligence.research_agents import (
+    MIN_SCRIPT_CLAIMS,
+    quote_is_verbatim,
+    sensitive_subject,
+)
 from app.intelligence.research_workflow import (
     ResearchWorkflow,
     build_reference,
@@ -68,9 +72,6 @@ from app.services.llm.retry import LLMRouter
 class ResearchNotFound(Exception):
     pass
 
-
-# Fewest sourced claims before a dossier can be marked ready for a script.
-MIN_SCRIPT_CLAIMS = 6
 
 
 class ResearchConflict(Exception):

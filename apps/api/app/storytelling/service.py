@@ -140,7 +140,10 @@ class ScriptNotFound(LookupError):
 
 
 class ScriptConflict(RuntimeError):
-    pass
+    """A request the project's current state refuses. Retrying the same job cannot help."""
+
+    category = "script_conflict"
+    retryable = False
 
 
 def _aware(value: datetime | None) -> datetime | None:
@@ -1871,43 +1874,87 @@ class DocumentaryScriptService:
             return context, readiness
 
     def _bound_context(self, context: dict[str, Any]) -> dict[str, Any]:
+        """Fit the research context under the model input cap, keeping the best claims.
+
+        Each step keeps fewer claims and shorter quotes. It used to stop at 20 claims with
+        four full quotes each, and a dossier of verbatim rule claims (long quotes, long
+        search URLs) overflowed and failed the script at "load context". It now shrinks
+        down to the fewest claims a script may be written from before giving up.
+        """
         max_chars = self.settings.script_max_context_chars
-        for claim_count in (120, 100, 80, 60, 40, 20):
-            bounded = dict(context)
-            claims = list(context.get("claims", []))[:claim_count]
+        all_claims = list(context.get("claims", []))
+        # (claims kept, evidence per claim, quote chars, claim chars, excerpt chars)
+        steps = [
+            (120, 12, 900, 1000, 700),
+            (80, 4, 500, 500, 300),
+            (60, 3, 400, 400, 240),
+            (40, 2, 320, 360, 200),
+            (30, 2, 260, 320, 160),
+            (20, 1, 220, 300, 120),
+            (14, 1, 200, 260, 100),
+            (10, 1, 180, 240, 80),
+            (MIN_SCRIPT_CLAIMS, 1, 160, 220, 60),
+        ]
+        for claim_count, per_claim, quote_chars, text_chars, excerpt_chars in steps:
+            if claim_count > len(all_claims) and claim_count != steps[0][0]:
+                claim_count = len(all_claims)
+            claims = []
+            for item in all_claims[:claim_count]:
+                claim = dict(item)
+                claim["text"] = str(claim.get("text", ""))[:text_chars]
+                claim["scope_note"] = str(claim.get("scope_note", ""))[: text_chars // 2]
+                if claim.get("review_note"):
+                    claim["review_note"] = str(claim["review_note"])[: text_chars // 2]
+                evidence = []
+                for entry in list(claim.get("evidence", []))[:per_claim]:
+                    if not isinstance(entry, dict):
+                        continue
+                    entry = dict(entry)
+                    entry["quote"] = str(entry.get("quote", ""))[:quote_chars]
+                    entry["source_title"] = str(entry.get("source_title", ""))[:160]
+                    entry["source_url"] = str(entry.get("source_url", ""))[:240]
+                    entry["locator"] = str(entry.get("locator", ""))[:120]
+                    entry["rationale"] = str(entry.get("rationale", ""))[:160]
+                    evidence.append(entry)
+                claim["evidence"] = evidence
+                claims.append(claim)
             used_sources = {
                 str(evidence.get("source_id"))
                 for item in claims
                 for evidence in item.get("evidence", [])
-                if isinstance(evidence, dict) and evidence.get("source_id")
+                if evidence.get("source_id")
             }
-            sources = [
-                item for item in context.get("sources", []) if str(item.get("id")) in used_sources
-            ]
+            sources = []
+            for item in context.get("sources", []):
+                if str(item.get("id")) not in used_sources:
+                    continue
+                source = dict(item)
+                source["excerpt"] = str(source.get("excerpt", ""))[:excerpt_chars]
+                source["url"] = str(source.get("url", ""))[:240]
+                source["title"] = str(source.get("title", ""))[:200]
+                sources.append(source)
+            source_ids = {str(source.get("id")) for source in sources}
+            bounded = dict(context)
             bounded["claims"] = claims
             bounded["sources"] = sources[:100]
             bounded["chronology"] = [
                 item
                 for item in context.get("chronology", [])
-                if str(item.get("source_id")) in {str(source.get("id")) for source in sources}
-            ][:100]
-            serialized = json.dumps(bounded, ensure_ascii=True, separators=(",", ":"))
-            if len(serialized) <= max_chars:
-                return bounded
-            for claim in bounded["claims"]:
-                claim["text"] = str(claim.get("text", ""))[:500]
-                claim["scope_note"] = str(claim.get("scope_note", ""))[:300]
-                claim["evidence"] = list(claim.get("evidence", []))[:4]
-            for source in bounded["sources"]:
-                source["excerpt"] = str(source.get("excerpt", ""))[:300]
-                source["url"] = str(source.get("url", ""))[:300]
-            bounded["chronology"] = bounded["chronology"][:40]
+                if str(item.get("source_id")) in source_ids
+            ][: max(20, claim_count)]
+            if claim_count < 120:
+                dossier = dict(bounded.get("dossier") or {})
+                dossier["gaps"] = list(dossier.get("gaps", []))[:10]
+                dossier["limitations"] = list(dossier.get("limitations", []))[:10]
+                readiness = dict(dossier.get("readiness") or {})
+                readiness.pop("gates", None)
+                dossier["readiness"] = readiness
+                bounded["dossier"] = dossier
             if len(json.dumps(bounded, ensure_ascii=True, separators=(",", ":"))) <= max_chars:
                 return bounded
         raise ScriptConflict(
-            "The selected research context exceeds the configured "
-            "script input limit; narrow the dossier or raise the "
-            "server-side context cap."
+            f"Even the {MIN_SCRIPT_CLAIMS} strongest claims with short quotes exceed the "
+            f"script input limit of {max_chars} characters; raise SCRIPT_MAX_CONTEXT_CHARS."
         )
 
     async def _save_story_version(

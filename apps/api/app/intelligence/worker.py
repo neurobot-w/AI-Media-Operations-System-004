@@ -90,8 +90,16 @@ class IntelligenceWorker:
             raise
         except Exception as exc:
             category = str(getattr(exc, "category", "workflow_error"))[:80]
+            # A refusal (ScriptConflict) fails the same way every time: say why once
+            # instead of retrying it and hiding the reason behind a generic message.
+            final = getattr(exc, "retryable", True) is False
             await self._fail_or_retry(
-                claim, category, "The intelligence job failed; consult structured logs."
+                claim,
+                category,
+                str(exc)[:500]
+                if final
+                else "The intelligence job failed; consult structured logs.",
+                retry=not final,
             )
             logger.error(
                 "intelligence_job_failed",
@@ -384,9 +392,11 @@ class IntelligenceWorker:
                     script_run.completed_at = None
             await session.commit()
 
-    async def _fail_or_retry(self, claim: JobClaim, category: str, safe_message: str) -> None:
+    async def _fail_or_retry(
+        self, claim: JobClaim, category: str, safe_message: str, *, retry: bool = True
+    ) -> None:
         now = datetime.now(UTC)
-        should_retry = claim.attempt_count < claim.max_attempts
+        should_retry = retry and claim.attempt_count < claim.max_attempts
         delay_seconds = min(300, 2 ** min(claim.attempt_count, 8))
         async with self.database.session_factory() as session:
             job = await session.get(IntelligenceJob, claim.job_id)

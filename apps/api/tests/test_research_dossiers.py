@@ -22,6 +22,17 @@ from httpx import AsyncClient
 from sqlalchemy import select
 
 
+@pytest.fixture(autouse=True)
+def offline_wikipedia(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every dossier searches Wikipedia; keep these tests off the network and repeatable."""
+    from app.connectors.research import WikipediaResearchConnector
+
+    async def no_documents(self, query: str, *, max_results: int) -> list:
+        return []
+
+    monkeypatch.setattr(WikipediaResearchConnector, "search", no_documents)
+
+
 async def seed_proposal(app, *, status: str = "approved") -> uuid.UUID:
     run_id = uuid.uuid4()
     cluster_id = uuid.uuid4()
@@ -154,8 +165,10 @@ async def test_dossier_runs_durably_and_records_claim_provenance_and_review(
         gate["key"] == "historical_truth" and gate["status"] == "not_automated"
         for gate in detail["dossier"]["readiness"]["gates"]
     )
-    # Gates are advisory: gaps are reported but the human can still approve.
-    assert detail["dossier"]["readiness"]["can_approve"] is True
+    # Gates are advisory, except the two a script needs: with no sources there are no
+    # claims, so the dossier cannot be approved for a script yet.
+    assert detail["dossier"]["readiness"]["can_approve"] is False
+    assert detail["dossier"]["readiness"]["gates"][0]["key"] == "evidence_for_a_script"
     assert detail["dossier"]["readiness"]["open_gap_count"] > 0
     assert (
         "not a fact-check certification"
@@ -274,6 +287,28 @@ async def test_dossier_runs_durably_and_records_claim_provenance_and_review(
     assert review.json()["dossier"]["status"] == "needs_more_research"
     assert "no script or media production" in review.json()["message"].casefold()
 
+    # A script needs six sourced claims before the dossier can be marked ready.
+    for number in range(5):
+        extra = await client.post(
+            f"/api/v1/research/dossiers/{dossier_id}/claims",
+            headers={**admin_headers, "Idempotency-Key": f"phase3-extra-claim-{number}"},
+            json={
+                "text": f"Canal shipping record {number + 2} dates the opening to 1869.",
+                "claim_type": "source_assertion",
+                "citations": [
+                    {
+                        "source_id": source["id"],
+                        "quote": "The canal opened to commercial shipping on 17 November 1869.",
+                        "locator": f"Catalog record 18, field {number}",
+                        "relationship": "supports",
+                        "confidence": "low",
+                        "rationale": "A source assertion, not independent verification.",
+                    }
+                ],
+            },
+        )
+        assert extra.status_code == 201, extra.text
+
     approved = await client.post(
         f"/api/v1/research/dossiers/{dossier_id}/review",
         headers={**admin_headers, "Idempotency-Key": "phase3-human-override-ready"},
@@ -336,3 +371,76 @@ async def test_public_document_fetcher_rejects_private_urls_and_credentials() ->
     fetcher = ResearchDocumentFetcher()
     with pytest.raises(ValueError, match="Private and reserved source IP"):
         await fetcher._assert_public_host("http://127.0.0.1:8080/private")
+
+
+@pytest.mark.asyncio
+async def test_a_couple_of_model_claims_still_get_rule_claims_topped_up(
+    client: AsyncClient,
+    admin_headers: dict[str, str],
+    app,
+) -> None:
+    # 2026-12-20: one model call found 2 claims, the model was then off, and the rules
+    # were skipped because some claims existed. 40 sources ended as 2 claims.
+    proposal_id = await seed_proposal(app)
+    created = await client.post(
+        "/api/v1/research/dossiers",
+        headers={**admin_headers, "Idempotency-Key": "phase3-topup"},
+        json={"proposal_id": str(proposal_id), "connectors": [], "allow_model_processing": False},
+    )
+    dossier_id = uuid.UUID(created.json()["id"])
+    worker = IntelligenceWorker(app.state.intelligence_service, worker_id="phase3-topup-worker")
+    assert await worker.run_once() is True
+    excerpt = (
+        "The canal opened to commercial shipping on 17 November 1869. "
+        "In 1870 the canal carried 486 ships through the regional ports of trade. "
+        "Canal tolls rose to 10 francs per ton in 1874 after the company borrowed heavily. "
+        "By 1880 trade through the canal reached 2,026 ships a year from British ports. "
+        "The company paid its first dividend on canal trade in 1875 to French shareholders. "
+        "In 1882 British troops occupied the canal zone to protect regional trade routes. "
+        "The Convention of Constantinople in 1888 declared the canal open to all trade."
+    )
+    source = await client.post(
+        f"/api/v1/research/dossiers/{dossier_id}/sources",
+        headers={**admin_headers, "Idempotency-Key": "phase3-topup-source"},
+        json={
+            "title": "Canal trade records",
+            "url": "https://archive.example.org/records/canal",
+            "publisher": "National Archive",
+            "source_type": "primary_source",
+            "excerpt": excerpt,
+            "fetch_public_url": False,
+        },
+    )
+    assert source.status_code == 201, source.text
+    for number, quote in enumerate(excerpt.split(". ")[:2]):
+        response = await client.post(
+            f"/api/v1/research/dossiers/{dossier_id}/claims",
+            headers={**admin_headers, "Idempotency-Key": f"phase3-topup-claim-{number}"},
+            json={
+                "text": quote.rstrip(".") + ".",
+                "claim_type": "source_assertion",
+                "citations": [
+                    {
+                        "source_id": source.json()["id"],
+                        "quote": quote.rstrip(".") + ".",
+                        "locator": "Record",
+                        "relationship": "supports",
+                        "confidence": "low",
+                        "rationale": "Model-style claim for the test.",
+                    }
+                ],
+            },
+        )
+        assert response.status_code == 201, response.text
+
+    workflow = app.state.intelligence_service.research.workflow
+    assert await workflow._material_claim_count(dossier_id) == 2
+    async with app.state.database.session_factory() as session:
+        dossier = await session.get(ResearchDossier, dossier_id)
+        run_id = dossier.latest_run_id
+    await workflow._agent_operation(
+        {"run_id": str(run_id), "dossier_id": str(dossier_id), "allow_model_processing": False},
+        "investigative_reporting",
+    )
+    # The rules lift up to four sentences per source on top of the two model claims.
+    assert await workflow._material_claim_count(dossier_id) > 2

@@ -443,6 +443,10 @@ def parse_date_label(value: str) -> datetime | None:
     return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
 
 
+# Fewest sourced claims a dossier needs before a script can be written from it.
+MIN_SCRIPT_CLAIMS = 6
+
+
 # ---- rules claim extraction ---------------------------------------------------------
 #
 # When no model is available (quota, outage, or model processing turned off) the research
