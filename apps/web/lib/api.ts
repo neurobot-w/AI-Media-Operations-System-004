@@ -249,6 +249,7 @@ export function listOpportunities(options: {
   categorySlug?: string;
   rankingEligibleOnly?: boolean;
   runId?: string;
+  origin?: "queued";
 } = {}): Promise<OpportunityList> {
   return request(
     `/api/v1/intelligence/opportunities${queryString({
@@ -257,8 +258,14 @@ export function listOpportunities(options: {
       category_slug: options.categorySlug,
       ranking_eligible_only: options.rankingEligibleOnly,
       run_id: options.runId,
+      origin: options.origin,
     })}`,
   );
+}
+
+/** Approve or reject an opportunity from the radar. Approval makes it ready for research. */
+export function decideOpportunity(candidateId: string, decision: "approved" | "rejected"): Promise<Proposal> {
+  return mutate(`/api/v1/intelligence/opportunities/${encodeURIComponent(candidateId)}/decision`, "POST", { decision });
 }
 
 export function getOpportunity(candidateId: string): Promise<OpportunityDetail> {
@@ -508,6 +515,19 @@ export function listScriptProjects(options: {
 
 export function createScriptProject(payload: ScriptProjectCreate): Promise<ScriptProject> {
   return mutate("/api/v1/scripts/projects", "POST", payload);
+}
+
+/** Hand in a script written elsewhere; it is reviewed and approved like a generated one. */
+export function importScript(payload: {
+  proposal_id: string;
+  research_dossier_id: string;
+  title?: string;
+  script_text?: string;
+  filename?: string;
+  file_base64?: string;
+  allow_model_processing: boolean;
+}): Promise<ScriptActionResult> {
+  return mutate("/api/v1/scripts/projects/import", "POST", payload);
 }
 
 export function getScriptProject(projectId: string): Promise<ScriptProjectDetail> {

@@ -35,7 +35,7 @@ router = APIRouter(prefix="/system", tags=["system"])
 
 # (key, label, model, href) in pipeline order — the dashboard funnel.
 _PIPELINE_STAGES: tuple[tuple[str, str, Any, str | None], ...] = (
-    ("proposals", "Proposals", DocumentaryProposal, "/intelligence/proposals"),
+    ("proposals", "Approved ideas", DocumentaryProposal, "/intelligence/opportunities"),
     ("research", "Research", ResearchDossier, "/intelligence/research"),
     ("scripts", "Scripts", ScriptProject, "/intelligence/scripts"),
     # One stage for the unified Production Studio (pictures, sound and edit, section by

@@ -56,7 +56,7 @@ const dashboardPipeline: DashboardPipeline = {
     updated_at: "2026-12-10T08:00:00Z",
   },
   stages: [
-    { key: "proposals", label: "Proposals", total: 3, by_status: { proposed: 2, approved: 1 }, href: "/intelligence/proposals" },
+    { key: "proposals", label: "Approved ideas", total: 3, by_status: { proposed: 2, approved: 1 }, href: "/intelligence/opportunities" },
     { key: "research", label: "Research", total: 1, by_status: { ready_for_review: 1 }, href: "/intelligence/research" },
     { key: "scripts", label: "Scripts", total: 0, by_status: {}, href: "/intelligence/scripts" },
     { key: "production", label: "Production Studio", total: 0, by_status: {}, href: "/intelligence/production" },
@@ -150,7 +150,7 @@ describe("system dashboard", () => {
     expect(screen.getByText("Waiting on review")).toBeInTheDocument();
     expect(screen.getByTestId("attention-count")).toHaveTextContent("3");
     expect(screen.getByTestId("kpi-total")).toHaveTextContent("4");
-    expect(screen.getAllByText("Proposals").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Approved ideas").length).toBeGreaterThan(0);
     expect(screen.getByText("provider test")).toBeInTheDocument();
     expect(screen.getByText("openai / configured-openai-model")).toBeInTheDocument();
     expect(screen.queryByTestId("provider-openai")).not.toBeInTheDocument();

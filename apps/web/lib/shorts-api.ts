@@ -260,3 +260,92 @@ export function listShortsCaptionStyles(): Promise<ShortsCaptionStyle[]> {
 export function setShortsCaptionStyle(projectId: string, captionStyle: string): Promise<ShortsProject> {
   return send<ShortsProject>(`/projects/${projectId}/caption-style`, { caption_style: captionStyle });
 }
+
+
+// ---------------------------------------------------------------- the simple studio
+
+export interface ClipSource {
+  video_project_id: string;
+  title: string;
+  origin: "upload" | "studio";
+  status: "ready" | "preparing" | "failed" | "interrupted";
+  detail: string;
+  duration_seconds: number | null;
+  width: number | null;
+  height: number | null;
+  short_project_id: string | null;
+  created_at: string;
+}
+
+export interface FinishedClip {
+  clip_id: string;
+  job_id: string;
+  label: string;
+  hook: string;
+  status: string;
+  duration_seconds: number;
+  review: string | null;
+  review_summary: string | null;
+  video_url: string;
+  created_at: string;
+}
+
+export interface ClipOrder {
+  video_project_id: string;
+  clip_count: number;
+  caption_style: string;
+  min_seconds: number;
+  max_seconds: number;
+  platform: string;
+}
+
+/** The long videos that can be clipped: finished films and uploaded videos. */
+export function listClipSources(): Promise<ClipSource[]> {
+  return shortsRequest<ClipSource[]>("/sources");
+}
+
+export function prepareClipSource(videoProjectId: string): Promise<{ status: string }> {
+  return send<{ status: string }>(`/sources/${videoProjectId}/prepare`);
+}
+
+export function makeClips(order: ClipOrder): Promise<{ project_id: string; run_id: string; status: string }> {
+  return send<{ project_id: string; run_id: string; status: string }>("/clip", order);
+}
+
+export function getClipResults(projectId: string): Promise<{ project_id: string; config: Record<string, unknown>; clips: FinishedClip[] }> {
+  return shortsRequest(`/projects/${projectId}/results`);
+}
+
+export function clipFileUrl(clip: FinishedClip): string {
+  return `/api/backend${clip.video_url}`;
+}
+
+/** Upload a long video with real byte progress (fetch cannot report it). */
+export function uploadClipSource(file: File, title: string, onProgress?: (fraction: number) => void): Promise<ClipSource> {
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open("POST", "/api/backend/api/v1/shorts/sources/upload");
+    request.setRequestHeader("Content-Type", file.type || "video/mp4");
+    request.setRequestHeader("X-Shorts-Filename", encodeURIComponent(file.name));
+    request.setRequestHeader("X-Shorts-Title", encodeURIComponent(title || file.name.replace(/\.[^.]+$/, "")));
+    request.setRequestHeader("Idempotency-Key", makeKey());
+    request.upload.onprogress = (event) => {
+      if (event.lengthComputable && onProgress) onProgress(event.loaded / event.total);
+    };
+    request.onerror = () => reject(new ApiError("The upload did not reach the studio.", 0, {}));
+    request.onload = () => {
+      let payload: { data?: ClipSource; error?: { message?: string }; detail?: string } = {};
+      try {
+        payload = JSON.parse(request.responseText || "{}");
+      } catch {
+        payload = {};
+      }
+      if (request.status >= 200 && request.status < 300 && payload.data) {
+        resolve(payload.data);
+        return;
+      }
+      reject(new ApiError(payload.error?.message ?? (typeof payload.detail === "string" ? payload.detail : null) ?? "The upload failed.", request.status, {}));
+    };
+    request.send(file);
+  });
+}

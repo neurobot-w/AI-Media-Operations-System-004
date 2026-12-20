@@ -1813,6 +1813,7 @@ class ScriptIntegrityAgent:
         *,
         router: LLMRouter | None,
         max_output_tokens: int,
+        author_supplied: bool = False,
     ) -> AgentResult[IntegrityReport]:
         payload = {
             "chapters": [chapter.model_dump(mode="json") for chapter in chapters],
@@ -1854,7 +1855,25 @@ class ScriptIntegrityAgent:
                             ),
                         )
                     )
-                if not block.claim_ids:
+                if not block.claim_ids and author_supplied:
+                    # The author wrote this paragraph; the system only reports that the
+                    # research does not back it, and the author decides.
+                    issues.append(
+                        IntegrityIssue(
+                            issue_id=f"unmatched-block-{block.block_key}"[:80],
+                            block_key=block.block_key,
+                            category="unlinked_assertion",
+                            severity="minor",
+                            finding=(
+                                "This paragraph of the uploaded script does not match any "
+                                "claim in the research, so the system could not check it."
+                            ),
+                            required_action=(
+                                "Check the facts in this paragraph yourself before approving."
+                            ),
+                        )
+                    )
+                elif not block.claim_ids:
                     issues.append(
                         IntegrityIssue(
                             issue_id=f"unmapped-block-{block.block_key}",

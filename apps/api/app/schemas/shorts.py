@@ -57,6 +57,17 @@ class ApprovalRequest(BaseModel):
     checks: dict[str, Any] = Field(default_factory=dict)
 
 
+class ClipRequest(BaseModel):
+    """Everything the simple studio asks: which video, how many clips, and their look."""
+
+    video_project_id: str
+    clip_count: int = Field(default=3, ge=1, le=10)
+    caption_style: str = "auto"
+    min_seconds: float = Field(default=15.0, ge=5.0, le=170.0)
+    max_seconds: float = Field(default=60.0, ge=10.0, le=180.0)
+    platform: str = "youtube_shorts"
+
+
 class PipelineRequest(BaseModel):
     mode: str = "clip"
     actor: str = "api"

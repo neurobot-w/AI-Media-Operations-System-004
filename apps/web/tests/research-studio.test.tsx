@@ -178,7 +178,7 @@ describe("Phase 3 Research Studio", () => {
     expect(queueButton).toBeEnabled();
     fireEvent.click(queueButton);
 
-    expect(await screen.findByText(/Phase 3 dossier queued from the human-approved Phase 2 proposal/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Research started for the opportunity you approved/i)).toBeInTheDocument();
     await waitFor(() => {
       const createCall = fetchMock.mock.calls.find(([url, init]) =>
         String(url).includes("/api/v1/research/dossiers") && init?.method === "POST",

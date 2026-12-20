@@ -1,0 +1,425 @@
+"""Approving in the radar, queued discoveries, clipping from one call, uploaded scripts."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import io
+import subprocess
+import uuid
+import zipfile
+from pathlib import Path
+from typing import Any
+
+import pytest
+from app.core.config import get_settings
+from app.models import (
+    DiscoveryRun,
+    DocumentaryProposal,
+    OpportunityScore,
+    ScriptVersion,
+    TopicCandidate,
+    TopicCluster,
+)
+from app.storytelling import imported
+from sqlalchemy import select
+
+from tests.test_short_form_production import _seed_platform_profiles
+from tests.test_storytelling import seed_ready_research_input
+
+# ------------------------------------------------------------------ the radar
+
+
+async def _seed_opportunity(app: Any, *, triggered_by: str, title: str, eligible: bool) -> str:
+    run_id, cluster_id, candidate_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    async with app.state.database.session_factory() as session:
+        session.add(
+            DiscoveryRun(
+                id=run_id,
+                status="completed",
+                triggered_by=triggered_by,
+                request_data={},
+                config_snapshot={},
+                stage_status={},
+                state_json={},
+                error_summary={},
+            )
+        )
+        session.add(
+            TopicCluster(
+                id=cluster_id,
+                normalized_key=f"radar-topic-{candidate_id}",
+                label=title,
+                related_subjects=["history"],
+            )
+        )
+        await session.flush()
+        session.add(
+            TopicCandidate(
+                id=candidate_id,
+                run_id=run_id,
+                cluster_id=cluster_id,
+                normalized_key=f"radar-candidate-{candidate_id}",
+                working_title=title,
+                related_subjects=["history"],
+                trend_types=["evergreen"],
+                trend_metrics={},
+            )
+        )
+        await session.flush()
+        session.add(
+            OpportunityScore(
+                candidate_id=candidate_id,
+                scoring_version="1",
+                dimensions={},
+                total_score=71.0 if eligible else None,
+                data_completeness=0.8 if eligible else 0.2,
+                confidence="medium" if eligible else "low",
+                ranking_eligible=eligible,
+                missing_data=[],
+            )
+        )
+        await session.commit()
+    return str(candidate_id)
+
+
+@pytest.mark.asyncio
+async def test_queued_discoveries_are_listed_and_approved_in_the_radar(
+    client: Any, admin_headers: dict[str, str], app: Any
+) -> None:
+    auto = await _seed_opportunity(
+        app, triggered_by="schedule", title="The lighthouse keepers of Eilean Mor", eligible=True
+    )
+    queued = await _seed_opportunity(
+        app, triggered_by="manual", title="The Dyatlov Pass incident", eligible=False
+    )
+
+    everything = await client.get("/api/v1/intelligence/opportunities", headers=admin_headers)
+    assert everything.status_code == 200, everything.text
+    origins = {item["id"]: item["origin"] for item in everything.json()["items"]}
+    assert origins == {auto: "auto", queued: "queued"}
+
+    mine = await client.get(
+        "/api/v1/intelligence/opportunities?origin=queued", headers=admin_headers
+    )
+    assert mine.status_code == 200, mine.text
+    assert [item["id"] for item in mine.json()["items"]] == [queued]
+    assert mine.json()["items"][0]["decision"] == "undecided"
+
+    # A queued result can be approved even when the ranking did not have enough data.
+    approved = await client.post(
+        f"/api/v1/intelligence/opportunities/{queued}/decision",
+        headers={**admin_headers, "Idempotency-Key": "radar-approve-queued"},
+        json={"decision": "approved"},
+    )
+    assert approved.status_code == 200, approved.text
+    proposal_id = approved.json()["id"]
+    assert approved.json()["status"] == "approved"
+
+    after = await client.get(
+        "/api/v1/intelligence/opportunities?origin=queued", headers=admin_headers
+    )
+    item = after.json()["items"][0]
+    assert item["decision"] == "approved"
+    assert item["proposal_id"] == proposal_id
+
+    # The approved idea is what the Research Studio starts from.
+    ready = await client.get(
+        "/api/v1/intelligence/proposals?status=approved", headers=admin_headers
+    )
+    assert [row["id"] for row in ready.json()["items"]] == [proposal_id]
+
+    rejected = await client.post(
+        f"/api/v1/intelligence/opportunities/{auto}/decision",
+        headers={**admin_headers, "Idempotency-Key": "radar-reject-auto"},
+        json={"decision": "rejected"},
+    )
+    assert rejected.status_code == 200, rejected.text
+    async with app.state.database.session_factory() as session:
+        rows = (await session.scalars(select(DocumentaryProposal))).all()
+    assert sorted(row.status for row in rows) == ["approved", "rejected"]
+
+    missing = await client.post(
+        f"/api/v1/intelligence/opportunities/{uuid.uuid4()}/decision",
+        headers={**admin_headers, "Idempotency-Key": "radar-missing"},
+        json={"decision": "approved"},
+    )
+    assert missing.status_code == 404
+
+
+# ------------------------------------------------------------- uploaded scripts
+
+SCRIPT = """# The record
+
+The reviewed test record contains a bounded source assertion. Nobody expected it to matter,
+and for years it sat in a drawer where nobody looked at it or asked what it meant.
+
+The reviewed test record holds supporting detail number 2, and the same record holds
+supporting detail number 3. Together they change how the first assertion reads.
+
+# What it means
+
+Here the author adds a thought of their own that no source in the research repeats, about
+the weather on the morning the drawer was finally opened by a curious young clerk.
+
+The reviewed test record holds supporting detail number 4. That is where the story ends,
+with a question that the record itself never answers and perhaps never could answer at all.
+"""
+
+
+def test_an_uploaded_script_keeps_its_chapters_and_matches_research() -> None:
+    chapters = imported.parse_script(SCRIPT)
+    assert [chapter["title"] for chapter in chapters] == ["The record", "What it means"]
+    assert [len(chapter["paragraphs"]) for chapter in chapters] == [2, 2]
+    claims = [
+        ("c1", "The reviewed test record contains a bounded source assertion."),
+        ("c2", "The reviewed test record holds supporting detail number 2."),
+        ("c9", "A volcano erupted on a distant island in the spring."),
+    ]
+    package = imported.build_package("A test", chapters, claims, words_per_minute=150)
+    first, second = package["chapters"]
+    assert first["blocks"][0]["claim_ids"][0] == "c1"
+    used = {cid for ch in package["chapters"] for b in ch["blocks"] for cid in b["claim_ids"]}
+    assert "c9" not in used
+    assert second["blocks"][0]["claim_ids"] == []
+    assert first["blocks"][0]["text"].startswith("The reviewed test record contains")
+    assert package["blocks"] == 4
+
+    # No headings: the text is still cut into at least two parts.
+    plain = "\n\n".join(p for ch in chapters for p in ch["paragraphs"])
+    assert len(imported.parse_script(plain)) >= 2
+    with pytest.raises(imported.ScriptImportError):
+        imported.parse_script("Too short.")
+
+
+def test_a_docx_script_is_read_with_its_headings() -> None:
+    ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    body = (
+        f'<w:document xmlns:w="{ns}"><w:body>'
+        '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Opening</w:t></w:r></w:p>'
+        "<w:p><w:r><w:t>First </w:t></w:r><w:r><w:t>paragraph.</w:t></w:r></w:p>"
+        "</w:body></w:document>"
+    )
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("word/document.xml", body)
+    assert imported.text_from_upload("My Script.docx", buffer.getvalue()) == (
+        "# Opening\n\nFirst paragraph."
+    )
+    with pytest.raises(imported.ScriptImportError):
+        imported.text_from_upload("script.pdf", b"%PDF")
+    with pytest.raises(imported.ScriptImportError):
+        imported.text_from_upload("script.docx", b"not a zip")
+
+
+@pytest.mark.asyncio
+async def test_an_uploaded_script_is_reviewed_and_approved_like_a_written_one(
+    client: Any, admin_headers: dict[str, str], app: Any
+) -> None:
+    from app.intelligence.worker import IntelligenceWorker
+
+    proposal_id, dossier_id, _claim = await seed_ready_research_input(app)
+    taken = await client.post(
+        "/api/v1/scripts/projects/import",
+        headers={**admin_headers, "Idempotency-Key": "script-import-1"},
+        json={
+            "proposal_id": str(proposal_id),
+            "research_dossier_id": str(dossier_id),
+            "filename": "script.md",
+            "file_base64": base64.b64encode(SCRIPT.encode()).decode(),
+        },
+    )
+    assert taken.status_code == 202, taken.text
+    project_id = taken.json()["project"]["id"]
+    assert taken.json()["project"]["status"] == "queued"
+    assert "3 of 4 paragraphs match the research" in taken.json()["message"]
+
+    worker = IntelligenceWorker(app.state.intelligence_service, worker_id="script-import-worker")
+    assert await worker.run_once() is True
+
+    detail = (
+        await client.get(f"/api/v1/scripts/projects/{project_id}", headers=admin_headers)
+    ).json()
+    assert detail["project"]["status"] == "awaiting_final_approval", detail["project"]
+    version = detail["active_version"]
+    assert [item["title"] for item in version["chapters"]] == ["The record", "What it means"]
+    spoken = [
+        block["text"] for item in version["chapters"] for block in item["narration_blocks"]
+    ]
+    # The author's words are kept; the review reports, it does not rewrite.
+    assert spoken[2].startswith("Here the author adds a thought of their own")
+    assert len(spoken) == 4
+
+    integrity = (
+        await client.get(f"/api/v1/scripts/projects/{project_id}/integrity", headers=admin_headers)
+    ).json()
+    report = integrity["report"]
+    unmatched = [
+        issue for issue in report["issues"] if issue["issue_id"].startswith("unmatched-block-")
+    ]
+    assert len(unmatched) == 1 and unmatched[0]["severity"] == "minor"
+
+    approved = await client.post(
+        f"/api/v1/scripts/projects/{project_id}/approve",
+        headers={**admin_headers, "Idempotency-Key": "script-import-approve"},
+        json={"note": "My own script."},
+    )
+    assert approved.status_code == 202, approved.text
+    assert approved.json()["project"]["status"] == "approved"
+    async with app.state.database.session_factory() as session:
+        row = await session.get(ScriptVersion, uuid.UUID(version["id"]))
+        assert row is not None and row.status == "approved"
+
+    short = await client.post(
+        "/api/v1/scripts/projects/import",
+        headers={**admin_headers, "Idempotency-Key": "script-import-short"},
+        json={
+            "proposal_id": str(proposal_id),
+            "research_dossier_id": str(dossier_id),
+            "script_text": "Only one line.",
+        },
+    )
+    assert short.status_code == 409, short.text
+    assert "too short" in short.json()["error"]["message"]
+
+
+# ---------------------------------------------------------- clipping an upload
+
+
+def _spoken_words(seconds: float) -> list[dict[str, Any]]:
+    lines = [
+        "Nobody believed the lighthouse was empty.",
+        "But the lamp had been cold for three nights.",
+        "The log book stopped in the middle of a sentence.",
+        "Why would three keepers leave a meal on the table?",
+        "The answer was hidden in the storm records.",
+        "A wave taller than the tower had struck the rock.",
+        "It tore the iron railings out of the stone.",
+        "And it changed how every lighthouse was built.",
+    ]
+    words: list[dict[str, Any]] = []
+    step = seconds / (len(lines) * 3)
+    clock = 0.2
+    for round_number in range(3):
+        for line in lines:
+            parts = line.split()
+            each = (step - 0.2) / len(parts)
+            for part in parts:
+                words.append({"word": part, "start": clock, "end": clock + each * 0.9})
+                clock += each
+            clock += 0.2
+        del round_number
+    return words
+
+
+@pytest.mark.asyncio
+async def test_an_uploaded_video_is_clipped_from_one_call(
+    client: Any,
+    admin_headers: dict[str, str],
+    app: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.shorts import sources
+
+    settings = get_settings()
+    film = tmp_path / "talk.mp4"
+    made = subprocess.run(  # noqa: S603, ASYNC221 - fixed arguments
+        [
+            settings.video_ffmpeg_executable, "-v", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=72",
+            "-f", "lavfi", "-i", "sine=frequency=330:duration=72",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-shortest", str(film),
+        ],
+        capture_output=True,
+        check=False,
+    )
+    assert made.returncode == 0, made.stderr.decode()[-400:]
+    monkeypatch.setattr(
+        sources, "transcribe", lambda path, ffmpeg: sources.sentences_from_words(_spoken_words(70))
+    )
+    await _seed_platform_profiles(app)
+
+    refused = await client.post(
+        "/api/v1/shorts/sources/upload",
+        headers={**admin_headers, "X-Shorts-Filename": "notes.txt"},
+        content=b"hello",
+    )
+    assert refused.status_code == 400, refused.text
+
+    uploaded = await client.post(
+        "/api/v1/shorts/sources/upload",
+        headers={
+            **admin_headers,
+            "X-Shorts-Filename": "talk.mp4",
+            "X-Shorts-Title": "The%20empty%20lighthouse",
+            "Idempotency-Key": "clip-upload-1",
+        },
+        content=film.read_bytes(),  # noqa: ASYNC240
+    )
+    assert uploaded.status_code == 201, uploaded.text
+    source = uploaded.json()["data"]
+    assert source["title"] == "The empty lighthouse"
+    assert source["origin"] == "upload"
+    video_id = source["video_project_id"]
+
+    for _ in range(120):
+        listed = (await client.get("/api/v1/shorts/sources", headers=admin_headers)).json()["data"]
+        row = next(item for item in listed if item["video_project_id"] == video_id)
+        if row["status"] != "preparing":
+            break
+        await asyncio.sleep(0.25)
+    assert row["status"] == "ready", row
+    assert round(row["duration_seconds"]) == 72
+
+    started = await client.post(
+        "/api/v1/shorts/clip",
+        headers={**admin_headers, "Idempotency-Key": "clip-order-1"},
+        json={
+            "video_project_id": video_id,
+            "clip_count": 2,
+            "caption_style": "bold_pop",
+            "min_seconds": 5,
+            "max_seconds": 30,
+            "platform": "youtube_shorts",
+        },
+    )
+    assert started.status_code == 202, started.text
+    order = started.json()["data"]
+    for _ in range(900):
+        run = (
+            await client.get(f"/api/v1/shorts/runs/{order['run_id']}", headers=admin_headers)
+        ).json()["data"]
+        if run["status"] in {"completed", "failed", "cancelled"}:
+            break
+        await asyncio.sleep(0.5)
+    assert run["status"] == "completed", run
+    assert run["progress"] == {"done": 8, "total": 8, "stage": "Done"}
+
+    results = (
+        await client.get(
+            f"/api/v1/shorts/projects/{order['project_id']}/results", headers=admin_headers
+        )
+    ).json()["data"]
+    assert results["config"]["clip_count"] == 2
+    assert results["config"]["caption_style"] == "bold_pop"
+    clips = results["clips"]
+    assert len(clips) == 2, clips
+    assert len({clip["label"] for clip in clips}) == 2
+    for clip in clips:
+        assert clip["hook"]
+        played = await client.get(clip["video_url"], headers=admin_headers)
+        assert played.status_code in (200, 206), played.text[:200]
+        assert len(played.content) > 20_000
+
+    listed = (await client.get("/api/v1/shorts/sources", headers=admin_headers)).json()["data"]
+    row = next(item for item in listed if item["video_project_id"] == video_id)
+    assert row["short_project_id"] == order["project_id"]
+
+    nothing = await client.post(
+        "/api/v1/shorts/clip",
+        headers={**admin_headers, "Idempotency-Key": "clip-order-missing"},
+        json={"video_project_id": str(uuid.uuid4())},
+    )
+    assert nothing.status_code in (404, 409), nothing.text

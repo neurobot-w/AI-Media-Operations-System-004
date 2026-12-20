@@ -3,6 +3,7 @@
 import {
   AlertTriangle,
   ArrowDownToLine,
+  ArrowUpFromLine,
   BadgeCheck,
   BookOpen,
   Check,
@@ -33,6 +34,7 @@ import {
   approveScriptProject,
   cancelScriptProject,
   createScriptProject,
+  importScript,
   createScriptResearchRequest,
   exportScriptProject,
   getScriptProject,
@@ -364,6 +366,9 @@ export default function ScriptStudio() {
   const [runtimeMinutes, setRuntimeMinutes] = useState(12);
   const [tone, setTone] = useState<"measured" | "cinematic" | "investigative" | "educational" | "reflective">("measured");
   const [allowModelProcessing, setAllowModelProcessing] = useState(false);
+  const [scriptMode, setScriptMode] = useState<"write" | "upload">("write");
+  const [ownScript, setOwnScript] = useState("");
+  const [ownFile, setOwnFile] = useState<File | null>(null);
 
   const [narrativeDraft, setNarrativeDraft] = useState({
     versionId: null as string | null,
@@ -520,6 +525,42 @@ export default function ScriptStudio() {
       setProjectTitle("");
       setSelectedProjectId(created.id);
       projects.refresh();
+    } catch (reason) {
+      setFeedback({ tone: "error", message: errorMessage(reason) });
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleImportScript(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selectedProposal || !selectedDossier || (!ownFile && !ownScript.trim())) return;
+    setBusyAction("import");
+    setFeedback(null);
+    try {
+      let file: { filename: string; file_base64: string } | null = null;
+      if (ownFile) {
+        const bytes = new Uint8Array(await ownFile.arrayBuffer());
+        let binary = "";
+        for (let index = 0; index < bytes.length; index += 0x8000) {
+          binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
+        }
+        file = { filename: ownFile.name, file_base64: btoa(binary) };
+      }
+      const result = await importScript({
+        proposal_id: selectedProposal.id,
+        research_dossier_id: selectedDossier.id,
+        title: projectTitle.trim() || selectedProposal.working_title,
+        ...(file ?? { script_text: ownScript }),
+        allow_model_processing: allowModelProcessing,
+      });
+      setFeedback({ tone: "success", message: result.message });
+      setOwnScript("");
+      setOwnFile(null);
+      setProjectTitle("");
+      setSelectedProjectId(result.project.id);
+      projects.refresh();
+      setDetailRevision((value) => value + 1);
     } catch (reason) {
       setFeedback({ tone: "error", message: errorMessage(reason) });
     } finally {
@@ -852,15 +893,21 @@ export default function ScriptStudio() {
             {!projects.loading && !projectItems.length ? <p className="intel-muted">No script projects yet.</p> : null}
           </Panel>
 
-          <Panel eyebrow="NEW PHASE 4 PROJECT" title="Start from approved research" description="Select an approved proposal and the matching dossier with a completed run and human review outcome marked ready.">
+          <Panel eyebrow="NEW SCRIPT" title={scriptMode === "write" ? "Start from approved research" : "Upload your own script"} description={scriptMode === "write" ? "Choose an approved idea and its reviewed research; the system writes the script." : "Bring a finished script. It is kept as you wrote it, checked against the research, and then approved and produced like any other script."}>
             {proposals.error ? <Notice tone="error">{proposals.error}</Notice> : null}
             {dossiers.error ? <Notice tone="error">{dossiers.error}</Notice> : null}
-            <form className="script-form" onSubmit={(event) => void handleCreateProject(event)}>
-              <label className="script-field">Approved proposal<select disabled={proposals.loading || !proposalItems.length} onChange={(event) => { setSelectedProposalId(event.target.value); setSelectedDossierId(""); }} value={resolvedProposalId}><option value="">Choose an approved proposal</option>{proposalItems.filter((proposal) => proposal.status === "approved").map((proposal) => <option key={proposal.id} value={proposal.id}>{proposal.working_title}</option>)}</select></label>
-              {proposalItems.length === 0 && !proposals.loading ? <p className="script-form-note">No approved proposals are available. Review one in <Link href="/intelligence/proposals">Proposal Review</Link> first.</p> : null}
-              <label className="script-field">Ready Phase 3 dossier<select disabled={!projectDossiers.length || dossiers.loading} onChange={(event) => setSelectedDossierId(event.target.value)} value={resolvedDossierId}><option value="">Choose a reviewed dossier</option>{projectDossiers.map((dossier) => <option key={dossier.id} value={dossier.id}>{dossier.title} · {label(dossier.review_outcome ?? "unreviewed")}</option>)}</select></label>
+            <div aria-label="How the script is made" className="script-mode-switch" role="group">
+              <button aria-pressed={scriptMode === "write"} onClick={() => setScriptMode("write")} type="button"><Sparkles size={13} /> Write it for me</button>
+              <button aria-pressed={scriptMode === "upload"} onClick={() => setScriptMode("upload")} type="button"><ArrowUpFromLine size={13} /> Upload my script</button>
+            </div>
+            <form className="script-form" onSubmit={(event) => void (scriptMode === "write" ? handleCreateProject(event) : handleImportScript(event))}>
+              <label className="script-field">Approved idea<select disabled={proposals.loading || !proposalItems.length} onChange={(event) => { setSelectedProposalId(event.target.value); setSelectedDossierId(""); }} value={resolvedProposalId}><option value="">Choose an approved idea</option>{proposalItems.filter((proposal) => proposal.status === "approved").map((proposal) => <option key={proposal.id} value={proposal.id}>{proposal.working_title}</option>)}</select></label>
+              {proposalItems.length === 0 && !proposals.loading ? <p className="script-form-note">Nothing is approved yet. Approve an idea in the <Link href="/intelligence/opportunities">Opportunity Radar</Link> first.</p> : null}
+              <label className="script-field">Reviewed research<select disabled={!projectDossiers.length || dossiers.loading} onChange={(event) => setSelectedDossierId(event.target.value)} value={resolvedDossierId}><option value="">Choose the reviewed research</option>{projectDossiers.map((dossier) => <option key={dossier.id} value={dossier.id}>{dossier.title} · {label(dossier.review_outcome ?? "unreviewed")}</option>)}</select></label>
               {!dossiers.loading && resolvedProposalId && !projectDossiers.length ? <p className="script-form-note">No matching dossier currently passes Phase 3 review gates. Open <Link href="/intelligence/research">Research Studio</Link> to review or complete research.</p> : null}
               <label className="script-field">Project title <span>optional</span><input maxLength={500} onChange={(event) => setProjectTitle(event.target.value)} placeholder={selectedProposal?.working_title ?? "Documentary title"} value={projectTitle} /></label>
+              {scriptMode === "write" ? (
+                <>
               <div className="script-form-two-column">
                 <label className="script-field">Target runtime <span>minutes</span><input max={120} min={1} onChange={(event) => setRuntimeMinutes(Number(event.target.value))} type="number" value={runtimeMinutes} /></label>
                 <div className="script-field">Chapters<p className="script-form-note">Chosen automatically from the runtime and the evidence.</p></div>
@@ -869,6 +916,18 @@ export default function ScriptStudio() {
               <label className="script-model-consent"><input checked={allowModelProcessing} onChange={(event) => setAllowModelProcessing(event.target.checked)} type="checkbox" /><span><strong>Allow model processing for this project</strong><small>Required before project creation. If started, the approved proposal and bounded dossier context may be sent to the configured model provider to draft and review narration. No external processing starts until you press Start.</small></span></label>
               <button className="primary-button intel-primary-button" disabled={submitDisabled || !selectedProposal || !selectedDossier || !allowModelProcessing || proposals.loading || dossiers.loading} type="submit">{busyAction === "create" ? <LoaderCircle className="spin" size={14} /> : <Plus size={14} />} Create script project</button>
               <p className="script-form-note"><LockKeyhole size={13} /> Model processing defaults off. Consent is stored per project; human approvals remain separate and required.</p>
+                </>
+              ) : (
+                <>
+                  <label className="script-field">Script file <span>.txt, .md or .docx</span><input accept=".txt,.md,.markdown,.docx,text/plain,text/markdown" aria-label="Script file" onChange={(event) => setOwnFile(event.target.files?.[0] ?? null)} type="file" /></label>
+                  {ownFile ? <p className="script-form-note">{ownFile.name} will be uploaded. <button className="script-inline-button" onClick={() => setOwnFile(null)} type="button">Remove</button></p> : (
+                    <label className="script-field">Or paste the script<textarea aria-label="Paste the script" maxLength={200000} onChange={(event) => setOwnScript(event.target.value)} placeholder={"# Chapter title\n\nA paragraph of narration.\n\nAnother paragraph, separated by a blank line."} rows={9} value={ownScript} /></label>
+                  )}
+                  <p className="script-form-note">Put a blank line between paragraphs. A line starting with # (or a line such as “Chapter 2”) starts a new chapter. Your wording is never rewritten; paragraphs the research cannot back are pointed out for you to check.</p>
+                  <label className="script-model-consent"><input checked={allowModelProcessing} onChange={(event) => setAllowModelProcessing(event.target.checked)} type="checkbox" /><span><strong>Let the model help review it</strong><small>Optional. If ticked, your script and the research may be sent to the configured model provider for the editorial and fact review. Without it, the built-in checks run.</small></span></label>
+                  <button className="primary-button intel-primary-button" disabled={submitDisabled || !selectedProposal || !selectedDossier || (!ownFile && ownScript.trim().length < 20) || proposals.loading || dossiers.loading} type="submit">{busyAction === "import" ? <LoaderCircle className="spin" size={14} /> : <ArrowUpFromLine size={14} />} Upload and review</button>
+                </>
+              )}
             </form>
           </Panel>
 

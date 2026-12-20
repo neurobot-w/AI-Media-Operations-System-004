@@ -247,7 +247,7 @@ export default function ResearchStudio() {
     setBusyAction(`archive:${proposal.id}`);
     try {
       await updateProposal(proposal.id, { status: "archived" });
-      setFeedback({ tone: "success", message: `“${proposal.working_title}” was removed from Research. It is still in Proposal Review.` });
+      setFeedback({ tone: "success", message: `“${proposal.working_title}” was removed from Research. You can approve it again from the Opportunity Radar.` });
       proposals.refresh();
     } catch (reason) {
       setFeedback({ tone: "error", message: messageFor(reason) });
@@ -266,7 +266,7 @@ export default function ResearchStudio() {
         allow_model_processing: allowModelProcessing,
       });
       setSelectedDossierId(dossier.id);
-      setFeedback({ tone: "success", message: "Phase 3 dossier queued from the human-approved Phase 2 proposal. No production work was started." });
+      setFeedback({ tone: "success", message: "Research started for the opportunity you approved. No production work was started." });
       dossiers.refresh();
       setDetailRevision((value) => value + 1);
     } catch (reason) {
@@ -526,7 +526,7 @@ export default function ResearchStudio() {
               <p className="intel-muted">Reads: {["wikipedia" as ResearchConnectorName, ...selectedConnectors.filter((name) => name !== "wikipedia")].map((name) => connectorNames[name]).join(", ")}. {connectors.data.notice}</p>
             </details>
             {approvedProposals.length === 0 && !proposals.loading ? (
-              <div className="intel-empty"><span><Archive size={18} /></span><strong>No approved proposals available</strong><p>Review and approve a proposal in Phase 2 before creating a Phase 3 dossier.</p></div>
+              <div className="intel-empty"><span><Archive size={18} /></span><strong>Nothing approved yet</strong><p>Approve an opportunity in the Opportunity Radar and it appears here, ready for research.</p></div>
             ) : (
               <div className="research-approved-list">
                 {approvedProposals.map((proposal) => {
@@ -534,7 +534,7 @@ export default function ResearchStudio() {
                   return (
                     <article className="research-approved-card" key={proposal.id}>
                       <div className="research-approved-copy">
-                        <div className="intel-meta-line"><StatusBadge value="approved" /><span>Human-approved Phase 2 proposal</span></div>
+                        <div className="intel-meta-line"><StatusBadge value="approved" /><span>Approved in the Opportunity Radar</span></div>
                         <h3>{proposal.working_title}</h3>
                         <p>{proposal.content.central_question || "No central research question was supplied."}</p>
                       </div>
@@ -548,7 +548,7 @@ export default function ResearchStudio() {
                           className="intel-secondary-button"
                           disabled={busyAction !== null}
                           onClick={() => void archiveProposal(proposal)}
-                          title="Remove it from this list. It stays in Proposal Review."
+                          title="Remove it from this list. You can approve it again from the Opportunity Radar."
                           type="button"
                         >
                           Remove
@@ -580,7 +580,7 @@ export default function ResearchStudio() {
         action={<button className="intel-secondary-button" onClick={() => { dossiers.refresh(); if (selectedDossierId) setDetailRevision((value) => value + 1); }} type="button"><RefreshCw size={13} /> Refresh</button>}
       >
         <ErrorOrLoading error={dossiers.error} loading={dossiers.loading} />
-        {dossiers.data?.items.length === 0 ? <p className="intel-muted">No dossiers yet. Queue one from an approved Phase 2 proposal above.</p> : null}
+        {dossiers.data?.items.length === 0 ? <p className="intel-muted">No dossiers yet. Start one from an approved opportunity above.</p> : null}
         {dossierItems.length > 0 ? (
           <label className="research-dossier-selector">
             <span>Selected dossier</span>

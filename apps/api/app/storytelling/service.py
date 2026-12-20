@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import json
 import re
@@ -44,7 +46,9 @@ from app.schemas.storytelling import (
     ScriptApprovalIn,
     ScriptChapterOut,
     ScriptExportOut,
+    ScriptImportIn,
     ScriptPageOut,
+    ScriptProjectConfigIn,
     ScriptProjectCreate,
     ScriptProjectDetail,
     ScriptProjectList,
@@ -58,6 +62,7 @@ from app.schemas.storytelling import (
     ScriptVersionOut,
 )
 from app.services.llm.retry import LLMRouter
+from app.storytelling import imported
 from app.storytelling.agents import (
     AgentResult,
     ChapterDraft,
@@ -999,6 +1004,196 @@ class DocumentaryScriptService:
                     "A new immutable revision draft was created. Claim "
                     "references were preserved or revalidated; editorial and "
                     "integrity review will run before final approval."
+                ),
+            )
+
+    async def import_script(self, payload: ScriptImportIn) -> ScriptActionOut:
+        """Take a script written elsewhere and send it through the usual review.
+
+        The author's words are kept as they are. The script becomes a new draft version of
+        the idea's script project, then scene planning, the editorial review and the
+        integrity check run on it, and it waits for the same final approval.
+        """
+        text = payload.script_text
+        if payload.file_base64:
+            try:
+                data = base64.b64decode(payload.file_base64, validate=True)
+            except (binascii.Error, ValueError):
+                raise ScriptConflict("The uploaded file did not arrive intact.") from None
+            try:
+                text = imported.text_from_upload(payload.filename or "", data)
+            except imported.ScriptImportError as exc:
+                raise ScriptConflict(str(exc)) from None
+        try:
+            parsed = imported.parse_script(text)
+        except imported.ScriptImportError as exc:
+            raise ScriptConflict(str(exc)) from None
+        await self.intelligence.bootstrap()
+        async with self.database.session_factory() as session:
+            proposal = await session.get(DocumentaryProposal, payload.proposal_id)
+            if proposal is None:
+                raise ScriptNotFound("The approved idea was not found.")
+            if proposal.status != "approved":
+                raise ScriptConflict("Approve the idea in the Opportunity Radar first.")
+            dossier = await session.get(ResearchDossier, payload.research_dossier_id)
+            if dossier is None:
+                raise ScriptNotFound("The research for this idea was not found.")
+            if dossier.proposal_id != proposal.id:
+                raise ScriptConflict("That research belongs to a different idea.")
+            readiness = await self._readiness_in_session(session, proposal, dossier)
+            if readiness["status"] != "ready_for_script_development":
+                raise ScriptConflict(readiness["reason"])
+            project = await session.scalar(
+                select(ScriptProject)
+                .where(ScriptProject.proposal_id == proposal.id)
+                .with_for_update()
+            )
+            if project is not None and project.research_dossier_id != dossier.id:
+                raise ScriptConflict(
+                    "A script already exists for this idea with different research."
+                )
+            if project is not None and project.status in {"queued", "running"}:
+                raise ScriptConflict(
+                    "A script for this idea is being worked on right now. Wait for it to "
+                    "stop, then upload yours."
+                )
+            if (
+                project is not None
+                and project.version_number >= 1 + self.settings.script_max_revision_attempts
+            ):
+                raise ScriptConflict(
+                    "The configured maximum number of script versions has been reached."
+                )
+            pace = await self._narrator_pace(session)
+            claims = [
+                (str(row.id), row.text)
+                for row in (
+                    await session.scalars(
+                        select(ResearchClaim).where(ResearchClaim.dossier_id == dossier.id)
+                    )
+                ).all()
+            ]
+            title = (payload.title or proposal.working_title)[:500]
+            package = imported.build_package(title, parsed, claims, words_per_minute=pace)
+            runtime = max(1, round(package["word_count"] / max(1, pace)))
+            if runtime > self.settings.script_max_runtime_minutes:
+                raise ScriptConflict(
+                    f"The script runs about {runtime} minutes, over the "
+                    f"{self.settings.script_max_runtime_minutes}-minute limit."
+                )
+            config = {
+                **ScriptProjectConfigIn().model_dump(mode="json"),
+                **(dict(project.config or {}) if project is not None else {}),
+                "target_runtime_minutes": runtime,
+                "words_per_minute": pace,
+                "length_margin": self.settings.script_length_margin,
+                "preferred_chapter_count": len(parsed),
+                "allow_model_processing": bool(payload.allow_model_processing),
+                "script_source": "upload",
+            }
+            if project is None:
+                project = ScriptProject(
+                    proposal_id=proposal.id,
+                    research_dossier_id=dossier.id,
+                    title=title,
+                    status="draft",
+                    progress=0.0,
+                    config=config,
+                    research_cutoff_at=readiness["research_cutoff_at"],
+                    integrity_status="not_run",
+                    error_summary={},
+                )
+                session.add(project)
+                await session.flush()
+            else:
+                await self._cancel_queued_jobs(session, project.id)
+                project.config = config
+                project.title = title
+                project.error_summary = {}
+            number = project.version_number + 1
+            version = ScriptVersion(
+                project_id=project.id,
+                version_number=number,
+                status="draft",
+                title=title,
+                central_question=title[:1000],
+                narrative_approach="chronological",
+                intended_runtime_minutes=runtime,
+                word_count=package["word_count"],
+                estimated_runtime_minutes=estimated_runtime_minutes(package["word_count"], pace),
+                narrative_brief={},
+                architecture=package["architecture"],
+                retention_blueprint={},
+                integrity_report={},
+                revision_notes="Uploaded by the author.",
+                content_hash="",
+            )
+            session.add(version)
+            await session.flush()
+            project.version_number = number
+            project.active_version_id = version.id
+            project.integrity_status = "pending_review"
+            project.progress = 0.0
+            project.updated_at = datetime.now(UTC)
+            run_state = {
+                "project_id": str(project.id),
+                "proposal_id": str(proposal.id),
+                "dossier_id": str(dossier.id),
+                "version_id": str(version.id),
+                "revision_version_id": str(version.id),
+                "architecture": package["architecture"],
+                "chapters": package["chapters"],
+                "scene_plan": {},
+                "editorial_review": {},
+                "integrity_report": {},
+                "story_approved": True,
+                "script_source": "upload",
+                "model_call_count": 0,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "reserved_output_tokens": 0,
+                "integrity_blocked": False,
+            }
+            # The writing stages are done: the author did them.
+            stages = dict.fromkeys(
+                (
+                    "research_to_narrative",
+                    "narrative_architecture",
+                    "audience_retention",
+                    "story_approval_checkpoint",
+                    "documentary_scriptwriter",
+                ),
+                "completed",
+            )
+            run = await self._create_run(session, project, state=run_state, stage_status=stages)
+            project.status = "queued"
+            project.current_node = "editorial_recheck"
+            session.add(
+                ScriptApprovalEvent(
+                    project_id=project.id,
+                    version_id=version.id,
+                    checkpoint="final",
+                    action="revision_created",
+                    note="Script uploaded by the author.",
+                )
+            )
+            await self._enqueue(session, project, run, "import")
+            try:
+                await session.commit()
+            except IntegrityError:
+                await session.rollback()
+                raise ScriptConflict(
+                    "Another request created a script for this idea at the same time. "
+                    "Open it and upload again."
+                ) from None
+            await session.refresh(project)
+            return ScriptActionOut(
+                project=self._project_out(project, readiness),
+                message=(
+                    f"Your script was taken in as written: {len(parsed)} chapters, "
+                    f"{package['word_count']} words, about {runtime} min. "
+                    f"{package['blocks_linked']} of {package['blocks']} paragraphs match the "
+                    "research. The review is running; approve the script when it finishes."
                 ),
             )
 

@@ -11,9 +11,10 @@ import json
 from datetime import UTC
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Header, Request, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -39,6 +40,7 @@ from app.schemas.shorts import (
     ApprovalRequest,
     CandidateUpdateRequest,
     CaptionStyleRequest,
+    ClipRequest,
     PipelineRequest,
     PlatformValidateRequest,
     ProjectCreateRequest,
@@ -48,6 +50,7 @@ from app.schemas.shorts import (
 from app.shorts.captions import CAPTION_STYLES
 from app.shorts.errors import ShortsWorkflowError
 from app.shorts.platforms import validate_clip
+from app.shorts.sources import ClipSources
 from app.shorts.workflow import ShortsService, pipeline_result
 from app.video.processing import FFmpegVideoProcessor
 
@@ -905,6 +908,30 @@ async def run_pipeline(request: Request, project_id: str, body: PipelineRequest)
         return _err(exc)
 
 
+_STAGES = (
+    ("candidates", "Finding the best moments"),
+    ("stories", "Shaping each clip"),
+    ("strategies", "Fitting the platform"),
+    ("adaptations", "Framing for vertical"),
+    ("editorial", "Choosing the hook"),
+    ("captions", "Writing captions"),
+    ("renders", "Rendering the clips"),
+    ("qa", "Checking the clips"),
+)
+
+
+def _run_progress(state: dict[str, Any], status: str) -> dict[str, Any]:
+    """How far a clipping run is, in the words the studio shows."""
+    done = next(
+        (index for index, (key, _label) in enumerate(_STAGES) if not state.get(key)),
+        len(_STAGES),
+    )
+    if status == "completed":
+        done = len(_STAGES)
+    label = "Done" if done >= len(_STAGES) else _STAGES[done][1]
+    return {"done": done, "total": len(_STAGES), "stage": label}
+
+
 @router.get("/runs/{run_id}")
 async def get_run(request: Request, run_id: str) -> Response:
     service = _service(request)
@@ -924,6 +951,7 @@ async def get_run(request: Request, run_id: str) -> Response:
                 "created_at": run.created_at,
                 "completed_at": run.completed_at,
                 "nodes": sorted((report.get("node_states") or {}).keys()),
+                "progress": _run_progress(report.get("node_states") or {}, run.status),
                 "result": pipeline_result(report) if run.status == "completed" else None,
             }
         )
@@ -975,3 +1003,146 @@ async def set_rights(request: Request, clip_id: str, body: ApprovalRequest) -> R
         session.add(row)
         await session.commit()
         return _data({"clip_id": clip.id, "rights_status": row.status})
+
+
+# ------------------------------------------------------ the simple studio
+
+
+def _sources(request: Request) -> ClipSources:
+    service = _service(request)
+    return ClipSources(service.session_factory, service.settings, service.processor)
+
+
+@router.get("/sources")
+async def list_sources(request: Request) -> Response:
+    """The long videos that can be clipped: finished films and uploaded videos."""
+    return _data(await _sources(request).list())
+
+
+@router.post("/sources/upload", status_code=201)
+async def upload_source(
+    request: Request,
+    filename: str = Header(alias="X-Shorts-Filename", max_length=400),
+    title: str = Header(default="", alias="X-Shorts-Title", max_length=800),
+) -> Response:
+    """Stream a long video from outside the system; its speech is read in the background."""
+    try:
+        return _data(
+            await _sources(request).register_upload(
+                title=unquote(title), filename=unquote(filename), chunks=request.stream()
+            ),
+            201,
+        )
+    except ShortsWorkflowError as exc:
+        return _err(exc)
+
+
+@router.post("/sources/{video_project_id}/prepare", status_code=202)
+async def prepare_source(request: Request, video_project_id: str) -> Response:
+    """Read an uploaded video's speech again after a failure or an interruption."""
+    try:
+        return _data(await _sources(request).retry(UUID(str(video_project_id))), 202)
+    except ShortsWorkflowError as exc:
+        return _err(exc)
+
+
+@router.post("/clip", status_code=202)
+async def make_clips(request: Request, body: ClipRequest) -> Response:
+    """One call from the studio: choose the video and the options, the system does the rest."""
+    service = _service(request)
+    low = min(body.min_seconds, body.max_seconds - 5.0)
+    try:
+        video_id = UUID(str(body.video_project_id))
+    except ValueError:
+        return _err(ShortsWorkflowError("Choose a video to clip.", status_code=400, code="invalid"))
+    settings = {
+        "target_platforms": [body.platform],
+        "duration_band_seconds": [low, body.max_seconds],
+        "clip_count": body.clip_count,
+        # Look at more moments than are wanted, so the best ones can be picked apart.
+        "candidate_count": max(8, body.clip_count * 4),
+        "caption_style": body.caption_style if body.caption_style in CAPTION_STYLES else "auto",
+    }
+    try:
+        async with service.session_factory() as session:
+            project = await session.scalar(
+                select(ShortFormProject)
+                .where(ShortFormProject.video_project_id == video_id)
+                .order_by(ShortFormProject.created_at)
+                .limit(1)
+            )
+            if project is None:
+                project = await service.create_project(
+                    session,
+                    video_project_id=video_id,
+                    title="",
+                    target_platforms=[body.platform],
+                    actor="studio",
+                )
+            project.config = {**dict(project.config or {}), **settings}
+            await session.commit()
+            project_id = project.id
+        run_id = await service.start_pipeline(project_id, actor="studio", mode="clip")
+        return _data({"project_id": project_id, "run_id": run_id, "status": "running"}, 202)
+    except ShortsWorkflowError as exc:
+        if exc.code == "readiness_blocked":
+            exc = ShortsWorkflowError(
+                "This video is not ready to clip yet: its speech has not been read.",
+                status_code=409,
+                code="readiness_blocked",
+            )
+        return _err(exc)
+
+
+@router.get("/projects/{project_id}/results")
+async def project_results(request: Request, project_id: str) -> Response:
+    """The finished clips of a project, each with the file to watch or download."""
+    service = _service(request)
+    async with service.session_factory() as session:
+        try:
+            project = await _project(session, project_id)
+        except ShortsWorkflowError as exc:
+            return _err(exc)
+        clips = (
+            await session.scalars(
+                select(ShortClip)
+                .where(ShortClip.short_project_id == project.id)
+                .order_by(ShortClip.created_at)
+            )
+        ).all()
+        out = []
+        for clip in clips:
+            job = await session.scalar(
+                select(ShortRenderJob)
+                .where(ShortRenderJob.clip_id == clip.id, ShortRenderJob.status == "completed")
+                .order_by(ShortRenderJob.created_at.desc())
+                .limit(1)
+            )
+            if job is None:
+                continue
+            candidate = (
+                await session.get(ShortClipCandidate, clip.candidate_id)
+                if clip.candidate_id
+                else None
+            )
+            report = await session.scalar(
+                select(ShortQaReport)
+                .where(ShortQaReport.clip_id == clip.id)
+                .order_by(ShortQaReport.created_at.desc())
+                .limit(1)
+            )
+            out.append(
+                {
+                    "clip_id": clip.id,
+                    "job_id": job.id,
+                    "label": clip.title,
+                    "hook": (candidate.hook_concept if candidate else "") or clip.title,
+                    "status": clip.status,
+                    "duration_seconds": clip.duration_seconds,
+                    "review": report.status if report else None,
+                    "review_summary": report.summary if report else None,
+                    "video_url": f"/api/v1/shorts/renders/{job.id}/output",
+                    "created_at": clip.created_at,
+                }
+            )
+        return _data({"project_id": project.id, "config": project.config or {}, "clips": out})

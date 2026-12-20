@@ -687,7 +687,8 @@ class ScriptDevelopmentWorkflow:
             if item.block_key in originals
             and len(item.text.split()) >= 0.9 * len(originals[item.block_key].text.split())
         }
-        if edited:
+        # An uploaded script is its author's: the review reports, it does not rewrite.
+        if edited and context["config"].get("script_source") != "upload":
             chapters = [
                 chapter.model_copy(
                     update={
@@ -717,6 +718,7 @@ class ScriptDevelopmentWorkflow:
             list(context.get("claims", [])),
             router=self.router if context["config"].get("allow_model_processing", True) else None,
             max_output_tokens=self.service.settings.script_max_output_tokens,
+            author_supplied=context["config"].get("script_source") == "upload",
         )
         self._ensure_call_budget(state, result.analysis_method)
         await self._record_agent(state, self.integrity_agent.name, result)

@@ -191,7 +191,7 @@ class ShortsService:
         items.append(
             {
                 "id": "source_documentary",
-                "label": "Approved Phase 7 documentary",
+                "label": "Finished video",
                 "status": "ready" if source is not None else "missing",
                 "detail": source.status if source else "video project not found",
                 "blocking": source is None,
@@ -836,8 +836,11 @@ class ShortsService:
                     rights_note = rights.notes or ""
         output: dict[str, dict[str, Any]] = {}
         chosen = state.get("chosen_label") or next(iter(state.get("stories") or {}), "")
+        rendered = set(state.get("renders") or {}) or {chosen}
         selected = {
-            label: story for label, story in (state.get("stories") or {}).items() if label == chosen
+            label: story
+            for label, story in (state.get("stories") or {}).items()
+            if label in rendered
         }
         for label, story_dict in selected.items():
             story = Story.from_dict(story_dict)
@@ -1332,66 +1335,111 @@ async def node_audio_captions(state: ShortsState, *, ctx: GraphContext) -> Short
     return state
 
 
+def _clip_labels(state: ShortsState, count: int) -> list[str]:
+    """The best ``count`` moments, in score order, that do not overlap one another."""
+    ordered = list(state.get("candidates") or []) or list(state.get("stories") or {})
+    chosen = str(state.get("chosen_label") or "")
+    if chosen and chosen in ordered:
+        ordered.remove(chosen)
+        ordered.insert(0, chosen)
+    stories = state.get("stories") or {}
+    windows = state.get("windows") or {}
+    picked: list[str] = []
+    taken: list[tuple[float, float]] = []
+    for label in ordered:
+        if len(picked) >= max(1, count):
+            break
+        if label not in stories:
+            continue
+        window = windows.get(label)
+        if window and any(window[0] < end and window[1] > start for start, end in taken):
+            continue
+        if window:
+            taken.append((float(window[0]), float(window[1])))
+        picked.append(label)
+    return picked
+
+
 async def node_rendering(state: ShortsState, *, ctx: GraphContext) -> ShortsState:
     if state.get("renders"):
         return state
     session, project = await _load_project(ctx, state)
     async with session:
         service = _service(ctx)
-        label = state.get("chosen_label") or next(iter(state.get("stories") or {}), "")
-        if not label:
+        wanted = int((project.config or {}).get("clip_count") or 1)
+        labels = _clip_labels(state, wanted)
+        if not labels:
             raise ShortsWorkflowError("No candidate to render.", code="nothing_to_render")
-        job = await service.enqueue_render(
-            session, project, label=label, mode=ctx.mode, actor=ctx.actor
-        )
-        await session.commit()
-        outcome = await service.execute_render_job(session, job, state=state, context=ctx)
-        state["renders"] = {label: outcome}
-        state["chosen_label"] = label
-        # persist clip assets
-        clip = await session.scalar(
-            select(ShortClip).where(
-                ShortClip.short_project_id == project.id, ShortClip.title == label
+        renders: dict[str, Any] = {}
+        skipped: dict[str, str] = {}
+        for position, label in enumerate(labels):
+            job = await service.enqueue_render(
+                session, project, label=label, mode=ctx.mode, actor=ctx.actor
             )
-        )
-        if clip is not None:
-            clip.status = "rendered"
-            paths = outcome.get("package") or {}
-            for kind, key in (
-                ("video", "video"),
-                ("cover", "cover"),
-                ("caption_srt", "srt"),
-                ("caption_vtt", "vtt"),
-                ("package_manifest", None),
-            ):
-                if key is None:
-                    continue
-                path = paths.get(key) or (outcome.get("cover_path") if key == "cover" else None)
-                if not path:
-                    continue
-                session.add(
-                    ShortClipAsset(
-                        id=uuid4(),
-                        clip_id=clip.id,
-                        kind=kind,
-                        storage_key=str(path),
-                        content_type=_content_type(kind),
-                        validated=True,
-                        validation={"probe": outcome.get("probe") or {}},
-                    )
+            await session.commit()
+            try:
+                outcome = await service.execute_render_job(
+                    session, job, state=state, context=ctx
                 )
-            session.add(
-                ShortClipAsset(
-                    id=uuid4(),
-                    clip_id=clip.id,
-                    kind="package_manifest",
-                    storage_key=str(Path(outcome["video_path"]).parent / "package.json"),
-                    content_type="application/json",
-                    validated=True,
-                )
-            )
-        await session.commit()
+            except ShortsWorkflowError as exc:
+                if position == 0:
+                    raise
+                # One weak moment must not cost the clips that already rendered.
+                await session.rollback()
+                skipped[label] = str(exc)
+                continue
+            renders[label] = outcome
+            await _keep_clip_assets(session, project, label, outcome)
+            await session.commit()
+        state["renders"] = renders
+        state["chosen_label"] = labels[0]
+        if skipped:
+            state["render_skipped"] = skipped
     return state
+
+
+async def _keep_clip_assets(
+    session: Any, project: ShortFormProject, label: str, outcome: dict[str, Any]
+) -> None:
+    clip = await session.scalar(
+        select(ShortClip).where(
+            ShortClip.short_project_id == project.id, ShortClip.title == label
+        )
+    )
+    if clip is None:
+        return
+    clip.status = "rendered"
+    paths = outcome.get("package") or {}
+    for kind, key in (
+        ("video", "video"),
+        ("cover", "cover"),
+        ("caption_srt", "srt"),
+        ("caption_vtt", "vtt"),
+    ):
+        path = paths.get(key) or (outcome.get("cover_path") if key == "cover" else None)
+        if not path:
+            continue
+        session.add(
+            ShortClipAsset(
+                id=uuid4(),
+                clip_id=clip.id,
+                kind=kind,
+                storage_key=str(path),
+                content_type=_content_type(kind),
+                validated=True,
+                validation={"probe": outcome.get("probe") or {}},
+            )
+        )
+    session.add(
+        ShortClipAsset(
+            id=uuid4(),
+            clip_id=clip.id,
+            kind="package_manifest",
+            storage_key=str(Path(outcome["video_path"]).parent / "package.json"),
+            content_type="application/json",
+            validated=True,
+        )
+    )
 
 
 async def node_quality(state: ShortsState, *, ctx: GraphContext) -> ShortsState:
@@ -1399,8 +1447,7 @@ async def node_quality(state: ShortsState, *, ctx: GraphContext) -> ShortsState:
     async with session:
         service = _service(ctx)
         state["qa"] = await service.run_quality(session, project, state)
-        label = state.get("chosen_label") or next(iter(state.get("qa") or {}), "")
-        if label:
+        for label in list(state.get("qa") or {}):
             result = state["qa"].get(label) or {}
             clip = await session.scalar(
                 select(ShortClip).where(

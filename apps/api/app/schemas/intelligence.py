@@ -328,6 +328,17 @@ class OpportunityOut(BaseModel):
     data_completeness: float
     ranking_eligible: bool
     dimensions: dict[str, DimensionScoreOut]
+    # "queued" when the user asked for this discovery by hand, else "auto".
+    origin: str = "auto"
+    proposal_id: UUID | None = None
+    # undecided, approved or rejected.
+    decision: str = "undecided"
+
+
+class OpportunityDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision: Literal["approved", "rejected"]
 
 
 class OpportunityDetail(OpportunityOut):

@@ -69,6 +69,8 @@ async function proxy(request: NextRequest, context: RouteContext): Promise<Respo
     "x-reference-title",
     "x-reference-source-url",
     "x-reference-url-offset",
+    "x-shorts-filename",
+    "x-shorts-title",
     "x-material-filename",
     "x-material-note",
     "x-material-rights",
@@ -89,6 +91,7 @@ async function proxy(request: NextRequest, context: RouteContext): Promise<Respo
   const streamed =
     request.method === "POST" &&
     (path.join("/") === "api/v1/reference/videos" ||
+      path.join("/") === "api/v1/shorts/sources/upload" ||
       (path.at(-1) === "materials" && path.join("/").startsWith("api/v1/sections/productions/")));
   // Rendered previews, stems and films are read for as long as they play.
   const media = request.method === "GET" && path.includes("files");
