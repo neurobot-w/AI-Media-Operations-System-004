@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import numpy as np
 from PIL import Image, ImageEnhance, ImageOps
 
 USER_AGENT = (
@@ -385,8 +386,45 @@ class ClipReader:
             self.process = None
 
 
-def grade(frame: Image.Image) -> Image.Image:
-    """The house treatment for moving pictures: graded duotone, like the stills."""
+# Mean saturation (0-1) of the lit pixels above which a picture counts as a colour one.
+# Scanned prints, sepia and tinted archive film measure about 0.03-0.10; colour
+# photographs and modern footage 0.18 and up.
+COLOUR_THRESHOLD = 0.14
+
+
+def colourfulness(image: Image.Image) -> float:
+    """How much real colour a picture has: mean saturation of its lit pixels (0-1)."""
+    small = image.convert("RGB").resize((96, 54))
+    hsv = np.asarray(small.convert("HSV"), dtype=np.float32)
+    lit = hsv[..., 2] > 40
+    return float(hsv[..., 1][lit].mean() / 255.0) if lit.any() else 0.0
+
+
+def is_colour(image: Image.Image) -> bool:
+    return colourfulness(image) >= COLOUR_THRESHOLD
+
+
+def colour_grade(image: Image.Image) -> Image.Image:
+    """The colour treatment: true colour kept, contrast set, a cool shadow and warm
+    highlight split, saturation held just under the source so skin stays natural."""
+    image = ImageOps.autocontrast(image.convert("RGB"), cutoff=0.5)
+    image = ImageEnhance.Contrast(image).enhance(1.08)
+    image = ImageEnhance.Color(image).enhance(0.9)
+    lut: list[int] = []
+    for shift_shadow, shift_light in ((-6, 6), (0, 2), (8, -6)):  # R, G, B
+        for v in range(256):
+            w = v / 255.0
+            lift = 9 * (1 - w)  # shadows sit just above black, like the stills
+            lut.append(max(0, min(255, round(v + lift + shift_shadow * (1 - w) ** 2
+                                             + shift_light * w**2))))  # fmt: skip
+    return image.point(lut)
+
+
+def grade(frame: Image.Image, colour: bool = False) -> Image.Image:
+    """The house treatment for moving pictures: a colour grade for colour film, a graded
+    duotone for black and white film (so tinted archive reads as one print)."""
+    if colour:
+        return colour_grade(frame)
     grey = ImageOps.autocontrast(frame.convert("L"), cutoff=1)
     grey = ImageEnhance.Contrast(grey).enhance(1.15)
     return ImageOps.colorize(grey, black=(9, 12, 20), white=(240, 236, 224), mid=(112, 122, 136))

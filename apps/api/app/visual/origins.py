@@ -258,7 +258,7 @@ def _finish(frame: Image.Image, index: int, look: Look | None = None) -> Image.I
     frame = frame.point(_grade_lut())
     if look is not None and not look.is_house:
         # The profile's grade: saturation (0 = black and white) and contrast.
-        if look.saturation < 0.99:
+        if look.saturation < 0.99 and look.palette != "colour":
             frame = _desaturate_keep_accent(frame, max(look.saturation, 0.0))
         if abs(look.contrast - 1.0) > 0.01:
             frame = ImageEnhance.Contrast(frame).enhance(look.contrast)
@@ -330,14 +330,27 @@ def _dust(pen: _Pen, seed: int, t: float) -> None:
 # ------------------------------------------------------------------------- pictures
 
 
-def prepare_photo(path: str | Path, box: tuple[int, int]) -> Image.Image | None:
-    """Any picture becomes a graded duotone print cropped to the box (physical pixels)."""
+def prepare_photo(
+    path: str | Path, box: tuple[int, int], palette: str = "auto"
+) -> Image.Image | None:
+    """A picture graded and cropped to the box (physical pixels).
+
+    A colour picture keeps its colour (one colour grade) unless the film is graded
+    black and white (``palette="mono"``); a black and white or tinted picture becomes
+    the graded duotone print.
+    """
+    from app.visual import footage
+
     try:
         with Image.open(path) as source:
-            image = ImageOps.exif_transpose(source).convert("L")
+            original = ImageOps.exif_transpose(source).convert("RGB")
     except (OSError, ValueError):
         return None
-    image = ImageOps.autocontrast(image, cutoff=1)
+    tall = original.height > original.width * 1.15
+    if palette != "mono" and footage.is_colour(original):
+        fitted = ImageOps.fit(original, box, Image.LANCZOS, centering=(0.5, 0.14 if tall else 0.35))
+        return footage.colour_grade(fitted)
+    image = ImageOps.autocontrast(original.convert("L"), cutoff=1)
     image = ImageEnhance.Contrast(image).enhance(1.2)
     # A standing portrait cropped to a wide frame keeps the head, not the waistcoat.
     tall = image.height > image.width * 1.15
@@ -346,8 +359,9 @@ def prepare_photo(path: str | Path, box: tuple[int, int]) -> Image.Image | None:
 
 
 class _Scene:
-    def __init__(self, tag: str) -> None:
+    def __init__(self, tag: str, palette: str = "auto") -> None:
         self.tag = tag
+        self.palette = palette
         self.base = _base_frame()
         self.cache: dict[Any, Any] = {}
 
@@ -355,7 +369,7 @@ class _Scene:
         """``box`` is in logical units."""
         key = ("photo", path, box)
         if key not in self.cache:
-            self.cache[key] = prepare_photo(path, (_px(box[0]), _px(box[1])))
+            self.cache[key] = prepare_photo(path, (_px(box[0]), _px(box[1])), self.palette)
         return self.cache[key]
 
 
@@ -493,7 +507,9 @@ def _draw_parallax(scene: _Scene, frame: Image.Image, beat: dict[str, Any], t: f
     if key not in scene.cache:
         plate = None
         if images:
-            plate = prepare_photo(images[0], (int(WIDTH * 1.16), int(HEIGHT * 1.16)))
+            plate = prepare_photo(
+                images[0], (int(WIDTH * 1.16), int(HEIGHT * 1.16)), scene.palette
+            )
         if plate is not None:
             plate = plate.filter(ImageFilter.GaussianBlur(_px(14)))
             plate = ImageEnhance.Brightness(plate).enhance(0.36)
@@ -541,7 +557,9 @@ def _draw_still(scene: _Scene, frame: Image.Image, beat: dict[str, Any], t: floa
     key = ("still", images[0] if images else "")
     if key not in scene.cache:
         scene.cache[key] = (
-            prepare_photo(images[0], (int(WIDTH * over), int(HEIGHT * over))) if images else None
+            prepare_photo(images[0], (int(WIDTH * over), int(HEIGHT * over)), scene.palette)
+            if images
+            else None
         )
     plate = scene.cache[key]
     if plate is None:
@@ -589,7 +607,11 @@ def _draw_footage(scene: _Scene, frame: Image.Image, beat: dict[str, Any], t: fl
     reader = scene.cache[key]
     shot = reader.frame(int(t * FPS)) if reader is not None else None
     if shot is not None:
-        frame.paste(footage.grade(shot), (0, 0))
+        colour_key = ("clip_colour", path)
+        if colour_key not in scene.cache:
+            # Decided once per clip from its first frame, so the grade never flickers.
+            scene.cache[colour_key] = scene.palette != "mono" and footage.is_colour(shot)
+        frame.paste(footage.grade(shot, colour=scene.cache[colour_key]), (0, 0))
     pen = _Pen(frame)
     # Only the credit a licence asks for, small and out of the caption's way. The
     # archive's own title is a catalogue entry, not something to read on screen.
@@ -1157,6 +1179,8 @@ _DRAW = {
 # their edge labels off the frame.
 _OWN_CAMERA = {
     "footage": "none",
+    "evidence_board": "none",
+    "collage": "none",
     "document": "none",
     "parallax": "none",
     "still": "none",
@@ -1315,7 +1339,7 @@ def render_frame(
     frame = _card_ground(scene, beat) if kind in _CARD_KINDS else scene.base.copy()
     if kind not in {
         "map", "parallax", "still", "globe", "terrain", "footage", "annotated", "atmosphere",
-        "redacted",
+        "redacted", "evidence_board", "collage",
     }:  # fmt: skip
         _dust(_Pen(frame), 3, t + index * 0.01)
     if kind == "footage":
@@ -1332,8 +1356,19 @@ def render_frame(
         from app.visual import cinema
 
         cinema.DRAW[kind](scene, frame, {**beat, "seconds": seconds}, t)
+    elif kind in {"evidence_board", "collage"}:
+        from app.visual import scenes
+
+        scenes.DRAW[kind](scene, frame, {**beat, "seconds": seconds}, t)
     else:
         _DRAW.get(kind, _draw_statement)(scene, frame, beat, t)
+    web_credit = str(beat.get("web_credit") or "")
+    if web_credit:
+        # Pictures and clips from the open web carry their credit while on screen.
+        _Pen(frame).text(
+            (LOGICAL_W - 40, 30), web_credit[:70], font=_font(_MONO, 12),
+            fill=_mix(DIM, _ease(min(1.0, t / 0.4))), anchor="ra",
+        )  # fmt: skip
     if beat.get("particles"):
         from app.visual import cinema
 
@@ -1438,10 +1473,10 @@ class OriginsRenderer:
         total = sum(max(float(b.get("seconds") or MIN_BEAT_SECONDS), 1.0) for b in beats)
         if total > MAX_SCENE_SECONDS + 0.5:
             raise ValueError("An Origins scene is limited to 90 seconds.")
-        scene = _Scene(str(spec.get("tag") or ""))
         look = Look.from_dict(spec.get("look")) if spec.get("look") else None
+        scene = _Scene(str(spec.get("tag") or ""), look.palette if look else "auto")
         brief = dict(spec.get("brief") or {})
-        set_accent(brief.get("accent") or (look.accent if look else None))
+        set_accent(brief.get("accent") or (look.accent if look and not look.is_house else None))
         command = [
             _ffmpeg(), "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
             "-s", f"{WIDTH}x{HEIGHT}", "-r", str(FPS), "-i", "-", "-an", "-c:v", "libx264",

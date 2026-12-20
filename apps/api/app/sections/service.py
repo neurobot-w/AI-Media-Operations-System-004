@@ -18,6 +18,7 @@ import subprocess
 import threading
 import uuid
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ from typing import Any
 import numpy as np
 from sqlalchemy import and_, delete, or_, select, update
 
+from app.audio import music_library
 from app.core.config import Settings
 from app.database.engine import Database
 from app.models import (
@@ -53,7 +55,7 @@ from app.sections.sourcing import DEFAULT_POLICY, Sourcing
 from app.sections.sourcing import period_year as sourcing_period
 from app.sections.subject import film_subject
 from app.storytelling.story_shape import choose_shape, genre_look
-from app.visual import blender3d, origins
+from app.visual import blender3d, origins, web_sources
 from app.visual.look import Look
 
 logger = logging.getLogger(__name__)
@@ -1019,6 +1021,23 @@ class SectionService:
 
     # ------------------------------------------------------------------ package
 
+    async def _music_library(
+        self, production_id: uuid.UUID, spans: list[dict[str, Any]]
+    ) -> tuple[dict[str, np.ndarray], dict[str, str]]:
+        """Licensed tracks for the film's moods, fetched once per production."""
+        if not self.settings.music_library_enabled or self.settings.environment == "test":
+            return {}, {}
+        moods = [str(s["mood"]) for s in spans if s.get("mood") not in {None, "none"}]
+        try:
+            tracks = await asyncio.to_thread(
+                music_library.ensure, moods, self.folder(production_id) / "music"
+            )
+        except Exception:  # noqa: BLE001 - the synthesised bed is always there
+            logger.exception("music_library_failed")
+            return {}, {}
+        library = {m: a for m, t in tracks.items() if (a := music_library.load(t)) is not None}
+        return library, {m: music_library.credit(t) for m, t in tracks.items()}
+
     async def build_package(self, production_id: uuid.UUID) -> dict[str, Any]:
         """Thumbnails, titles, description and caption files for the compiled film."""
         production_id = _uid(production_id)
@@ -1038,6 +1057,16 @@ class SectionService:
                     )
                 )
             ).all()
+            credited = (
+                await session.execute(
+                    select(MediaAssetRecord.creator, MediaAssetRecord.source_url,
+                           MediaAssetRecord.provider).where(
+                        MediaAssetRecord.production_id == production_id,
+                        MediaAssetRecord.selected.is_(True),
+                        MediaAssetRecord.rights_status == "credited_web",
+                    )
+                )
+            ).all()  # fmt: skip
             title, script, timeline = row.title, list(row.script), list(row.narration_timeline)
             researched = row.script_project_id is not None
             film = self.path(row.final_key)
@@ -1050,6 +1079,11 @@ class SectionService:
                 duration=seconds or total_seconds(timeline, script) or 0.0, title=title,
                 script=script, timeline=timeline, sources=sources, key=self.key,
                 researched=researched,
+                credits=music_library.credits(self.folder(production_id) / "music") + [
+                    f"{web_sources.credit_line({'creator': c, 'source_url': u})} "
+                    f"(via {web_sources.PROVIDER_NAMES.get(p, p)})"
+                    for c, u, p in credited
+                ],
             )  # fmt: skip
         except Exception as exc:  # noqa: BLE001
             logger.exception("production_package_failed")
@@ -1663,6 +1697,10 @@ class SectionService:
             "device_counts": dict((previous or {}).get("device_counts") or {}),
             "shot_count": int((previous or {}).get("shot_count") or 0),
             "last_chapter": (previous or {}).get("last_chapter"),
+            "text_last_section": bool((previous or {}).get("text_last_section")),
+            "colour_votes": list((previous or {}).get("colour_votes") or [0, 0]),
+            "composed_count": int((previous or {}).get("composed_count") or 0),
+            "composed_pictures": list((previous or {}).get("composed_pictures") or []),
         }
         subject = dict(brief.get("film_subject") or {})
         if not subject:
@@ -1932,6 +1970,7 @@ class SectionService:
             memory["last_3d_template"] = wanted["template"]
             report("generating_assets", 0.7)
             check()
+        look = replace(look, palette=_palette(chosen, memory))
         board = storyboard.build(
             segments=segments, needs=needs, assets=chosen, section_index=index,
             start_frame=start_frame, frames=frames, fps=fps, title=title, look=look,
@@ -1967,10 +2006,12 @@ class SectionService:
         report("designing_audio", 0.1)
         try:
             spans = sound.cue_spans(plan, timeline)
+            library, music_sources = await self._music_library(pid, spans)
             music, cue_sheet = await asyncio.to_thread(
                 lambda: sound.music_stem(
                     spans, speech_abs, start, end, directives=directives,
-                    film_end=total if is_last else None,
+                    film_end=total if is_last else None, library=library,
+                    sources=music_sources,
                 )
             )  # fmt: skip
             events = [
@@ -2022,7 +2063,9 @@ class SectionService:
             rendered = await asyncio.to_thread(
                 render.render_picture,
                 shots=board["shots"], folder=folder, frames=frames, fps=fps,
-                tag=title[:60], look=look.to_dict() if not look.is_house else None, brief=brief,
+                tag=title[:60],
+                look=look.to_dict() if not look.is_house or look.palette != "auto" else None,
+                brief=brief,
                 previous_frame=previous_frame, captions=bool(brief.get("captions", True)),
                 caption_style={**((profile or {}).get("captions") or {}),
                                "accent": tuple(look.accent)},
@@ -2286,6 +2329,10 @@ class SectionService:
                             "continuity_stale": s.continuity_stale,
                             "quality_passed": v.quality.get("passed", True),
                             "kinds": v.storyboard.get("kinds", {}),
+                            "shots": [
+                                {"kind": shot["kind"], "frames": int(shot["frames"])}
+                                for shot in v.storyboard.get("shots", [])
+                            ],
                         }
                         for s, v in rows
                     ],
@@ -2521,6 +2568,33 @@ class SectionService:
             "storage": usage,
             "stages": [{"status": n, "weight": w, "label": label} for n, w, label in STAGES],
         }
+
+
+def _palette(chosen: dict[Any, list[dict[str, Any]]], memory: dict[str, Any]) -> str:
+    """Colour or black and white for this section, from the film's own pictures so far.
+
+    Votes accumulate across sections (``memory["colour_votes"]`` = [colour, total]) so
+    one section of old prints in a colour film does not flip the grade back and forth.
+    """
+    from PIL import Image
+
+    from app.visual import footage
+
+    votes = list(memory.get("colour_votes") or [0, 0])
+    for rows in chosen.values():
+        for asset in rows:
+            if asset.get("media_kind") != "image" or not asset.get("path"):
+                continue
+            try:
+                with Image.open(asset["path"]) as picture:
+                    colour = footage.is_colour(picture)
+            except (OSError, ValueError):
+                continue
+            votes = [votes[0] + int(colour), votes[1] + 1]
+    memory["colour_votes"] = votes
+    if votes[1] == 0:
+        return "auto"
+    return "colour" if votes[0] / votes[1] >= 0.5 else "mono"
 
 
 def _uid(value: Any) -> uuid.UUID:

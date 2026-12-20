@@ -18,6 +18,7 @@ KINDS = (
     "footage", "still", "photo", "parallax", "annotated", "quote", "document", "evidence",
     "redacted", "map", "globe", "number", "year", "dateflip", "countdown", "timeline", "name",
     "chapter", "statement", "crowd", "terrain", "blocks", "network", "versions", "atmosphere",
+    "evidence_board", "collage",
 )  # fmt: skip
 TRANSITIONS = (
     "cut", "dissolve", "zoom", "whip_left", "whip_right", "leak", *cinema.TRANSITIONS,
@@ -25,7 +26,8 @@ TRANSITIONS = (
 # How each kind is made: flat graphics, layered planes, or a rendered 3D scene.
 RENDERER = {
     "parallax": "2.5d", "atmosphere": "2.5d", "globe": "2.5d", "terrain": "2.5d",
-    "crowd": "2.5d", "blocks": "2.5d", "redacted": "2.5d",
+    "crowd": "2.5d", "blocks": "2.5d", "redacted": "2.5d", "evidence_board": "2.5d",
+    "collage": "2.5d",
 }  # fmt: skip
 TEXT_KINDS = ("statement", "name", "quote", "chapter")
 
@@ -96,7 +98,8 @@ class SceneSpec(BaseModel):
         late = [c for c in self.audio_cues if c.frame >= self.frames]
         if late:
             raise ValueError(f"{len(late)} sound cue(s) fall after the end of the shot")
-        pictures = {"still", "photo", "parallax", "annotated", "footage"}
+        pictures = {"still", "photo", "parallax", "annotated", "footage", "evidence_board",
+                    "collage"}  # fmt: skip
         if self.kind in pictures and not self.asset_ids and self.renderer != "3d":
             raise ValueError(f"a {self.kind} shot needs an asset")
         return self
@@ -115,7 +118,8 @@ def from_shot(shot: dict[str, Any], fps: int) -> SceneSpec:
                                                                "dip_white"} else 0.3
     )  # fmt: skip
     frames = int(shot["frames"])
-    layers = ["picture" if kind in {"still", "photo", "parallax", "annotated", "footage"}
+    layers = ["picture" if kind in {"still", "photo", "parallax", "annotated", "footage",
+                                    "evidence_board", "collage"}
               else "graphic"]  # fmt: skip
     if beat.get("particles") or kind == "atmosphere":
         layers.append("particles")

@@ -36,6 +36,9 @@ class Look:
     callouts: bool = False
     corner_tag: bool = True
     captions: dict[str, Any] = field(default_factory=dict)
+    # "colour" when the film's own pictures are colour (keep colour, ignore the profile's
+    # black and white), "mono" when they are mostly black and white, "auto" per picture.
+    palette: str = "auto"
 
     @property
     def is_house(self) -> bool:
