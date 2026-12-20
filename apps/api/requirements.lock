@@ -10,6 +10,7 @@ certifi==2026.11.20
 charset-normalizer==3.5.3
 click==8.5.1
 cryptography==51.0.1
+deno==2.9.9
 distro==1.9.0
 einops==0.8.2
 fastapi==0.166.0
@@ -85,6 +86,7 @@ uuid_utils==0.20.0
 uvicorn==0.56.0
 websockets==17.4
 xxhash==4.1.0
+yt-dlp==2026.12.12
 zstandard==0.26.0
 earshot @ https://github.com/Leonxlnx/earshot/archive/7a7f7c5c70d4a763a1eca4b3666af7c77e313f97.tar.gz
 av==19.1.0

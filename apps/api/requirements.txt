@@ -28,3 +28,5 @@ transformers==5.27.1
 # Word timing for section narration and reference transcripts (app/sections/narration.py,
 # app/reference/analyzer.py). The base.en model is baked into the image at build time.
 faster-whisper==1.2.1
+yt-dlp==2026.12.12
+deno==2.9.9
