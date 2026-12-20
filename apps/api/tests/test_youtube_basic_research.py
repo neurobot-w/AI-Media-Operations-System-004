@@ -7,6 +7,7 @@ import pytest
 from app.connectors.youtube.public_feed import (
     YouTubePublicResearch,
     parse_channel_page,
+    parse_channel_totals,
     parse_feed,
     parse_search_channels,
 )
@@ -20,7 +21,8 @@ PAGE = (
     + '"><meta property="og:title" content="Money &amp; Markets">'
     '<meta property="og:description" content="Plain investing explainers.">'
     '</head><body>"channelId":"UC1UmujXTizWokDHojdEOdow" '
-    '"canonicalBaseUrl":"/@moneymarkets"</body></html>'
+    '"canonicalBaseUrl":"/@moneymarkets" "subscriberCountText":"397K subscribers",'
+    '"viewCountText":"81,717,439 views","videoCountText":"169 videos"</body></html>'
 )
 
 FEED = f"""<?xml version="1.0" encoding="UTF-8"?>
@@ -94,7 +96,45 @@ async def test_refresh_and_suggestions_use_basic_research_without_api(app) -> No
     assert refreshed.name == "Money & Markets"
     page = await competitors.videos(created.id)
     assert page is not None and page.items[0].view_count == 48000
+    # The channel's own totals come from its public page, so the card is not empty.
+    assert refreshed.public_subscriber_count == 397_000
+    assert refreshed.public_view_count == 81_717_439
+    # "View sample" works on videos saved by basic research.
+    analysis = await competitors.analysis(created.id)
+    assert analysis is not None and analysis.sample_size == 1
 
     suggestions = await competitors.suggest()
     assert suggestions.items and suggestions.items[0].name == "Rich BFF"
     assert suggestions.message and "Basic research" in suggestions.message
+
+
+def test_channel_totals_are_read_from_the_public_page() -> None:
+    assert parse_channel_totals(PAGE) == {
+        "subscriber_count": 397_000,
+        "view_count": 81_717_439,
+        "video_count": 169,
+    }
+    assert parse_channel_totals("<html></html>")["subscriber_count"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_rejected_api_key_is_named_as_such() -> None:
+    from app.connectors.base import ConnectorError
+    from app.connectors.youtube.data_api import YouTubeDataAPI
+    from pydantic import SecretStr
+
+    body = {
+        "error": {
+            "code": 400,
+            "message": "API key not valid. Please pass a valid API key.",
+            "errors": [{"reason": "badRequest"}],
+            "details": [{"reason": "API_KEY_INVALID"}],
+        }
+    }
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda request: httpx.Response(400, json=body))
+    )
+    api = YouTubeDataAPI(api_key=SecretStr("bad"), client=client)
+    with pytest.raises(ConnectorError) as raised:
+        await api.resolve_channel(CHANNEL_ID)
+    assert raised.value.category == "authentication"

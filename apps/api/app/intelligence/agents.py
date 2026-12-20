@@ -410,6 +410,12 @@ class CompetitorAnalysisAgent:
     def _video_summary(video: object, *, now: datetime) -> CompetitorVideoSummary:
         published_at = getattr(video, "published_at", None)
         age_days: float | None = None
+        if isinstance(published_at, str):
+            # Stored observations carry the date as ISO text.
+            try:
+                published_at = datetime.fromisoformat(published_at.replace("Z", "+00:00"))
+            except ValueError:
+                published_at = None
         if published_at is not None:
             if published_at.tzinfo is None:
                 published_at = published_at.replace(tzinfo=UTC)

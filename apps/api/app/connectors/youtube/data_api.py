@@ -437,7 +437,7 @@ class YouTubeDataAPI:
                             continue
                         await self._record_usage(operation, "service_unavailable")
                         raise ConnectorError(self.name, "service_unavailable", retryable=True)
-                    if response.status_code in {401, 403}:
+                    if response.status_code in {401, 403} or _key_rejected(payload):
                         await self._record_usage(operation, "authentication_error")
                         raise ConnectorError(
                             self.name,
@@ -542,6 +542,21 @@ class YouTubeDataAPI:
             "not_configured",
             safe_message="YouTube Data API credentials are not configured.",
         )
+
+
+def _key_rejected(payload: Any) -> bool:
+    """Google answers 400, not 401, to a key it does not recognise."""
+    error = payload.get("error") if isinstance(payload, dict) else None
+    if not isinstance(error, dict):
+        return False
+    details = error.get("details")
+    reasons = (
+        [item.get("reason") for item in details if isinstance(item, dict)]
+        if isinstance(details, list)
+        else []
+    )
+    message = str(error.get("message") or "").lower()
+    return "API_KEY_INVALID" in reasons or "api key not valid" in message
 
 
 def _api_error_reason(payload: Any) -> str | None:

@@ -1,6 +1,6 @@
 """Designed thumbnails: a composed picture with one idea, not a frame with words on it.
 
-Four designs, each built from the film's own pictures and words:
+Nine designs, each built from the film's own pictures and words:
 
 ``spotlight``  The subject cut out large on one side, lit against a second picture that
                glows in the film's accent colour, under a dark sky. One short word.
@@ -11,6 +11,18 @@ Four designs, each built from the film's own pictures and words:
                accent colour on a dark ground.
 ``versus``     Two pictures set as tilted, glossy tiles, each with a coloured speech tag
                naming it: for films that compare two people, places or versions.
+``torn``       A paper poster ripped open across the subject's eyes.
+``figure``     The story's own number ("$40 MILLION", "5 YEARS") set enormous beside the
+               subject, with what it counts underneath: for films about money or scale.
+``circled``    A black-and-white evidence photograph with a hand-drawn ring round the
+               subject and two stacked words beside it.
+``split``      Two words that pull against each other, one white and one in the accent,
+               either side of a cone of light falling on the picture.
+``quote``      A line somebody says in the film, in quotation marks, over the speaker.
+
+Which three a film is offered is decided by the film (``plan``): a number in the story
+brings ``figure``, a named person ``monument``, a comparison ``versus``, a spoken line
+``quote``; the rest rotate by title, so two films in a row do not look alike.
 
 Each is drawn at 1280x720 for the long video and 1080x1920 for Shorts. Pictures are
 cut out with a background estimate taken from the picture's edges (no model download);
@@ -21,6 +33,7 @@ from __future__ import annotations
 
 import math
 import random
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -47,12 +60,24 @@ PALETTES: dict[str, dict[str, tuple[int, int, int]]] = {
     "nature": {"accent": (90, 210, 90), "second": (255, 196, 0), "sky": (6, 14, 10)},
 }
 DEFAULT_PALETTE = PALETTES["true_crime"]
-DESIGNS = ("spotlight", "board", "monument", "versus", "torn")
+DESIGNS = (
+    "spotlight", "board", "monument", "versus", "torn", "figure", "circled", "split", "quote",
+)  # fmt: skip
 WHITE = (250, 248, 242)
 
 
-def palette_for(genre: str | None) -> dict[str, tuple[int, int, int]]:
-    return PALETTES.get(str(genre or ""), DEFAULT_PALETTE)
+def palette_for(genre: str | None, variant: int = 0) -> dict[str, tuple[int, int, int]]:
+    """The genre's colours. Every third film leads with the supporting colour instead, so
+    a run of films in one genre is not a run of identical red thumbnails."""
+    colours = PALETTES.get(str(genre or ""), DEFAULT_PALETTE)
+    if variant % 3 == 2:
+        return {**colours, "accent": colours["second"], "second": colours["accent"]}
+    return colours
+
+
+def film_seed(title: str) -> int:
+    """A number that belongs to this film: the same title always draws the same way."""
+    return zlib.crc32(" ".join(title.lower().split()).encode()) % 9973
 
 
 def font(size: int, face: str = "Anton-Regular.ttf") -> Any:
@@ -92,6 +117,9 @@ def cutout(picture: Image.Image) -> tuple[Image.Image, bool]:
     outside = np.asarray(padded)[1:-1, 1:-1] == 128
     image = Image.fromarray(((~outside) * 255).astype(np.uint8), "L")
     image = image.filter(ImageFilter.MinFilter(3)).filter(ImageFilter.MaxFilter(3))
+    # Close the channels the ground cut into the subject (a dark suit on a dark wall), so
+    # the glow behind it does not show through the figure.
+    image = image.filter(ImageFilter.MaxFilter(15)).filter(ImageFilter.MinFilter(15))
     coverage = np.asarray(image).mean() / 255
     edge_noise = spread > 70  # a busy border means no plain ground to key out
     ok = 0.12 < coverage < 0.82 and not edge_noise
@@ -563,13 +591,218 @@ def torn(subject: Image.Image, word: str, size: tuple[int, int],
     return _grain(image, 7, seed)
 
 
+def _backdrop(picture: Image.Image, size: tuple[int, int], colours: dict[str, Any], *,
+              dark: float = 0.45, mono: bool = False,
+              focus: tuple[float, float] = (0.5, 0.4)) -> Image.Image:  # fmt: skip
+    """The picture filling the frame, graded and darkened so type reads on top of it."""
+    fitted = _fit_picture(_grade(picture, contrast=1.3), size, focus)
+    if mono:
+        fitted = ImageOps.autocontrast(fitted.convert("L"), cutoff=1).convert("RGB")
+    return Image.blend(fitted, Image.new("RGB", size, colours["sky"]), dark)
+
+
+def _fade(
+    size: tuple[int, int], box: tuple[float, float, float, float], blur: float
+) -> Image.Image:
+    """A soft-edged mask: white inside ``box`` (fractions of the frame), black outside."""
+    w, h = size
+    mask = Image.new("L", (w // 4, h // 4), 0)
+    ImageDraw.Draw(mask).rectangle(
+        (box[0] * w / 4, box[1] * h / 4, box[2] * w / 4, box[3] * h / 4), fill=255
+    )
+    return mask.filter(ImageFilter.GaussianBlur(max(w, h) / 4 * blur)).resize(size)
+
+
+def _stack(lines: list[str], max_w: int, max_h: int, fill: tuple[int, int, int], *,
+           second: tuple[int, int, int] | None = None, stroke: int = 0) -> Image.Image:  # fmt: skip
+    """Lines of heavy type set flush left, each fitted to the same width."""
+    lines = [line for line in lines if line] or ["WHY"]
+    each = max_h // len(lines)
+    layers = []
+    for number, line in enumerate(lines):
+        colour = second if second and number == len(lines) - 1 and len(lines) > 1 else fill
+        layers.append(_text_layer(line, _fit(int(each * 0.92), line, max_w), colour, stroke=stroke))
+    gap = max(each // 12, 4)
+    out = Image.new(
+        "RGBA",
+        (
+            max(layer.width for layer in layers),
+            sum(layer.height for layer in layers) + gap * (len(layers) - 1),
+        ),
+        (0, 0, 0, 0),
+    )
+    y = 0
+    for layer in layers:
+        out.alpha_composite(layer, (0, y))
+        y += layer.height + gap
+    return out
+
+
+def _lettered(image: Image.Image, layer: Image.Image, at: tuple[int, int], depth: int) -> None:
+    _paste(image, _shadow(layer, depth), (at[0] + depth // 2, at[1] + depth // 2))
+    _paste(image, layer, at)
+
+
+def figure(subject: Image.Image, number: str, label: str, size: tuple[int, int],
+           colours: dict[str, Any], seed: int) -> Image.Image:  # fmt: skip
+    """The story's number, enormous, with what it counts under it and the subject beside it."""
+    w, h = size
+    tall = h > w
+    accent, second = colours["accent"], colours["second"]
+    image = _sky(size, colours["sky"], tuple(c // 3 for c in accent), (0.72, 0.5))
+    # The picture, lit in the accent, fills the side away from the number.
+    box = (0.38, 0.0, 1.0, 1.0) if not tall else (0.0, 0.4, 1.0, 1.0)
+    lit = _backdrop(subject, size, colours, dark=0.25,
+                    focus=(0.5, 0.35))  # fmt: skip
+    image.paste(lit, (0, 0), _fade(size, (box[0] + 0.12, box[1] + 0.12, 1.2, 1.2), 0.07))
+    number = (number or "?").upper()
+    parts = number.split(None, 1)
+    lines = parts if len(parts) == 2 and len(number) > 7 else [number]
+    room = (int(w * 0.56), int(h * 0.58)) if not tall else (int(w * 0.9), int(h * 0.26))
+    big = _stack(lines, room[0], room[1], second, stroke=max(w // 320, 2))
+    x, y = int(w * 0.05), int(h * (0.1 if not tall else 0.07))
+    _lettered(image, big, (x, y), max(w // 90, 8))
+    y += big.height + int(h * 0.03)
+    bar = Image.new("RGBA", (int(big.width * 0.5), max(h // 70, 5)), (*accent, 255))
+    _paste(image, bar, (x, y))
+    if label:
+        fnt = _fit(int(h * (0.1 if not tall else 0.05)), label.upper(),
+                   int(w * (0.5 if not tall else 0.9)))  # fmt: skip
+        tag = _text_layer(label.upper(), fnt, WHITE)
+        _lettered(image, tag, (x, y + bar.height + int(h * 0.03)), max(w // 160, 4))
+    return _grain(image, 7, seed)
+
+
+def _ring(size: tuple[int, int], box: tuple[float, float, float, float], width: int,
+          colour: tuple[int, int, int], seed: int) -> Image.Image:  # fmt: skip
+    """A ring drawn by hand with a marker: not quite closed, not quite round."""
+    rng = random.Random(seed)
+    layer = Image.new("RGBA", size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(layer)
+    cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    rx, ry = (box[2] - box[0]) / 2, (box[3] - box[1]) / 2
+    start = rng.uniform(-0.6, 0.2)
+    points = []
+    for k in range(76):
+        t = start + (2 * math.pi + 0.5) * k / 75
+        wob = 1 + 0.035 * math.sin(3 * t + seed) + 0.05 * k / 75
+        points.append((cx + rx * wob * math.cos(t), cy + ry * wob * math.sin(t)))
+    draw.line(points, fill=(*colour, 255), width=width, joint="curve")
+    for x, y in points[::3]:
+        draw.ellipse(
+            (x - width / 2, y - width / 2, x + width / 2, y + width / 2), fill=(*colour, 255)
+        )
+    return layer
+
+
+def circled(subject: Image.Image, lines: list[str], size: tuple[int, int],
+            colours: dict[str, Any], seed: int) -> Image.Image:  # fmt: skip
+    """An evidence photograph in black and white, the subject ringed, the words beside it."""
+    w, h = size
+    tall = h > w
+    accent = colours["accent"]
+    side = seed % 2 == 0  # which side the photograph sits on changes from film to film
+    image = Image.new("RGB", size, colours["sky"])
+    if tall:
+        box, where = (w, int(h * 0.64)), (0, 0)
+    else:
+        box, where = (int(w * 0.62), h), (0 if side else w - int(w * 0.62), 0)
+    photo = _backdrop(subject, box, colours, dark=0.18, mono=True, focus=(0.5, 0.35))
+    mask = Image.new("L", size, 0)
+    mask.paste(255, (*where, where[0] + box[0], where[1] + box[1]))
+    mask = mask.filter(ImageFilter.GaussianBlur(w // 28))
+    canvas = Image.new("RGB", size, colours["sky"])
+    canvas.paste(photo, where)
+    image = Image.composite(canvas, image, mask)
+    image = _grain(image, 14, seed)
+    cx, cy = where[0] + box[0] * 0.5, where[1] + box[1] * 0.47
+    rx, ry = box[0] * (0.3 if not tall else 0.34), box[1] * 0.35
+    ring = _ring(size, (cx - rx, cy - ry, cx + rx, cy + ry), max(w // 110, 7), accent, seed)
+    _paste(image, _shadow(ring, w // 200, 150), (3, 4))
+    _paste(image, ring, (0, 0))
+    if tall:
+        text = _stack(lines, int(w * 0.9), int(h * 0.26), accent, second=WHITE)
+        at = ((w - text.width) // 2, int(h * 0.68))
+    else:
+        text = _stack(lines, int(w * 0.34), int(h * 0.56), accent, second=WHITE)
+        x = w - text.width - int(w * 0.03) if side else int(w * 0.03)
+        at = (x, (h - text.height) // 2)
+    _lettered(image, text, at, max(w // 110, 6))
+    return image
+
+
+def split(subject: Image.Image, left: str, right: str, size: tuple[int, int],
+          colours: dict[str, Any], seed: int) -> Image.Image:  # fmt: skip
+    """Two words that pull against each other, either side of a cone of light."""
+    w, h = size
+    tall = h > w
+    accent = colours["accent"]
+    image = _backdrop(subject, size, colours, dark=0.5, focus=(0.5, 0.2))
+    # Darkness at the top for the words, a cone of light down the middle onto the picture.
+    top = _fade(size, (-0.2, -0.3, 1.2, 0.12), 0.1)
+    image = Image.composite(Image.new("RGB", size, colours["sky"]), image, top)
+    cone = Image.new("L", size, 0)
+    ImageDraw.Draw(cone).polygon(
+        [(w * 0.42, h * 0.02), (w * 0.58, h * 0.02), (w * 0.86, h), (w * 0.14, h)], fill=120
+    )
+    cone = cone.filter(ImageFilter.GaussianBlur(w // 22))
+    bright = ImageEnhance.Brightness(
+        _fit_picture(_grade(subject, contrast=1.3), size, (0.5, 0.2))
+    ).enhance(1.15)
+    image = Image.composite(bright, image, cone)
+    lamp = Image.new("RGBA", (int(w * 0.2), max(h // 50, 8)), (235, 240, 245, 255))
+    _paste(image, _glow(lamp, (235, 240, 245), w // 40), ((w - lamp.width) // 2, int(h * 0.015)))
+    _paste(image, lamp, ((w - lamp.width) // 2, int(h * 0.015)))
+    left, right = (left or "WHAT").upper(), (right or "HAPPENED").upper()
+    if tall:
+        text = _stack([left, right], int(w * 0.86), int(h * 0.2), WHITE, second=accent)
+        _lettered(image, text, ((w - text.width) // 2, int(h * 0.06)), max(w // 110, 6))
+    else:
+        height = int(h * 0.2)
+        a = _text_layer(left, _fit(height, left, int(w * 0.36)), WHITE)
+        b = _text_layer(right, _fit(height, right, int(w * 0.36)), accent)
+        y = int(h * 0.07)
+        _lettered(image, a, (int(w * 0.04), y), max(w // 110, 6))
+        _lettered(image, b, (w - b.width - int(w * 0.04), y), max(w // 110, 6))
+    return _grain(image, 8, seed)
+
+
+def quote(subject: Image.Image, phrase: str, size: tuple[int, int],
+          colours: dict[str, Any], seed: int) -> Image.Image:  # fmt: skip
+    """A line somebody says in the film, in quotation marks, over the person saying it."""
+    w, h = size
+    tall = h > w
+    accent = colours["accent"]
+    image = _sky(size, colours["sky"], tuple(int(c * 0.5) for c in accent), (0.4, 0.7))
+    lit = _backdrop(subject, size, colours, dark=0.2, focus=(0.5, 0.25))
+    image.paste(lit, (0, 0), _fade(size, (0.06, 0.5, 0.94, 1.3), 0.09))
+    wash = Image.new("RGB", size, accent)
+    image = Image.composite(wash, image, _fade(size, (-0.2, 0.9, 1.2, 1.3), 0.08).point(
+        lambda v: v // 3))  # fmt: skip
+    words = phrase.upper().strip("“”\"'").split()
+    half = (len(words) + 1) // 2 if (len(words) > 3 or tall) and len(words) > 1 else len(words)
+    lines = [" ".join(words[:half]), " ".join(words[half:])]
+    lines = [line for line in lines if line]
+    lines[0] = "“" + lines[0]
+    lines[-1] = lines[-1] + "”"
+    text = _stack(lines, int(w * 0.92), int(h * (0.36 if not tall else 0.26)), WHITE)
+    _lettered(image, text, ((w - text.width) // 2, int(h * 0.04)), max(w // 100, 7))
+    return _grain(image, 7, seed)
+
+
 def design(kind: str, *, pictures: list[Image.Image], word: str, title: str,
            labels: tuple[str, str] | None, size: tuple[int, int], genre: str | None,
-           seed: int) -> Image.Image:  # fmt: skip
-    """Draw one design. ``pictures`` are best first: the subject, then context."""
-    colours = palette_for(genre)
+           seed: int, phrase: list[str] | None = None, number: str = "",
+           label: str = "", spoken: str = "", variant: int = 0) -> Image.Image:  # fmt: skip
+    """Draw one design. ``pictures`` are best first: the subject, then context.
+
+    ``phrase`` is the title's two-word hook, ``number`` and ``label`` the story's figure
+    and what it counts, ``spoken`` a line somebody says. ``variant`` belongs to the film.
+    """
+    colours = palette_for(genre, variant)
     blank = Image.new("RGB", (800, 1000), (40, 40, 44))
     subject = pictures[0] if pictures else blank
+    pair = [p for p in (phrase or []) if p][:2] or [word]
     if kind == "board":
         return board(pictures or [blank], word, title, size, colours, seed)
     if kind == "monument":
@@ -578,17 +811,46 @@ def design(kind: str, *, pictures: list[Image.Image], word: str, title: str,
         return torn(subject, word, size, colours, seed)
     if kind == "versus" and labels and len(pictures) >= 2:
         return versus(pictures[0], pictures[1], labels, size, colours, seed)
+    if kind == "figure" and number:
+        return figure(subject, number, label, size, colours, seed)
+    if kind == "circled":
+        return circled(subject, pair, size, colours, seed)
+    if kind == "split" and len(pair) == 2:
+        return split(subject, pair[0], pair[1], size, colours, seed)
+    if kind == "quote" and spoken:
+        return quote(subject, spoken, size, colours, seed)
     return spotlight(subject, pictures[1] if len(pictures) > 1 else None, word, size, colours, seed)
 
 
-def plan(*, has_pair: bool, picture_count: int) -> list[str]:
-    """Which designs to offer, strongest first."""
-    designs = ["spotlight", "board" if picture_count >= 2 else "monument", "torn"]
-    if has_pair:
-        designs[2] = "versus"
-    if designs[1] == designs[2]:
-        designs[2] = "spotlight"
-    return designs
+def plan(*, has_pair: bool, picture_count: int, title: str = "", number: bool = False,
+         person: bool = False, spoken: bool = False,
+         phrase: bool = False) -> list[str]:  # fmt: skip
+    """Which three designs this film is offered, strongest first.
+
+    What the story holds comes first: a comparison, a number, a named person, a spoken
+    line. The remaining places go to the general designs in an order that belongs to the
+    title, so two films in a row are not laid out the same way.
+    """
+    told = [
+        kind
+        for kind, has in (
+            ("versus", has_pair),
+            ("figure", number),
+            ("quote", spoken),
+            ("monument", person),
+        )  # fmt: skip
+        if has
+    ]
+    general = ["spotlight", "circled", "torn"]
+    if phrase:
+        general.append("split")
+    if picture_count >= 2:
+        general.append("board")
+    turn = film_seed(title) % len(general)
+    general = general[turn:] + general[:turn]
+    # At most two story designs, so one place always shows the film a different way.
+    chosen = told[:2] + general
+    return list(dict.fromkeys(chosen))[:3]
 
 
 def order_pictures(pictures: list[Image.Image]) -> list[Image.Image]:

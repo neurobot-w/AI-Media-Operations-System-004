@@ -678,6 +678,70 @@ def _thumbnail_word(word: str, title: str) -> str:
     return terms[0].upper() if terms else clean
 
 
+_QUOTED = re.compile(r"[“\"]([^”\"]{4,34})[”\"]")
+_COUNTED = re.compile(
+    r"\b(years?|months?|days?|hours?|people|victims|cars|banks|prisons?|escapes?|"
+    r"robberies|heists|miles|tons|times)\b", re.I,
+)  # fmt: skip
+
+
+_LABEL_SKIP = {"over", "more", "than", "just", "about", "each", "every", "per", "behind"}
+_TITLE_COUNT = re.compile(r"\b(\d[\d,.]*)\s+(" + _COUNTED.pattern[3:-3] + r")\b", re.I)
+
+
+def _story_figure(title: str, script: str) -> tuple[str, str]:
+    """The number the story turns on and what it counts: ("$40 MILLION", "CAR THEFT").
+
+    The title's own number wins ("Escaped 18 Times", "the $40 Million Mastermind");
+    otherwise the first sum of money in the script. A bare year is a date, not a figure.
+    """
+    counted = _TITLE_COUNT.search(title)
+    if counted and not _FIGURE.search(title):
+        before = _strong_words(title[: counted.start()], 12)[-1:]
+        return f"{counted.group(1)} {counted.group(2)}".upper(), " ".join(before).upper()
+    for text in (title, *_sentences(script)[:40]):
+        found = _FIGURE.search(text)
+        if not found:
+            continue
+        number = " ".join(found.group(0).upper().split())
+        if _YEAR.fullmatch(number) or not re.search(r"\d", number):
+            continue
+        after = [w for w in _strong_words(text[found.end() :], 4)
+                 if w.lower() not in _LABEL_SKIP][:2]  # fmt: skip
+        label = " ".join(after) if after else " ".join(_strong_words(title, 2))
+        return number, label.upper()
+    return "", ""
+
+
+def _spoken_line(script: str) -> str:
+    """A short line somebody says in the film, if the script quotes one."""
+    for found in _QUOTED.finditer(script):
+        line = found.group(1).strip(" .,")
+        if 2 <= len(line.split()) <= 5:
+            return line.upper()
+    return ""
+
+
+def _title_phrase(title: str) -> list[str]:
+    """The title's two-word hook: its last two words that carry meaning.
+
+    "The Hotel Guest Who Wouldn't Leave" gives WOULDN'T / LEAVE; "The Old Man and the
+    Gun" gives MAN / GUN. A title with one strong word gives that word alone.
+    """
+    from app.core import subject_terms as st
+
+    def strong(text: str) -> list[str]:
+        words = [w.upper() for w in _strong_words(text, 12)]
+        return [w for w in words if len(w) >= 3 and not re.search(r"\d", w)
+                and not _COUNTED.fullmatch(w)]  # fmt: skip
+
+    # After a colon comes the hook ("...: The Bank Robber Who Escaped 18 Times").
+    tail = strong(title.split(":", 1)[1]) if ":" in title else []
+    words = tail if len(tail) >= 2 else strong(craft.clean_subject(title))
+    specific = [w for w in words if w.lower() not in st.GENERIC] or words
+    return (specific if len(specific) >= 2 else words)[-2:]
+
+
 def build_kit(
     *,
     video_path: str | Path | None,
@@ -693,7 +757,8 @@ def build_kit(
     ``sources`` are the scene films and pictures, which carry no burned captions; the
     strongest frames among them are used first, the finished film only to fill in.
     Each thumbnail is a designed composition (``app.video.thumbnail_design``): a cut-out
-    subject in a spotlight, an evidence board, a monument word, or a two-way comparison.
+    subject in a spotlight, an evidence board, the story's number, a spoken line, a ringed
+    photograph. Which ones, in which order and colours, is decided by the story and title.
     """
     from app.storytelling.story_shape import detect_genre
     from app.video import thumbnail_design as design
@@ -715,25 +780,47 @@ def build_kit(
     # The title's own last word after a colon is usually its hook ("...: Who Vanished").
     tail = title.split(":", 1)[1].split() if ":" in title else []
     hook = tail[-1].strip(".,!?").upper() if tail and len(tail[-1]) >= 4 else ""
-    kinds = design.plan(has_pair=labels is not None and len(pictures) >= 2,
-                        picture_count=len(pictures))  # fmt: skip
+    # What this story holds decides the designs: its number, a line somebody says, the
+    # person it is about, and the title's own two-word hook.
+    number, counted = _story_figure(title, script)
+    spoken = _spoken_line(script)
+    phrase = _title_phrase(title)
+    person = next((n for n in surnames if n.lower() in title.lower()), "")
+    kinds = design.plan(
+        has_pair=labels is not None and len(pictures) >= 2, picture_count=len(pictures),
+        title=title, number=bool(number), person=bool(person), spoken=bool(spoken),
+        phrase=len(phrase) == 2,
+    )  # fmt: skip
+    film = design.film_seed(title)
     thumbnails: list[dict[str, Any]] = []
     for kind, size in (("long", LONG_SIZE), ("short", SHORT_SIZE)):
         for index in range(3):
             head = heads[index % len(heads)]
             chosen = kinds[index % len(kinds)]
             word = (punch_words(head, limit=1) or [""])[0].strip(".,!?:;").upper()
-            if chosen == "spotlight" and index == 0 and hook:
+            if chosen == "spotlight" and hook:
                 word = hook
             if chosen == "monument":
-                word = next((n for n in surnames if n.lower() in title.lower()), word)
+                word = person or word
+            if chosen == "torn" and phrase:
+                word = phrase[-1]
             word = _thumbnail_word(word, title)
+            # Each design shows a different picture first, so the three are three ideas.
+            turned = pictures[index % len(pictures) :] + pictures[: index % len(pictures)] \
+                if pictures and chosen in {"circled", "split", "torn"} else pictures  # fmt: skip
             try:
                 image = design.design(
-                    chosen, pictures=pictures, word=word, title=title, labels=labels,
-                    size=size, genre=genre, seed=index + 7,
+                    chosen, pictures=turned, word=word, title=title, labels=labels,
+                    size=size, genre=genre, seed=film + index, phrase=phrase,
+                    number=number, label=counted, spoken=spoken, variant=film,
                 ).convert("RGB")  # fmt: skip
-                text = labels and chosen == "versus" and " vs ".join(labels) or word
+                text = {
+                    "versus": " vs ".join(labels or ()),
+                    "figure": f"{number} {counted}".strip(),
+                    "quote": spoken,
+                    "circled": " ".join(phrase),
+                    "split": " ".join(phrase),
+                }.get(chosen) or word
             except Exception:  # noqa: BLE001 - a plain layout is better than none
                 frame = frames[index % len(frames)] if frames else None
                 image = draw_thumbnail(frame, head, layout=index, size=size)

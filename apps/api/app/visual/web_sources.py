@@ -37,6 +37,7 @@ CREDITED_LICENCE = "Credited, rights not cleared"
 YOUTUBE_CLIP_SECONDS = 5.0
 YOUTUBE_CLIPS_PER_VIDEO = 2
 PROVIDER_NAMES = {"pinterest": "Pinterest", "google_images": "Google Images",
+                  "source_pages": "story sources",
                   "youtube": "YouTube"}
 _BROWSER = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
