@@ -323,6 +323,7 @@ class Settings(BaseSettings):
     shorts_preview_preset: str = "veryfast"
     shorts_max_output_bytes: int = Field(default=524_288_000, ge=1_000_000)
     shorts_max_candidates: int = Field(default=24, ge=1, le=200)
+    shorts_max_upload_bytes: int = Field(default=2_000_000_000, ge=1_000_000)
     shorts_max_candidates_per_chapter: int = Field(default=4, ge=1, le=50)
     shorts_min_opportunity_score: float = Field(default=0.35, ge=0.0, le=1.0)
     shorts_min_clip_seconds: float = Field(default=5.0, ge=2.0, le=60.0)

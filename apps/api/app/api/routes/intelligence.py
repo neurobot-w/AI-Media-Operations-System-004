@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from typing import cast
+from typing import Literal, cast
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi import status as http_status
@@ -28,6 +28,7 @@ from app.schemas.intelligence import (
     NicheConfigurationUpdate,
     NichePresetList,
     NicheSwitchRequest,
+    OpportunityDecision,
     OpportunityDetail,
     OpportunityList,
     ProposalGenerateRequest,
@@ -372,6 +373,7 @@ async def list_opportunities(
     run_id: uuid.UUID | None = None,
     category_slug: str | None = Query(default=None, max_length=100),
     ranking_eligible_only: bool = False,
+    origin: Literal["queued"] | None = None,
 ) -> OpportunityList:
     return await _service(request).list_opportunities(
         limit=limit,
@@ -379,7 +381,20 @@ async def list_opportunities(
         run_id=run_id,
         category_slug=category_slug,
         ranking_eligible_only=ranking_eligible_only,
+        origin=origin,
     )
+
+
+@router.post("/opportunities/{candidate_id}/decision", response_model=ProposalOut)
+async def decide_opportunity(
+    candidate_id: uuid.UUID, payload: OpportunityDecision, request: Request
+) -> ProposalOut:
+    """Approve or reject an opportunity from the radar; approval makes it researchable."""
+    claim_operation(request, "intelligence_opportunity_decision")
+    proposal = await _service(request).decide_opportunity(candidate_id, payload.decision)
+    if proposal is None:
+        raise _not_found("opportunity")
+    return proposal
 
 
 @router.get("/opportunities/{candidate_id}", response_model=OpportunityDetail)

@@ -168,8 +168,17 @@ def _run_out(row: DiscoveryRun) -> DiscoveryRunOut:
     )
 
 
-def _opportunity_out(candidate: TopicCandidate, score: OpportunityScore | None) -> OpportunityOut:
+def _opportunity_out(
+    candidate: TopicCandidate,
+    score: OpportunityScore | None,
+    *,
+    origin: str = "auto",
+    proposal: DocumentaryProposal | None = None,
+) -> OpportunityOut:
     return OpportunityOut(
+        origin=origin,
+        proposal_id=proposal.id if proposal else None,
+        decision=_decision(proposal),
         id=candidate.id,
         run_id=candidate.run_id,
         cluster_id=candidate.cluster_id,
@@ -196,6 +205,17 @@ def _opportunity_out(candidate: TopicCandidate, score: OpportunityScore | None) 
         ranking_eligible=score.ranking_eligible if score else False,
         dimensions=dict(score.dimensions or {}) if score else {},
     )
+
+
+def _decision(proposal: DocumentaryProposal | None) -> str:
+    """What the user decided about an opportunity: undecided, approved or rejected."""
+    if proposal is None or proposal.status in {"draft", "saved"}:
+        return "undecided"
+    return "approved" if proposal.status == "approved" else "rejected"
+
+
+# Discovery runs the user queued themselves, as opposed to refreshes and schedules.
+QUEUED_TRIGGERS = ("manual",)
 
 
 class IntelligenceService:
@@ -1322,12 +1342,17 @@ class IntelligenceService:
         run_id: uuid.UUID | None = None,
         category_slug: str | None = None,
         ranking_eligible_only: bool = False,
+        origin: str | None = None,
     ) -> OpportunityList:
         await self.bootstrap()
         filters = []
         async with self.database.session_factory() as session:
             active = await active_niche_slug(session)
         filters.append(TopicCandidate.run_id.in_(_niche_run_ids(active)))
+        queued_runs = select(DiscoveryRun.id).where(DiscoveryRun.triggered_by.in_(QUEUED_TRIGGERS))
+        if origin == "queued":
+            # What the user asked for by hand; these used to be buried under the ranked list.
+            filters.append(TopicCandidate.run_id.in_(queued_runs))
         if run_id is not None:
             filters.append(TopicCandidate.run_id == run_id)
         if category_slug:
@@ -1378,17 +1403,51 @@ class IntelligenceService:
                 (
                     await session.execute(
                         statement.order_by(
-                            OpportunityScore.ranking_eligible.desc().nullslast(),
-                            OpportunityScore.total_score.desc().nullslast(),
-                            TopicCandidate.discovered_at.desc(),
+                            *(
+                                [TopicCandidate.discovered_at.desc()]
+                                if origin == "queued"
+                                else [
+                                    OpportunityScore.ranking_eligible.desc().nullslast(),
+                                    OpportunityScore.total_score.desc().nullslast(),
+                                    TopicCandidate.discovered_at.desc(),
+                                ]
+                            )
                         )
                         .limit(limit)
                         .offset(offset)
                     )
                 ).all()
             )
+            candidate_ids = [candidate.id for candidate, _ in rows]
+            queued_ids = set(
+                (
+                    await session.scalars(
+                        queued_runs.where(
+                            DiscoveryRun.id.in_({candidate.run_id for candidate, _ in rows})
+                        )
+                    )
+                ).all()
+            )
+            proposals: dict[uuid.UUID, DocumentaryProposal] = {}
+            if candidate_ids:
+                for proposal in (
+                    await session.scalars(
+                        select(DocumentaryProposal)
+                        .where(DocumentaryProposal.candidate_id.in_(candidate_ids))
+                        .order_by(DocumentaryProposal.updated_at)
+                    )
+                ).all():
+                    proposals[proposal.candidate_id] = proposal
         return OpportunityList(
-            items=[_opportunity_out(candidate, score) for candidate, score in rows],
+            items=[
+                _opportunity_out(
+                    candidate,
+                    score,
+                    origin="queued" if candidate.run_id in queued_ids else "auto",
+                    proposal=proposals.get(candidate.id),
+                )
+                for candidate, score in rows
+            ],
             count=total,
             limit=limit,
             offset=offset,
@@ -1588,13 +1647,68 @@ class IntelligenceService:
             await session.refresh(proposal)
             return await self._proposal_out(proposal, session)
 
+    async def decide_opportunity(
+        self, candidate_id: uuid.UUID, decision: str
+    ) -> ProposalOut | None:
+        """Approve or reject an opportunity straight from the radar.
+
+        The research plan (the "proposal") is written behind the scenes when it does not
+        exist yet, so there is no separate review screen between the radar and research.
+        """
+        await self.bootstrap()
+        status = "approved" if decision == "approved" else "rejected"
+
+        async def latest(session: Any) -> DocumentaryProposal | None:
+            return await session.scalar(
+                select(DocumentaryProposal)
+                .where(DocumentaryProposal.candidate_id == candidate_id)
+                .order_by(DocumentaryProposal.updated_at.desc())
+                .limit(1)
+            )
+
+        async with self.database.session_factory() as session:
+            candidate = await session.get(TopicCandidate, candidate_id)
+            if candidate is None:
+                return None
+            proposal = await latest(session)
+        if proposal is None and status == "approved":
+            await self.generate_proposals(
+                candidate_id=candidate_id, limit=1, require_eligible=False
+            )
+        async with self.database.session_factory() as session:
+            proposal = await latest(session)
+            if proposal is None:
+                proposal = DocumentaryProposal(
+                    run_id=candidate.run_id,
+                    candidate_id=candidate.id,
+                    working_title=candidate.working_title,
+                    status=status,
+                    content={
+                        "working_title": candidate.working_title,
+                        "central_question": candidate.story_angle or candidate.working_title,
+                        "recommended_angle": candidate.story_angle or "",
+                        "category": candidate.category_slug,
+                    },
+                    generation_method="template",
+                    confidence="low",
+                )
+                session.add(proposal)
+            proposal.status = status
+            proposal.updated_at = datetime.now(UTC)
+            await session.commit()
+            await session.refresh(proposal)
+            return await self._proposal_out(proposal, session)
+
     async def generate_proposals(
         self,
         *,
         candidate_id: uuid.UUID | None = None,
         limit: int = 5,
+        require_eligible: bool = True,
     ) -> ProposalList:
         await self.bootstrap()
+        from types import SimpleNamespace
+
         from app.intelligence.agents import ContentStrategistAgent
         from app.intelligence.types import AgentEvidence
 
@@ -1623,6 +1737,14 @@ class IntelligenceService:
                         OpportunityScore.ranking_eligible.is_(True),
                     )
                 )
+                if score is None and not require_eligible:
+                    # The user picked this opportunity by hand: use whatever score it has.
+                    score = await session.scalar(
+                        select(OpportunityScore)
+                        .where(OpportunityScore.candidate_id == candidate.id)
+                        .order_by(OpportunityScore.created_at.desc())
+                        .limit(1)
+                    ) or SimpleNamespace(total_score=None, confidence="low")
                 if score is not None:
                     pairs.append((candidate, score))
             pairs.sort(key=lambda pair: pair[1].total_score or 0, reverse=True)
@@ -1683,7 +1805,7 @@ class IntelligenceService:
                 rationale=candidate.rationale
                 or "Evidence remains incomplete; validate before production.",
                 target_audience=audience,
-                score=score.total_score,
+                score=score.total_score or 0.0,
                 confidence=score.confidence,
                 trend_types=list(candidate.trend_types or []),
                 competitor_observations=[],

@@ -212,6 +212,9 @@ export interface Opportunity {
   data_completeness: number;
   ranking_eligible: boolean;
   dimensions: Record<string, DimensionScore>;
+  origin: string;
+  proposal_id: string | null;
+  decision: string;
 }
 
 export interface OpportunityDetail extends Opportunity {
@@ -2221,6 +2224,7 @@ export interface ShortsRun {
   created_at: string;
   completed_at: string | null;
   nodes: string[];
+  progress?: { done: number; total: number; stage: string };
   result: Omit<ShortsPipelineResult, "project_id"> | null;
 }
 

@@ -10,7 +10,6 @@ const sections = new Set([
   "opportunities",
   "competitors",
   "trends",
-  "proposals",
   "research",
   "scripts",
   "visuals",
@@ -34,6 +33,8 @@ export default async function IntelligenceSectionPage({
   const { section } = await params;
   // The studio's earlier address.
   if (section === "sections") redirect("/intelligence/production");
+  // Approval now happens in the Opportunity Radar; the old review page sends you there.
+  if (section === "proposals") redirect("/intelligence/opportunities");
   if (!sections.has(section)) notFound();
 
   if (dashboardAuthRequired()) {

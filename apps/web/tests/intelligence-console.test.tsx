@@ -35,6 +35,9 @@ const opportunity: Opportunity = {
   data_completeness: 0.25,
   ranking_eligible: false,
   dimensions: {},
+  origin: "auto",
+  proposal_id: null,
+  decision: "undecided",
 };
 
 const source = {
@@ -157,7 +160,7 @@ function setupFetch() {
         completed_at: null,
       }, 202);
     }
-    if (url.includes("/intelligence/proposals/proposal-01") && init?.method === "PATCH") {
+    if (url.includes("/intelligence/opportunities/candidate-01/decision") && init?.method === "POST") {
       return response({ ...proposal, status: "approved" });
     }
     if (url.includes("/intelligence/proposals")) {
@@ -169,7 +172,14 @@ function setupFetch() {
   return fetchMock;
 }
 
+const push = vi.fn();
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push, replace: vi.fn(), refresh: vi.fn() }),
+  usePathname: () => "/intelligence/opportunities",
+}));
+
 beforeEach(() => {
+  push.mockClear();
   setupFetch();
 });
 
@@ -203,7 +213,7 @@ describe("Phase 2 intelligence console", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Queue research run" }));
 
-    expect(await screen.findByText(/Discovery run run-new is queued/)).toBeInTheDocument();
+    expect(await screen.findByText(/Your discovery is queued/)).toBeInTheDocument();
     await waitFor(() => {
       const call = fetchMock.mock.calls.find(([url, init]) =>
         String(url).includes("/intelligence/discovery/runs") && init?.method === "POST",
@@ -219,19 +229,32 @@ describe("Phase 2 intelligence console", () => {
     });
   });
 
-  it("requires an explicit approval action before changing proposal status", async () => {
+  it("approves an opportunity in the radar and goes straight to research", async () => {
     const fetchMock = setupFetch();
-    render(<IntelligenceConsole section="proposals" />);
-    expect(await screen.findByText("A research proposal about trade routes")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /approve/i }));
+    render(<IntelligenceConsole section="opportunities" />);
+    expect(await screen.findByText("How a canal reshaped global trade routes")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
 
-    expect(await screen.findByText(/marked approved for editorial review/i)).toBeInTheDocument();
     await waitFor(() => {
       const call = fetchMock.mock.calls.find(([url, init]) =>
-        String(url).includes("/intelligence/proposals/proposal-01") && init?.method === "PATCH",
+        String(url).includes("/intelligence/opportunities/candidate-01/decision") && init?.method === "POST",
       );
       expect(call).toBeDefined();
-      expect(JSON.parse(String(call?.[1]?.body))).toMatchObject({ status: "approved" });
+      expect(JSON.parse(String(call?.[1]?.body))).toEqual({ decision: "approved" });
     });
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/intelligence/research"));
+  });
+
+  it("lists what the user queued under Queued discoveries", async () => {
+    const fetchMock = setupFetch();
+    render(<IntelligenceConsole section="opportunities" />);
+    fireEvent.click(await screen.findByRole("button", { name: /Queued discoveries/ }));
+
+    await waitFor(() => {
+      expect(
+        fetchMock.mock.calls.some(([url]) => String(url).includes("origin=queued")),
+      ).toBe(true);
+    });
+    expect(screen.queryByRole("link", { name: /Proposal Review/ })).not.toBeInTheDocument();
   });
 });

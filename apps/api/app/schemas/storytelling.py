@@ -266,6 +266,21 @@ class ScriptRevisionIn(BaseModel):
     revision_notes: str = Field(default="Human editorial revision.", max_length=3000)
 
 
+class ScriptImportIn(BaseModel):
+    """A finished script written outside the system, to be reviewed like a generated one."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    proposal_id: UUID
+    research_dossier_id: UUID
+    title: str | None = Field(default=None, min_length=3, max_length=500)
+    script_text: str = Field(default="", max_length=400_000)
+    # A .txt, .md or .docx file, base64-encoded, instead of pasted text.
+    filename: str | None = Field(default=None, max_length=300)
+    file_base64: str | None = Field(default=None, max_length=8_000_000)
+    allow_model_processing: bool = False
+
+
 class ScriptProjectDetail(BaseModel):
     project: ScriptProjectOut
     proposal: dict[str, Any]

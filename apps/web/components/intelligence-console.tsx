@@ -18,7 +18,6 @@ import {
   CircleHelp,
   Database,
   ExternalLink,
-  FileCheck2,
   Filter,
   Film,
   Clapperboard,
@@ -37,13 +36,13 @@ import {
   Send,
   Settings2,
   ShieldCheck,
-  Sparkles,
   Tag,
   TrendingUp,
   Users,
   X,
   HardDrive,
 } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 
@@ -56,7 +55,6 @@ import {
   createManualLead,
   createTaxonomyCategory,
   enqueueDiscovery,
-  generateProposals,
   getCompetitorAnalysis,
   getDiscoveryRun,
   getIntelligenceStatus,
@@ -70,12 +68,11 @@ import {
   listCompetitors,
   listDiscoveryRuns,
   listOpportunities,
-  listProposals,
+  decideOpportunity,
   listSocialTrends,
   listTrends,
   refreshCompetitor,
   updateNicheConfiguration,
-  updateProposal,
   updateSchedule,
   updateScoringConfiguration,
   updateTaxonomyCategory,
@@ -101,8 +98,8 @@ import type {
   DiscoveryRunDetail,
   DimensionScore,
   NicheConfigurationUpdate,
+  Opportunity,
   OpportunityDetail,
-  Proposal,
   Schedule,
   TaxonomyCategory,
   TaxonomyCategoryInput,
@@ -113,7 +110,6 @@ const navigation = [
   { section: "opportunities", name: "Opportunity Radar", icon: Search },
   { section: "competitors", name: "Competitor Observatory", icon: Users },
   { section: "trends", name: "Trend Explorer", icon: BarChart3 },
-  { section: "proposals", name: "Proposal Review", icon: FileCheck2 },
   { section: "research", name: "Research Studio", icon: ShieldCheck },
   { section: "scripts", name: "Script Studio", icon: BookOpen },
   { section: "production", name: "Production Studio", icon: Film },
@@ -150,13 +146,9 @@ const sectionMeta: Record<IntelligenceSection, { title: string; description: str
     title: "Trend Explorer",
     description: "Inspect persisted observations, time windows, and explicit data limitations.",
   },
-  proposals: {
-    title: "Proposal Review",
-    description: "Develop documentary research briefs and keep every approval under human control.",
-  },
   research: {
     title: "Research Studio",
-    description: "Build bounded, provenance-aware dossiers from human-approved Phase 2 proposals.",
+    description: "Build bounded, provenance-aware dossiers from the opportunities you approved.",
   },
   scripts: {
     title: "Script Studio",
@@ -581,15 +573,49 @@ function SourceLinks({ sources }: { sources: Array<{ id: string; title: string; 
 function OpportunityRadar() {
   const [categorySlug, setCategorySlug] = useState("");
   const [eligibleOnly, setEligibleOnly] = useState(false);
+  const [view, setView] = useState<"all" | "queued">("all");
+  const router = useRouter();
   const loadOpportunities = useCallback(
     () => listOpportunities({
       limit: 50,
       categorySlug: categorySlug || undefined,
-      rankingEligibleOnly: eligibleOnly,
+      rankingEligibleOnly: view === "all" && eligibleOnly,
+      origin: view === "queued" ? "queued" : undefined,
     }),
-    [categorySlug, eligibleOnly],
+    [categorySlug, eligibleOnly, view],
   );
   const opportunities = useRemote(loadOpportunities);
+  const loadRuns = useCallback(() => listDiscoveryRuns({ limit: 50 }), []);
+  const runs = useRemote(loadRuns);
+  const queuedRuns = (runs.data?.items ?? []).filter((run) => run.triggered_by === "manual");
+  const runsInProgress = queuedRuns.filter((run) => run.status === "queued" || run.status === "running").length;
+  const refreshOpportunities = opportunities.refresh;
+  const refreshRuns = runs.refresh;
+  useEffect(() => {
+    // While something the user queued is still working, keep looking for its results.
+    if (runsInProgress === 0) return;
+    const timer = window.setInterval(() => { refreshRuns(); refreshOpportunities(); }, 8000);
+    return () => window.clearInterval(timer);
+  }, [runsInProgress, refreshOpportunities, refreshRuns]);
+  const [decidingId, setDecidingId] = useState<string | null>(null);
+
+  async function decide(item: Opportunity, decision: "approved" | "rejected") {
+    setDecidingId(item.id);
+    setFeedback(null);
+    try {
+      await decideOpportunity(item.id, decision);
+      if (decision === "approved") {
+        router.push("/intelligence/research");
+        return;
+      }
+      setFeedback({ tone: "success", message: `“${item.working_title}” was rejected. You can still approve it later.` });
+      opportunities.refresh();
+    } catch (reason) {
+      setFeedback({ tone: "error", message: errorMessage(reason) });
+    } finally {
+      setDecidingId(null);
+    }
+  }
   const loadTaxonomy = useCallback(() => getTaxonomy(), []);
   const taxonomy = useRemote(loadTaxonomy);
   const [leadTitle, setLeadTitle] = useState("");
@@ -599,7 +625,6 @@ function OpportunityRadar() {
   const [query, setQuery] = useState("");
   const [includeYoutube, setIncludeYoutube] = useState(false);
   const [includeCompetitors, setIncludeCompetitors] = useState(true);
-  const [includeProposals, setIncludeProposals] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: "success" | "error"; message: string } | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -647,12 +672,15 @@ function OpportunityRadar() {
         explicit_queries: explicitQuery ? [explicitQuery] : [],
         include_youtube_signals: includeYoutube,
         include_competitor_analysis: includeCompetitors,
-        include_proposals: includeProposals,
+        include_proposals: false,
       });
       setFeedback({
         tone: "success",
-        message: `Discovery run ${result.id} is ${statusLabel(result.status)}. Open Discovery Runs to monitor persisted progress.`,
+        message: `Your discovery is ${statusLabel(result.status).toLowerCase()}. Its results will appear here, under Queued discoveries, as soon as it finishes.`,
       });
+      setCategorySlug("");
+      setView("queued");
+      runs.refresh();
       opportunities.refresh();
     } catch (reason) {
       setFeedback({ tone: "error", message: errorMessage(reason) });
@@ -672,11 +700,19 @@ function OpportunityRadar() {
         {feedback ? <Notice message={feedback.message} tone={feedback.tone} onDismiss={() => setFeedback(null)} /> : null}
         <Panel>
           <PanelHeading
-            eyebrow="RANKED RESEARCH CANDIDATES"
-            title="Evidence-linked opportunities"
-            description="Scores are decision support, not view forecasts. Ineligible or unknown dimensions remain visible rather than being treated as zero."
+            eyebrow={view === "queued" ? "YOUR QUEUED DISCOVERIES" : "RANKED RESEARCH CANDIDATES"}
+            title={view === "queued" ? "Results of what you queued" : "Evidence-linked opportunities"}
+            description={view === "queued"
+              ? "Everything found by the discoveries you queued yourself, newest first. Approve one to send it to research."
+              : "Approve an opportunity to send it straight to research. Scores are decision support, not view forecasts."}
             action={(
               <div className="intel-filter-row">
+                <div aria-label="Which opportunities to show" className="radar-view-switch" role="group">
+                  <button aria-pressed={view === "all"} onClick={() => setView("all")} type="button">All opportunities</button>
+                  <button aria-pressed={view === "queued"} onClick={() => setView("queued")} type="button">
+                    Queued discoveries{queuedRuns.length ? <span>{queuedRuns.length}</span> : null}
+                  </button>
+                </div>
                 <label className="intel-select-label">
                   <Filter size={14} />
                   <span className="sr-only">Filter by category</span>
@@ -687,19 +723,46 @@ function OpportunityRadar() {
                     ))}
                   </select>
                 </label>
-                <label className="intel-checkbox-label">
-                  <input checked={eligibleOnly} onChange={(event) => setEligibleOnly(event.target.checked)} type="checkbox" />
-                  Eligible only
-                </label>
+                {view === "all" ? (
+                  <label className="intel-checkbox-label">
+                    <input checked={eligibleOnly} onChange={(event) => setEligibleOnly(event.target.checked)} type="checkbox" />
+                    Eligible only
+                  </label>
+                ) : null}
               </div>
             )}
           />
+          {view === "queued" && queuedRuns.length > 0 ? (
+            <ul className="radar-queued-runs">
+              {queuedRuns.slice(0, 6).map((run) => {
+                const working = run.status === "queued" || run.status === "running";
+                return (
+                  <li key={run.id}>
+                    {working ? <LoaderCircle className="spin" size={13} /> : <Check size={13} />}
+                    <span>Queued {formatDate(run.created_at)}</span>
+                    <StatusPill value={run.status} />
+                    <span>
+                      {working
+                        ? `${Math.round(run.progress * 100)}% done`
+                        : `${run.opportunities_found} result${run.opportunities_found === 1 ? "" : "s"} · ${run.sources_collected} source${run.sources_collected === 1 ? "" : "s"}`}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : null}
           {opportunities.loading && !opportunities.data ? <LoadingRows /> : null}
           {!opportunities.loading && opportunities.data?.items.length === 0 ? (
             <EmptyState
               icon={Search}
-              title="No opportunity records match this view"
-              description="Queue a discovery run with a topic or query. Results may be limited by connector configuration and available evidence."
+              title={view === "queued"
+                ? (runsInProgress > 0 ? "Your discovery is still running" : "Nothing queued yet")
+                : "No opportunity records match this view"}
+              description={view === "queued"
+                ? (runsInProgress > 0
+                  ? "Results appear here by themselves when the run finishes."
+                  : "Use Queue discovery on the right with a topic or a search query. What it finds is listed here.")
+                : "Queue a discovery run with a topic or query. Results may be limited by connector configuration and available evidence."}
             />
           ) : null}
           <div className="opportunity-list">
@@ -712,6 +775,7 @@ function OpportunityRadar() {
                     <div className="opportunity-card-copy">
                       <div className="intel-meta-line">
                         <span className="intel-category"><Tag size={12} />{category?.name ?? item.category_slug ?? "Uncategorised"}</span>
+                        {item.origin === "queued" ? <span className="radar-queued-mark">Queued by you</span> : null}
                         <span>{item.evidence_count} linked source{item.evidence_count === 1 ? "" : "s"}</span>
                         <span>{formatDate(item.discovered_at)}</span>
                       </div>
@@ -730,6 +794,25 @@ function OpportunityRadar() {
                       <button aria-expanded={isOpen} className="intel-text-button" onClick={() => toggleDetails(item.id)} type="button">
                         {isOpen ? "Hide evidence" : "View evidence"}<ArrowRight size={13} />
                       </button>
+                      <div className="radar-decision">
+                        {item.decision === "approved" ? (
+                          <>
+                            <span className="radar-decided radar-decided-yes"><Check size={13} />Approved</span>
+                            <Link className="intel-secondary-button" href="/intelligence/research">Open research<ArrowRight size={13} /></Link>
+                          </>
+                        ) : (
+                          <>
+                            {item.decision === "rejected" ? <span className="radar-decided"><X size={13} />Rejected</span> : null}
+                            <button className="intel-approve-button" disabled={decidingId !== null} onClick={() => void decide(item, "approved")} type="button">
+                              {decidingId === item.id ? <LoaderCircle className="spin" size={13} /> : <BadgeCheck size={14} />}
+                              {decidingId === item.id ? "Approving…" : "Approve"}
+                            </button>
+                            {item.decision !== "rejected" ? (
+                              <button className="intel-secondary-button" disabled={decidingId !== null} onClick={() => void decide(item, "rejected")} type="button">Reject</button>
+                            ) : null}
+                          </>
+                        )}
+                      </div>
                     </div>
                   </div>
                   {isOpen ? (
@@ -799,9 +882,8 @@ function OpportunityRadar() {
             <div className="intel-checkbox-stack">
               <label className="intel-checkbox-label"><input checked={includeYoutube} onChange={(event) => setIncludeYoutube(event.target.checked)} type="checkbox" /> Include YouTube public metadata</label>
               <label className="intel-checkbox-label"><input checked={includeCompetitors} onChange={(event) => setIncludeCompetitors(event.target.checked)} type="checkbox" /> Compare tracked competitors</label>
-              <label className="intel-checkbox-label"><input checked={includeProposals} onChange={(event) => setIncludeProposals(event.target.checked)} type="checkbox" /> Draft a proposal in this run</label>
             </div>
-            <p className="intel-form-note"><LockKeyhole size={13} />Queueing may use configured external providers and quotas. Proposal drafting uses the configured language model.</p>
+            <p className="intel-form-note"><LockKeyhole size={13} />Queueing may use configured external providers and quotas. Results show under Queued discoveries.</p>
             <button className="primary-button intel-primary-button" disabled={submitting} type="submit">
               {submitting ? <LoaderCircle className="spin" size={15} /> : <Play size={15} />}
               {submitting ? "Queueing run…" : "Queue research run"}
@@ -1301,151 +1383,6 @@ function TrendCard({ item }: { item: TrendItem }) {
   );
 }
 
-function ProposalReview() {
-  const [statusFilter, setStatusFilter] = useState("");
-  const loadProposals = useCallback(
-    () => listProposals({ limit: 50, status: statusFilter || undefined }),
-    [statusFilter],
-  );
-  const proposals = useRemote(loadProposals);
-  const [limit, setLimit] = useState(5);
-  const [generating, setGenerating] = useState(false);
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState<{ tone: "success" | "error"; message: string } | null>(null);
-  const [drafts, setDrafts] = useState<Record<string, { notes: string; angle: string }>>({});
-
-  async function handleGenerate() {
-    setGenerating(true);
-    setFeedback(null);
-    try {
-      const result = await generateProposals({ limit });
-      setFeedback({ tone: "success", message: `${result.count} proposal${result.count === 1 ? "" : "s"} returned. Review evidence and assumptions before approval.` });
-      proposals.refresh();
-    } catch (reason) {
-      setFeedback({ tone: "error", message: errorMessage(reason) });
-    } finally {
-      setGenerating(false);
-    }
-  }
-
-  function editDraft(proposal: Proposal, field: "notes" | "angle", value: string) {
-    const current = drafts[proposal.id] ?? {
-      notes: proposal.notes ?? "",
-      angle: proposal.content.recommended_angle ?? "",
-    };
-    setDrafts((values) => ({ ...values, [proposal.id]: { ...current, [field]: value } }));
-  }
-
-  async function saveProposal(proposal: Proposal, status?: string) {
-    const draft = drafts[proposal.id] ?? {
-      notes: proposal.notes ?? "",
-      angle: proposal.content.recommended_angle ?? "",
-    };
-    setBusyId(proposal.id);
-    setFeedback(null);
-    try {
-      await updateProposal(proposal.id, {
-        status,
-        notes: draft.notes.trim() || null,
-        revised_angle: draft.angle.trim().length >= 10 ? draft.angle.trim() : undefined,
-      });
-      setFeedback({
-        tone: "success",
-        message: status === "approved"
-          ? "Proposal marked approved for editorial review. This does not authorize production or publication."
-          : status
-            ? `Proposal marked ${status}.`
-            : "Proposal edits saved.",
-      });
-      proposals.refresh();
-    } catch (reason) {
-      setFeedback({ tone: "error", message: errorMessage(reason) });
-    } finally {
-      setBusyId(null);
-    }
-  }
-
-  return (
-    <div className="intel-page-single">
-      {proposals.error ? <Notice message={proposals.error} tone="error" onDismiss={proposals.refresh} /> : null}
-      {feedback ? <Notice message={feedback.message} tone={feedback.tone} onDismiss={() => setFeedback(null)} /> : null}
-      <Panel>
-        <PanelHeading
-          eyebrow="EDITORIAL REVIEW QUEUE"
-          title="Research proposals"
-          description="Drafting may call the configured language model. Proposals are research outlines—not scripts, claims, or production authorization."
-          action={(
-            <div className="proposal-toolbar">
-              <label className="intel-select-label"><Filter size={14} /><span className="sr-only">Filter proposal status</span><select aria-label="Filter proposal status" onChange={(event) => setStatusFilter(event.target.value)} value={statusFilter}><option value="">All statuses</option><option value="draft">Draft</option><option value="saved">Saved</option><option value="approved">Approved</option><option value="rejected">Rejected</option></select></label>
-              <label className="proposal-limit">Draft up to <input aria-label="Proposal generation limit" max={20} min={1} onChange={(event) => setLimit(Number(event.target.value))} type="number" value={limit} /></label>
-              <button className="primary-button intel-primary-button" disabled={generating} onClick={() => void handleGenerate()} type="button">
-                {generating ? <LoaderCircle className="spin" size={15} /> : <Sparkles size={15} />}
-                {generating ? "Drafting…" : "Generate proposals"}
-              </button>
-            </div>
-          )}
-        />
-        <div className="intel-info-banner"><LockKeyhole size={15} /><span>Model output is unverified. Check linked sources, assumptions, disputed points, and caution claims before using a proposal.</span></div>
-        {proposals.loading && !proposals.data ? <LoadingRows /> : null}
-        {!proposals.loading && proposals.data?.items.length === 0 ? <EmptyState icon={FileCheck2} title="No proposals in this view" description="Generate a small batch from scored opportunities, or change the status filter." /> : null}
-        <div className="proposal-list">
-          {(proposals.data?.items ?? []).map((proposal) => {
-            const content = proposal.content;
-            const draft = drafts[proposal.id] ?? {
-              notes: proposal.notes ?? "",
-              angle: content.recommended_angle ?? "",
-            };
-            return (
-              <article className="proposal-card" key={proposal.id}>
-                <div className="proposal-card-header">
-                  <div><span className="intel-kicker">{content.category ?? "Documentary research"} · {proposal.generation_method}</span><h3>{proposal.working_title}</h3></div>
-                  <StatusPill value={proposal.status} />
-                </div>
-                <p className="proposal-central-question">{content.central_question ?? "No central question supplied."}</p>
-                <div className="proposal-content-grid">
-                  <div><span>Core premise</span><p>{content.core_premise ?? "Not supplied."}</p></div>
-                  <div><span>Educational value</span><p>{content.educational_value ?? "Not supplied."}</p></div>
-                  <div><span>Audience and timing</span><p>{content.intended_audience ?? "Audience not specified."} · {content.time_horizon ?? "Horizon unknown"}</p></div>
-                </div>
-                {content.research_plan ? (
-                  <details className="proposal-details">
-                    <summary>Research plan, risks, and assumptions</summary>
-                    <h4>Questions to investigate</h4><TagList title="" values={content.research_plan.questions_to_investigate ?? []} />
-                    {content.research_plan.disputed_points?.length ? <TagList title="Disputed points" values={content.research_plan.disputed_points} /> : null}
-                    {content.research_plan.caution_claims?.length ? <TagList title="Claims requiring caution" values={content.research_plan.caution_claims} /> : null}
-                    {content.assumptions?.length ? <TagList title="Assumptions" values={content.assumptions} /> : null}
-                    {content.risks?.length ? <TagList title="Risks" values={content.risks} /> : null}
-                  </details>
-                ) : null}
-                <details className="proposal-details">
-                  <summary>Linked source records ({proposal.sources.length})</summary>
-                  <SourceLinks sources={proposal.sources} />
-                </details>
-                <div className="proposal-edit-grid">
-                  <label>Recommended angle<input maxLength={1200} onChange={(event) => editDraft(proposal, "angle", event.target.value)} value={draft.angle} /></label>
-                  <label>Editorial notes<textarea maxLength={3000} onChange={(event) => editDraft(proposal, "notes", event.target.value)} rows={2} value={draft.notes} /></label>
-                </div>
-                <div className="proposal-actions">
-                  <span>Score {formatScore(proposal.opportunity_score)} · {statusLabel(proposal.confidence)} confidence</span>
-                  <div>
-                    {proposal.status === "approved" ? <Link className="intel-secondary-button" href="/intelligence/research">Open Phase 3 research <ArrowRight size={12} /></Link> : null}
-                    <button className="intel-secondary-button" disabled={busyId === proposal.id} onClick={() => void saveProposal(proposal)} type="button">Save edits</button>
-                    <button className="intel-secondary-button" disabled={busyId === proposal.id} onClick={() => void saveProposal(proposal, "saved")} type="button">Save</button>
-                    <button className="intel-secondary-button" disabled={busyId === proposal.id} onClick={() => void saveProposal(proposal, "rejected")} type="button">Reject</button>
-                    <button className="intel-approve-button" disabled={busyId === proposal.id} onClick={() => void saveProposal(proposal, "approved")} type="button">
-                      {busyId === proposal.id ? <LoaderCircle className="spin" size={13} /> : <BadgeCheck size={13} />}Approve
-                    </button>
-                  </div>
-                </div>
-              </article>
-            );
-          })}
-        </div>
-      </Panel>
-    </div>
-  );
-}
-
 function DiscoveryRuns() {
   const loadRuns = useCallback(() => listDiscoveryRuns({ limit: 50 }), []);
   const runs = useRemote(loadRuns);
@@ -1885,8 +1822,8 @@ function IntelligenceSettings() {
 export default function IntelligenceConsole({ section }: { section: string }) {
   if (![...navigation, ...earlierStudios].some((item) => item.section === section)) return null;
   const currentSection = section as IntelligenceSection;
-  const refreshableSections: IntelligenceSection[] = ["opportunities", "competitors", "trends", "proposals", "scripts", "runs"];
-  const discoverySections: IntelligenceSection[] = ["opportunities", "trends", "proposals"];
+  const refreshableSections: IntelligenceSection[] = ["opportunities", "competitors", "trends", "scripts", "runs"];
+  const discoverySections: IntelligenceSection[] = ["opportunities", "trends"];
   const showsDiscovery = discoverySections.includes(currentSection);
   const refresh = () => {
     window.dispatchEvent(new CustomEvent("intelligence-refresh"));
@@ -1898,7 +1835,6 @@ export default function IntelligenceConsole({ section }: { section: string }) {
       {currentSection === "opportunities" ? <OpportunityRadar /> : null}
       {currentSection === "competitors" ? <CompetitorObservatory /> : null}
       {currentSection === "trends" ? <TrendExplorer /> : null}
-      {currentSection === "proposals" ? <ProposalReview /> : null}
       {currentSection === "research" ? <ResearchStudio /> : null}
       {currentSection === "scripts" ? <ScriptStudio /> : null}
       {currentSection === "visuals" ? <VisualProductionStudio /> : null}

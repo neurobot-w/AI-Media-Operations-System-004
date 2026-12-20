@@ -12,6 +12,7 @@ from app.schemas.storytelling import (
     ScriptActionOut,
     ScriptApprovalIn,
     ScriptExportOut,
+    ScriptImportIn,
     ScriptPageOut,
     ScriptProjectCreate,
     ScriptProjectDetail,
@@ -78,6 +79,21 @@ async def create_script_project(payload: ScriptProjectCreate, request: Request) 
     except (ScriptNotFound, ScriptConflict, ValueError) as exc:
         _raise_service_error(exc)
     raise RuntimeError("Unreachable script project creation state.")
+
+
+@router.post(
+    "/projects/import",
+    response_model=ScriptActionOut,
+    status_code=http_status.HTTP_202_ACCEPTED,
+)
+async def import_script(payload: ScriptImportIn, request: Request) -> ScriptActionOut:
+    """Take in a script written outside the system and queue its review."""
+    claim_operation(request, "phase4_script_import")
+    try:
+        return await _service(request).import_script(payload)
+    except (ScriptNotFound, ScriptConflict, ValueError) as exc:
+        _raise_service_error(exc)
+    raise RuntimeError("Unreachable script import state.")
 
 
 @router.get("/projects/{project_id}", response_model=ScriptProjectDetail)

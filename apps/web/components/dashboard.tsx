@@ -5,7 +5,6 @@ import {
   Activity,
   AlertTriangle,
   ArrowRight,
-  BadgeCheck,
   BarChart3,
   BookOpen,
   CheckCircle2,
@@ -42,7 +41,6 @@ const navigation = [
   { name: "Opportunity Radar", icon: Search, href: "/intelligence/opportunities" },
   { name: "Competitor Observatory", icon: Users, href: "/intelligence/competitors" },
   { name: "Trend Explorer", icon: BarChart3, href: "/intelligence/trends" },
-  { name: "Proposal Review", icon: BadgeCheck, href: "/intelligence/proposals" },
   { name: "Research Studio", icon: Globe2, href: "/intelligence/research" },
   { name: "Script Studio", icon: BookOpen, href: "/intelligence/scripts" },
   { name: "Production Studio", icon: Film, href: "/intelligence/production" },
@@ -61,7 +59,7 @@ const STAGE_ICONS: Record<string, typeof Search> = {
 };
 
 const STAGE_HINTS: Record<string, string> = {
-  proposals: "Ideas found by discovery runs for this niche, waiting for a go or no-go.",
+  proposals: "Ideas found by discovery runs for this niche. Approve the ones you want in the Opportunity Radar.",
   research: "Evidence dossiers. Gates are advice; you decide when a dossier is ready.",
   scripts: "Story structure and narration drafts, approved for production by you.",
   production: "The Production Studio: pictures, narration, music and the edit, made section by section for your approval, then the final cut.",
@@ -332,7 +330,7 @@ export default function Dashboard() {
 
           {nicheOpen ? (
             <section className="panel niche-drawer" aria-label="Switch niche">
-              <p className="section-description">Pick a niche. Opportunities, competitors, trends, proposals and research all follow it. The narrator voice never changes.</p>
+              <p className="section-description">Pick a niche. Opportunities, competitors, trends and research all follow it. The narrator voice never changes.</p>
               <NicheSwitcher onSwitched={() => void refresh()} />
             </section>
           ) : null}
