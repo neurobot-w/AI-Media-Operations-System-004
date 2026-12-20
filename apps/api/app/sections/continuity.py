@@ -101,6 +101,10 @@ def snapshot(
         "device_counts": dict(memory.get("device_counts") or {}),
         "shot_count": int(memory.get("shot_count") or 0),
         "last_chapter": memory.get("last_chapter"),
+        "text_last_section": bool(memory.get("text_last_section")),
+        "colour_votes": list(memory.get("colour_votes") or [0, 0]),
+        "composed_count": int(memory.get("composed_count") or 0),
+        "composed_pictures": list(memory.get("composed_pictures") or [])[-200:],
         "assets_in_section": [a["asset_id"] for a in assets if a.get("selected")],
         "unresolved": (
             ["A sentence is in progress: the next section opens on a straight cut."]

@@ -15,6 +15,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from app.reference import analyzer
 
 # Failures that no acknowledgement can approve: a black picture, narration that reads out
@@ -25,7 +27,16 @@ BLOCKING = frozenset({
     "too_much_text", "scene_spec_invalid", "text_dominates_film",
 })  # fmt: skip
 TEXT_KINDS = frozenset({"statement", "name", "quote", "versions"})
-TEXT_LIMIT = 0.4
+# Words alone on screen: at most a quarter of any one section, and a tenth of the film,
+# so text is used where it is needed (a quote, the one number that matters), not in
+# every section.
+TEXT_LIMIT = 0.25
+FILM_TEXT_LIMIT = 0.10
+# Real pictures and footage should carry the film; graphics illustrate between them.
+PICTURE_KINDS = frozenset({"still", "photo", "parallax", "annotated", "footage", "web_clip",
+                           "evidence_board", "collage", "headline", "map_route", "document"})
+MIN_PICTURE_SHARE = 0.4
+LONGEST_GRAPHIC_SECONDS = 8.0
 DEVICE_LIMIT = 0.6
 # Findings a person has to judge: no measurement can settle them.
 HUMAN = frozenset({"identity_unverified", "script_not_verified", "instruction_not_applied"})
@@ -37,6 +48,8 @@ REPAIRS: dict[str, dict[str, str]] = {
     "repeated_device": {"instruction": "vary the visual treatments", "scope": "storyboard"},
     "repeated_asset": {"instruction": "different pictures", "scope": "assets"},
     "black_frames": {"instruction": "different pictures", "scope": "assets"},
+    "too_few_pictures": {"instruction": "different pictures", "scope": "assets"},
+    "graphic_held_long": {"instruction": "vary the visual treatments", "scope": "storyboard"},
     "frozen_picture": {"instruction": "different pictures", "scope": "assets"},
     "identity_unverified": {"instruction": "different pictures", "scope": "assets"},
     "rights_incomplete": {"instruction": "different pictures", "scope": "assets"},
@@ -130,7 +143,12 @@ def probe_video(path: Path) -> dict[str, Any]:
 
 
 def detect(path: Path) -> dict[str, Any]:
-    """Black stretches and frozen picture, measured on every frame by FFmpeg."""
+    """Black stretches and frozen picture, measured on every frame by FFmpeg.
+
+    A dark frame is not a defect when something moves on it: the reference films put
+    silhouettes, maps and diagrams on black. Only a black stretch where nothing moves
+    (an empty frame, or a still line of text on black) counts as black.
+    """
     done = subprocess.run(  # noqa: S603
         [
             shutil.which("ffmpeg") or "ffmpeg", "-hide_banner", "-nostats", "-i", str(path),
@@ -140,12 +158,48 @@ def detect(path: Path) -> dict[str, Any]:
         capture_output=True, text=True, timeout=1800, check=False,
     )  # fmt: skip
     log = done.stderr
-    black = [float(x) for x in re.findall(r"black_duration:([\d.]+)", log)]
+    stretches = [
+        (float(a), float(b))
+        for a, b in re.findall(r"black_start:([\d.]+) black_end:([\d.]+)", log)
+    ]
     freezes = [float(x) for x in re.findall(r"freeze_duration: ([\d.]+)", log)]
+    still = [(a, b) for a, b in stretches if not moving(path, a, b)]
     return {
-        "black_seconds": round(sum(black), 3),
+        "black_seconds": round(sum(b - a for a, b in still), 3),
+        "dark_with_motion_seconds": round(sum(b - a for a, b in stretches) - sum(
+            b - a for a, b in still), 3),
         "longest_freeze_seconds": max(freezes, default=0),
     }
+
+
+def moving(path: Path, start: float, end: float) -> bool:
+    """Whether anything moves on screen between two times.
+
+    Frames are compared at 10 per second on a 160x90 grey copy. Something moves when, in
+    most consecutive pairs, a few pixels change by more than a small step: a drifting
+    graphic does, a fade or a still caption on black does not.
+    """
+    if end - start <= 0:
+        return False
+    done = subprocess.run(  # noqa: S603
+        [
+            shutil.which("ffmpeg") or "ffmpeg", "-hide_banner", "-nostats", "-v", "error",
+            "-ss", f"{start:.3f}", "-t", f"{end - start:.3f}", "-i", str(path),
+            "-vf", "fps=10,scale=160:90,format=gray", "-an", "-f", "rawvideo", "-",
+        ],
+        capture_output=True, timeout=600, check=False,
+    )  # fmt: skip
+    data = np.frombuffer(done.stdout, dtype=np.uint8)
+    count = data.size // (160 * 90)
+    if count < 2:
+        return False
+    frames = data[: count * 160 * 90].reshape(count, 90, 160).astype(np.int16)
+    diffs = np.abs(np.diff(frames, axis=0))
+    changed = (diffs > 12).mean(axis=(1, 2))
+    lit = (frames[1:] > 40).mean(axis=(1, 2))
+    # A uniform fade lifts or lowers every pixel the same way; motion changes some of them.
+    active = (changed > 0.0015) & (changed < 0.9) & (lit > 0.001)
+    return bool(active.mean() >= 0.5)
 
 
 def check_section(
@@ -200,6 +254,25 @@ def check_section(
             f"{typography / frames:.0%} of the section is words on the screen (the limit is "
             f"{TEXT_LIMIT:.0%}); the reference film shows text cards in about one shot in ten.",
             "Run the repair: text cards are replaced by pictures, diagrams or drawn places.",
+        ))  # fmt: skip
+    pictures = sum(s["frames"] for s in shots if s["kind"] in PICTURE_KINDS)
+    if pictures / frames < MIN_PICTURE_SHARE and seconds >= 10:
+        findings.append(_finding(
+            "too_few_pictures", "fail", "visual",
+            f"Real pictures fill {pictures / frames:.0%} of the section (at least "
+            f"{MIN_PICTURE_SHARE:.0%}); the rest is drawn graphics and text.",
+            "Find more pictures for the people, places and objects this section names.",
+        ))  # fmt: skip
+    held = [
+        s for s in shots
+        if s["kind"] not in PICTURE_KINDS and s["frames"] / fps > LONGEST_GRAPHIC_SECONDS
+    ]  # fmt: skip
+    if held:
+        findings.append(_finding(
+            "graphic_held_long", "warn", "visual",
+            f"A “{held[0]['kind']}” graphic stays on screen for "
+            f"{held[0]['frames'] / fps:.1f} s; the reference films change picture every 3-6 s.",
+            "Split the shot or add a picture for that sentence.",
         ))  # fmt: skip
     plan = storyboard.get("scene_plan") or {}
     if plan and not plan.get("valid", True):
@@ -354,6 +427,7 @@ def check_section(
         "measurements": {
             "video": probe,
             "black_seconds": seen["black_seconds"],
+            "dark_with_motion_seconds": seen.get("dark_with_motion_seconds", 0.0),
             "longest_freeze_seconds": seen["longest_freeze_seconds"],
             "loudness": loud,
             "levels": levels,
@@ -418,6 +492,42 @@ def compare_style(storyboard: dict[str, Any], profile: dict[str, Any] | None) ->
     }
 
 
+def composition_findings(sections: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """What the whole film is made of: words alone, real pictures, text in every section."""
+    findings: list[dict[str, Any]] = []
+    shot_rows = [shot for section in sections for shot in (section.get("shots") or [])]
+    all_frames = sum(int(shot["frames"]) for shot in shot_rows) or 1
+    text_frames = sum(int(shot["frames"]) for shot in shot_rows if shot["kind"] in TEXT_KINDS)
+    picture_frames = sum(
+        int(shot["frames"]) for shot in shot_rows if shot["kind"] in PICTURE_KINDS
+    )
+    if shot_rows and text_frames / all_frames > FILM_TEXT_LIMIT:
+        findings.append(_finding(
+            "text_dominates_film", "fail", "story",
+            f"Words alone fill {text_frames / all_frames:.0%} of the film (the limit is "
+            f"{FILM_TEXT_LIMIT:.0%}). Text belongs where it is needed, not in every section.",
+            "Revise the text-heavy sections with “too much text”.",
+        ))  # fmt: skip
+    with_text = [
+        s["section"] for s in sections
+        if any(shot["kind"] in TEXT_KINDS for shot in (s.get("shots") or []))
+    ]  # fmt: skip
+    if len(sections) >= 4 and len(with_text) > len(sections) / 2:
+        findings.append(_finding(
+            "text_in_every_section", "warn", "story",
+            f"{len(with_text)} of {len(sections)} sections show a text card.",
+            "Keep text cards for the quote or number that matters; show pictures elsewhere.",
+        ))  # fmt: skip
+    if shot_rows and picture_frames / all_frames < MIN_PICTURE_SHARE:
+        findings.append(_finding(
+            "too_few_pictures", "fail", "visual",
+            f"Real pictures fill {picture_frames / all_frames:.0%} of the film (at least "
+            f"{MIN_PICTURE_SHARE:.0%}).",
+            "Revise the sections with the fewest pictures with “different pictures”.",
+        ))  # fmt: skip
+    return findings
+
+
 def check_final(
     *, final: Path, expected_frames: int, fps: int, sections: list[dict[str, Any]],
     targets: dict[str, float], assets: list[dict[str, Any]],
@@ -479,14 +589,7 @@ def check_final(
                 f"{DEVICE_LIMIT:.0%}).",
                 "Revise the sections that lean on it: ask to “vary the visual treatments”.",
             ))  # fmt: skip
-    words = sum(count for kind, count in kinds.items() if kind in TEXT_KINDS)
-    if words / total > TEXT_LIMIT and total >= 8:
-        findings.append(_finding(
-            "text_dominates_film", "fail", "story",
-            f"{words / total:.0%} of all shots are words on the screen (the limit is "
-            f"{TEXT_LIMIT:.0%}). The film cannot be approved like this.",
-            "Revise the text-heavy sections with “too much text”.",
-        ))  # fmt: skip
+    findings.extend(composition_findings(sections))
     unverified = [
         a["title"] for a in assets if a.get("verification_status") == "identity_unverified"
     ]

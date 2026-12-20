@@ -13,7 +13,7 @@ from typing import Any
 
 from app.sections import director, scene_spec
 from app.sections.script import entities
-from app.visual import cinema, origins
+from app.visual import cinema, origins, web_sources
 from app.visual.look import Look
 
 MIN_SEGMENT_SECONDS = 2.6
@@ -87,6 +87,20 @@ KIND_NOTES: dict[str, dict[str, str]] = {
         "camera": "As filmed",
         "graphics": "Credit line only",
         "type": "footage",
+    },
+    "evidence_board": {
+        "concept": "The case's real pictures pinned to a lit board, joined by red string",
+        "composition": "Two to four prints on a dark cork board, the lead print largest",
+        "camera": "Slow push-in with a drift while each print lands in turn",
+        "graphics": "Pins and red string drawn from print to print",
+        "type": "image",
+    },
+    "collage": {
+        "concept": "Two real pictures layered as a torn-paper collage",
+        "composition": "One picture full frame; a torn paper sheet carries the second",
+        "camera": "Push-in on the back picture while the paper slides in",
+        "graphics": "Torn paper edge, tape and a halftone print",
+        "type": "image",
     },
     "still": {
         "concept": "A real picture held full frame under the narration",
@@ -431,15 +445,25 @@ _DECORATIVE = {
 
 
 def _prefer_real_pictures(
-    planned: list[dict[str, Any]], pictures: list[dict[str, Any]]
+    planned: list[dict[str, Any]],
+    pictures: list[dict[str, Any]],
+    spare: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Show the sourced pictures: they were researched, licensed and verified for this."""
+    """Show the sourced pictures: they were researched, licensed and verified for this.
+
+    A decorative graphic (a drawn crowd, a typed sentence) gives way first to this
+    sentence's unused pictures, then to the section's other pictures (``spare``), shown
+    again with a different crop and move, as the reference films do. Drawn graphics are
+    what is left when a section has no picture at all.
+    """
     shown = {path for beat in planned for path in beat.get("images") or []}
     waiting = [a for a in pictures if a["path"] not in shown]
+    reuse = [a for a in (spare or []) if a["path"] not in shown]
     out = []
     for beat in planned:
-        if waiting and beat.get("kind") in _DECORATIVE:
-            asset = waiting.pop(0)
+        source = waiting or reuse
+        if source and beat.get("kind") in _DECORATIVE:
+            asset = source.pop(0)
             kept = {k: v for k, v in beat.items() if k.startswith("_") or k == "seconds"}
             beat = {
                 **kept,
@@ -453,9 +477,49 @@ def _prefer_real_pictures(
 
 
 # Text-only cards (a sentence or a name typed on a plain ground) may fill at most this
-# share of a section; the review film was 65 % text cards. "Too much text" lowers it.
-TEXT_SHARE = 0.25
+# share of a section, and a section right after one that showed text shows none: text
+# is for the quote or number that matters, about a tenth of the film, never every
+# section. The review film was 65 % text cards; the heists film had one in every section.
+TEXT_SHARE = 0.10
 TEXT_KINDS = {"statement", "name"}
+
+# Composed picture scenes from the reference films: several real pictures pinned to an
+# evidence board joined by string, or layered as a torn-paper collage. Each is a single
+# 2.5D shot whose camera moves while the pictures arrive one by one.
+COMPOSED_KINDS = ("evidence_board", "collage")
+_CASE_WORDS = re.compile(
+    r"\b(heist|crime|criminal|police|detective|investigat\w*|suspect\w*|evidence|case|"
+    r"murder\w*|killer|trial|court|fbi|cia|kgb|spy|spies|agent|stole|theft|robber\w*|"
+    r"con|scam\w*|fraud|mafia|cartel|gang|missing|vanish\w*|mystery|secret\w*)\b",
+    re.I,
+)
+
+
+def _compose_scene(
+    beat: dict[str, Any], pictures: list[str], title: str, memory: dict[str, Any]
+) -> bool:
+    """Turn a long still into an evidence board or a collage when the section has more
+    pictures than this one; boards suit case stories, collages everything else, and the
+    two alternate through the film so neither repeats back to back."""
+    own = list(beat.get("images") or [])
+    if beat.get("kind") != "still" or float(beat.get("seconds") or 0) < 3.5 or not own:
+        return False
+    others = [p for p in dict.fromkeys(pictures) if p not in own]
+    if not others:
+        return False
+    count = int(memory.get("composed_count") or 0)
+    order = COMPOSED_KINDS if _CASE_WORDS.search(title or "") else COMPOSED_KINDS[::-1]
+    kind = order[count % 2]
+    want = 4 if kind == "evidence_board" else 2
+    # Pictures not composed before come first, so boards do not show the same prints.
+    seen = set(memory.get("composed_pictures") or [])
+    others.sort(key=lambda p: p in seen)
+    beat["kind"] = kind
+    beat["images"] = own[:1] + others[: want - 1]
+    beat["labels"] = [""] * len(beat["images"])
+    memory["composed_count"] = count + 1
+    memory["composed_pictures"] = list(seen | set(beat["images"]))[-200:]
+    return True
 
 
 def limit_text_cards(beats: list[dict[str, Any]], cap: float) -> list[dict[str, Any]]:
@@ -535,7 +599,7 @@ def repair_plan(beats: list[dict[str, Any]], run_length: int = 4) -> list[dict[s
         elif beat.get("absorbed_text_card"):
             repairs.append({"shot": number + 1, "problem": "too_much_text",
                             "action": "a text card was folded into this shot"})  # fmt: skip
-    pictures = {"still", "photo", "parallax", "annotated", "footage"}
+    pictures = {"still", "photo", "parallax", "annotated", "footage", *COMPOSED_KINDS}
     back = max(run_length, 2) - 1
     for number in range(back, len(beats)):
         run = [str(b.get("kind")) for b in beats[number - back : number + 1]]
@@ -597,6 +661,7 @@ def build(
     seconds_total = frames / fps
     edges = [round(s["start"] * fps) for s in segments] + [frames]
     beats: list[dict[str, Any]] = []
+    boards_here = 0  # one composed board or collage per section, at most
     for number, segment in enumerate(segments):
         need = needs[number]
         span = edges[number + 1] - edges[number]
@@ -632,7 +697,14 @@ def build(
             ],
             shown=shown,
         )
-        planned = _prefer_real_pictures(planned, pictures)
+        planned = _prefer_real_pictures(
+            planned,
+            pictures,
+            [
+                a for other, rows in sorted(assets.items()) if other != number
+                for a in rows if a["media_kind"] == "image"
+            ],
+        )
         if directives.get("pace") == "slower" and len(planned) > 1:
             planned = planned[: max(1, len(planned) - 1)]
         counts = _allocate(span, [float(b["seconds"]) for b in planned])
@@ -645,11 +717,19 @@ def build(
         if len(kept) > 1 and kept[0][1] < MIN_SHOT_FRAMES:
             kept[1] = (kept[1][0], kept[1][1] + kept[0][1])
             kept.pop(0)
-        by_path = {a["path"]: a for a in chosen}
+        # Every picture of the section, so one shown again under another sentence keeps
+        # its asset record (and its rights) on the shot.
+        by_path = {a["path"]: a for rows in assets.values() for a in rows} | {
+            a["path"]: a for a in chosen
+        }
+        section_pictures = [a["path"] for _, rows in sorted(assets.items()) for a in rows
+                            if a["media_kind"] == "image"]  # fmt: skip
         for beat, count in kept:
             beat["seconds"] = count / fps
             beat["_frames"] = count
             beat["_segment"] = number
+            if not boards_here and _compose_scene(beat, section_pictures, title, memory):
+                boards_here += 1
             used: list[dict[str, Any]] = []
             if beat["kind"] == "footage":
                 beat["clip"] = beat["url"]
@@ -658,12 +738,20 @@ def build(
                 if path in by_path:
                     used.append(by_path[path])
             beat["_assets"] = used
+            credits = [web_sources.on_screen_credit(u) for u in used]
+            if any(credits):
+                beat["web_credit"] = next(c for c in credits if c)
+                if beat["kind"] == "footage":
+                    beat["credit"] = ""
             beats.append(beat)
     if not beats:
         beats = [{"kind": "statement", "text": title, "seconds": seconds_total, "_frames": frames,
                   "_segment": 0, "_assets": [], "transition": "cut"}]  # fmt: skip
     cap = float(directives.get("text_share", TEXT_SHARE))
+    if memory.get("text_last_section") and "text_share" not in directives:
+        cap = 0.0
     beats = limit_text_cards(beats, cap)
+    memory["text_last_section"] = any(b.get("kind") in TEXT_KINDS for b in beats)
     repairs = repair_plan(beats, 3 if directives.get("vary") else 4)
     _give_cards_a_backdrop(beats)
     # The first cut of a section continues the sentence in progress: no flourish there.

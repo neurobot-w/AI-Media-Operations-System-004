@@ -41,6 +41,9 @@ DEFAULT_POLICY: dict[str, Any] = {
     "require_identity_for_named_people": True,
     "blocked_providers": [],
     "min_width": 640,
+    # Pictures and clips from Pinterest, Google and YouTube, used with an on-screen and
+    # description credit (the project's choice); they are never reported as licensed.
+    "allow_credited_web": True,
 }
 ARCHIVAL_PROVIDERS = {
     "library_of_congress", "met_museum", "art_institute_chicago", "smithsonian_open_access",
@@ -71,6 +74,9 @@ PROVIDER_NOTES: dict[str, str] = {
     "stocksnap": "not built: no public API",
     "iso_republic": "not built: no public API",
     "pexels": "not built (optional; needs PEXELS_API_KEY)",
+    "pinterest": "ready (credited web pictures)",
+    "google_images": "needs GOOGLE_CSE_API_KEY and GOOGLE_CSE_ID",
+    "youtube": "needs YOUTUBE_COOKIES (YouTube refuses server downloads without sign-in)",
 }
 
 Fetch = Callable[[str], Awaitable[bytes]]
@@ -90,6 +96,14 @@ def rights_gate(candidate: dict[str, Any], policy: dict[str, Any]) -> str:
     status = str(candidate.get("rights_status") or "unknown")
     if candidate.get("provider") in set(policy.get("blocked_providers") or []):
         return "Provider is blocked by the project's rights policy."
+    if status == "credited_web":
+        if not policy.get("allow_credited_web", True):
+            return "Credited web pictures are switched off in the project's rights policy."
+        if not candidate.get("source_url") or not (
+            candidate.get("creator") or candidate.get("attribution")
+        ):
+            return "A web picture needs its page and who posted it, for the credit."
+        return ""
     if status not in set(policy.get("allowed_rights") or COMMERCIAL_OK):
         return f"Licence status “{status}” is not allowed by the project's rights policy."
     if status == "cc_by_sa" and not policy.get("allow_share_alike", True):
@@ -346,7 +360,9 @@ class Sourcing:
         fetch: Fetch = http_fetch,
         clip_fetch: ClipFetch = segment_fetch,
         model_cache: str | None = None,
+        youtube_cookies: str = "",
     ) -> None:
+        self.youtube_cookies = youtube_cookies
         self.image_sources = image_sources
         self.video_sources = video_sources
         self.fetch = fetch
@@ -832,10 +848,25 @@ class Sourcing:
         folder.mkdir(parents=True, exist_ok=True)  # noqa: ASYNC240
         name = hashlib.sha256(candidate["file_url"].encode()).hexdigest()[:24]
         path = folder / f"clip-{name}-{int(seconds * 10)}.mp4"
+        from app.visual import web_sources
+
+        youtube = web_sources.is_youtube(str(candidate["file_url"]))
+        start = web_sources.youtube_start(candidate.get("duration_seconds")) if youtube else 8.0
+        if youtube:
+            seconds = min(seconds, web_sources.YOUTUBE_CLIP_SECONDS - 0.5)
         try:
-            ok = path.is_file() or await self.clip_fetch(
-                candidate["file_url"], path, min(seconds + 0.5, 20.0)
-            )
+            if youtube and not path.is_file():
+                from app.visual import origins
+
+                ok = await asyncio.to_thread(
+                    web_sources.fetch_youtube, candidate["file_url"], path, start=start,
+                    seconds=seconds + 0.5, width=origins.WIDTH, height=origins.HEIGHT,
+                    cookies=self.youtube_cookies,
+                )  # fmt: skip
+            else:
+                ok = path.is_file() or await self.clip_fetch(
+                    candidate["file_url"], path, min(seconds + 0.5, 20.0)
+                )
         except Exception as exc:  # noqa: BLE001
             candidate["rejected_reason"] = f"Clip download failed ({type(exc).__name__})."
             return False
@@ -852,7 +883,7 @@ class Sourcing:
             height=origins.HEIGHT,
             downloaded_at=datetime.now(UTC).isoformat(),
             bytes=path.stat().st_size,
-            excerpt={"start_seconds": 8.0, "seconds": round(min(seconds + 0.5, 20.0), 2)},
+            excerpt={"start_seconds": start, "seconds": round(min(seconds + 0.5, 20.0), 2)},
         )
         return True
 
@@ -873,8 +904,25 @@ def default_sourcing(settings: Any) -> Sourcing:
         timeout_seconds=timeout,
     )
     video = FootageSearch(pixabay_api_key=settings.pixabay_api_key.get_secret_value())
+    images = list(archive.connectors)
+    clips = list(video.sources)
+    cookies = settings.youtube_cookies.get_secret_value() if hasattr(
+        settings, "youtube_cookies") else ""
+    if getattr(settings, "web_sources_enabled", False):
+        from app.visual import web_sources
+
+        images.append(("pinterest", web_sources.PinterestImagesConnector(timeout)))
+        key = settings.google_cse_api_key.get_secret_value()
+        if key and settings.google_cse_id:
+            images.append(
+                ("google_images",
+                 web_sources.GoogleImagesConnector(key, settings.google_cse_id, timeout))
+            )  # fmt: skip
+        if cookies:
+            clips.append(web_sources.YouTubeClipSource(cookies))
     return Sourcing(
-        image_sources=list(archive.connectors),
-        video_sources=list(video.sources),
+        image_sources=images,
+        video_sources=clips,
         model_cache=relevance.cache_root(),
+        youtube_cookies=cookies,
     )

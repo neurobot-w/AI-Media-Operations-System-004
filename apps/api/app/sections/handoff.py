@@ -137,6 +137,7 @@ def write_package(
     sources: list[str],
     key: Any,
     researched: bool = True,
+    credits: list[str] | None = None,
 ) -> dict[str, Any]:
     """Draw the thumbnails and write the wording and caption files (blocking)."""
     from app.video.presentation import build_kit
@@ -163,6 +164,16 @@ def write_package(
             "This film was made from a pasted script, so the description makes no claim "
             "about its sources."
         )
+    credit_lines = list(dict.fromkeys(c for c in credits or [] if c.strip()))
+    if credit_lines:
+        # Pictures and clips taken from Pinterest, Google or YouTube are credited by name.
+        long = kit["captions"].get("long") or {}
+        long["description"] = (
+            str(long.get("description") or "").rstrip()
+            + "\n\nSources and credits\n"
+            + "\n".join(f"- {line}" for line in credit_lines[:60])
+        )
+        long["credits"] = credit_lines
     folder.mkdir(parents=True, exist_ok=True)
     thumbnails = []
     for item in kit["thumbnails"]:

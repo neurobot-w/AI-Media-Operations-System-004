@@ -17,6 +17,7 @@ from app.connectors.research import (
     sha256_text,
 )
 from app.core.config import Settings
+from app.core.subject_terms import subject_share, subject_terms
 from app.intelligence.niche_scope import _niche_run_ids, active_niche_slug
 from app.intelligence.research_agents import quote_is_verbatim, sensitive_subject
 from app.intelligence.research_workflow import (
@@ -863,6 +864,18 @@ class ResearchService:
                     f"{MIN_SCRIPT_CLAIMS}. Run the research again, add claims by hand, or mark it "
                     "as needing more research."
                 )
+            off_subject = next(
+                (
+                    gate for gate in readiness.get("gates", [])
+                    if gate.get("key") == "about_the_subject" and gate.get("blocking")
+                ),
+                None,
+            )
+            if payload.outcome == "ready_for_future_development" and off_subject:
+                raise ResearchConflict(
+                    "This dossier is not about the film's subject: "
+                    f"{off_subject['reason']} Run the research again with the subject named."
+                )
             dossier.sensitive_handling_acknowledged = sensitive_ack
             dossier.readiness = readiness
             dossier.reviewed_at = now
@@ -1095,6 +1108,29 @@ class ResearchService:
                 },
             ]
             enough_claims = len(material_claims) >= MIN_SCRIPT_CLAIMS
+            subject = dict(proposal.content or {}) if proposal else {}
+            terms = subject_terms(
+                str(subject.get("main_subject") or ""),
+                str(subject.get("working_title") or dossier.title or ""),
+            )
+            source_share = subject_share(
+                [f"{source.title} {source.excerpt or ''}" for source in sources], terms
+            )
+            claim_share = subject_share([claim.text for claim in material_claims], terms)
+            about_subject = bool(sources) and source_share >= 0.5 and claim_share >= 0.25
+            gates.insert(
+                0,
+                {
+                    "key": "about_the_subject",
+                    "status": "pass" if about_subject else "blocked",
+                    "blocking": not about_subject,
+                    "reason": (
+                        f"{source_share:.0%} of sources and {claim_share:.0%} of claims name "
+                        f"the subject ({', '.join(terms[:4]) or 'no subject words'}); at least "
+                        "50% of sources and 25% of claims must."
+                    ),
+                },
+            )
             gates.insert(
                 0,
                 {
@@ -1107,12 +1143,12 @@ class ResearchService:
                     ),
                 },
             )
-            blocking_count = 0 if enough_claims else 1
+            blocking_count = (0 if enough_claims else 1) + (0 if about_subject else 1)
             open_gaps = sum(1 for item in gates if item["status"] == "warning")
             return {
                 "version": "phase3-readiness-v2-advisory",
                 "status": "eligible_for_human_review" if open_gaps == 0 else "advisory_gaps",
-                "can_approve": enough_claims,
+                "can_approve": enough_claims and about_subject,
                 "open_gap_count": open_gaps,
                 "human_review_required": True,
                 "blocking_gate_count": blocking_count,
@@ -1131,6 +1167,8 @@ class ResearchService:
                         1 for claim in material_claims if corroboration.get(claim.id, 0) >= 2
                     ),
                     "chronology_entries": chronology_count,
+                    "subject_source_share": round(source_share, 3),
+                    "subject_claim_share": round(claim_share, 3),
                     "completed_research_agents": len(agent_names),
                 },
                 "limitations": [

@@ -14,6 +14,7 @@ from sqlalchemy import delete, select
 
 from app.connectors.base import ConnectorError
 from app.connectors.research import ResearchDocument, canonical_public_url, sha256_text
+from app.core.subject_terms import on_subject, search_queries, subject_terms
 from app.intelligence.research_agents import (
     CitationFinding,
     ResearchAgentClaim,
@@ -69,6 +70,7 @@ class ResearchState(TypedDict, total=False):
     stage_status: dict[str, str]
     completed_nodes: list[str]
     planned_queries: list[str]
+    subject_terms: list[str]
     source_ids: list[str]
     agent_outputs: dict[str, dict[str, Any]]
     warnings: list[str]
@@ -284,22 +286,23 @@ class ResearchWorkflow:
 
     async def _plan_operation(self, state: ResearchState) -> ResearchState:
         snapshot = state.get("proposal_snapshot", {})
-        title = str(snapshot.get("main_subject") or snapshot.get("working_title") or "")
-        questions = list(snapshot.get("research_questions", []))
-        disputed = list(snapshot.get("disputed_points", []))
-        requested = [
-            title,
-            str(snapshot.get("central_question", "")),
-            *questions,
-            *disputed,
+        main_subject = str(snapshot.get("main_subject") or "")
+        working_title = str(snapshot.get("working_title") or "")
+        extra = [
+            str(item)
+            for item in [
+                snapshot.get("central_question", ""),
+                *list(snapshot.get("research_questions", [])),
+                *list(snapshot.get("disputed_points", [])),
+            ]
+            if str(item or "").strip()
         ]
-        cleaned: list[str] = []
-        for item in requested:
-            query = " ".join(str(item).split()).strip(" ?.!\n\t")
-            if len(query) >= 3 and query.casefold() not in {value.casefold() for value in cleaned}:
-                cleaned.append(query[:500])
         limit = min(self.service.settings.research_max_queries, 12)
-        return {"planned_queries": cleaned[:limit]}
+        queries = search_queries(main_subject or working_title, working_title, extra, limit=limit)
+        return {
+            "planned_queries": queries,
+            "subject_terms": subject_terms(main_subject, working_title),
+        }
 
     async def _collect_operation(self, state: ResearchState) -> ResearchState:
         dossier_id = uuid.UUID(state["dossier_id"])
@@ -372,7 +375,13 @@ class ResearchWorkflow:
                     )
                     attempted_queries[query_key] = "failed"
                     continue
+                terms = list(state.get("subject_terms", []))
                 for document in documents[: settings.research_results_per_query]:
+                    if not on_subject(f"{document.title} {document.excerpt or ''}", terms):
+                        # A source that never names the subject is a namesake or a
+                        # search engine matching incidental words. Keep it out.
+                        warnings.append("off_subject_source_skipped")
+                        continue
                     if len(source_ids) >= settings.research_max_sources:
                         warnings.append("source_limit_reached")
                         break
@@ -1108,6 +1117,7 @@ class ResearchWorkflow:
                 "stage_status",
                 "completed_nodes",
                 "planned_queries",
+                "subject_terms",
                 "source_ids",
                 "agent_outputs",
                 "external_query_status",

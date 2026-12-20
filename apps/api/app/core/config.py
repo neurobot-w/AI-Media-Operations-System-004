@@ -99,6 +99,13 @@ class Settings(BaseSettings):
     # Pixabay photos and stock film for the visual autopilot (free key, Pixabay Content
     # License). Blank leaves Pixabay off.
     pixabay_api_key: SecretStr = Field(default_factory=lambda: SecretStr(""))
+    # Credited web sources (Pinterest is keyless). Google Images needs a Custom Search
+    # key and engine id; YouTube downloads need a signed-in cookies.txt export.
+    web_sources_enabled: bool = True
+    music_library_enabled: bool = True
+    google_cse_api_key: SecretStr = Field(default_factory=lambda: SecretStr(""))
+    google_cse_id: str = ""
+    youtube_cookies: SecretStr = Field(default_factory=lambda: SecretStr(""))
     research_connector_timeout_seconds: float = Field(default=12, gt=0, le=60)
     research_results_per_query: int = Field(default=5, ge=1, le=10)
     research_max_queries: int = Field(default=12, ge=1, le=30)

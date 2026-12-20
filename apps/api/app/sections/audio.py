@@ -143,7 +143,18 @@ def cue_spans(plan: list[dict[str, Any]], timeline: list[dict[str, Any]]) -> lis
     return spans
 
 
-def _bed(mood: str, variant: int, first_sample: int, count: int) -> np.ndarray:
+def _bed(
+    mood: str,
+    variant: int,
+    first_sample: int,
+    count: int,
+    library: dict[str, np.ndarray] | None = None,
+) -> np.ndarray:
+    track = (library or {}).get(mood)
+    if track is not None and len(track) > sfx.RATE * 10:
+        # A licensed track for this mood: the same one wherever the mood returns.
+        index = (first_sample + np.arange(count)) % len(track)
+        return track[index]
     loop = sfx._bed_loop(mood if mood in sfx.MOODS else "ambient", variant % len(sfx._ROOTS))
     index = (first_sample + np.arange(count)) % len(loop)
     return loop[index]
@@ -157,9 +168,16 @@ def music_stem(
     *,
     directives: dict[str, Any] | None = None,
     film_end: float | None = None,
+    library: dict[str, np.ndarray] | None = None,
+    sources: dict[str, str] | None = None,
 ) -> tuple[np.ndarray, list[dict[str, Any]]]:
-    """The music between ``start`` and ``end`` on the documentary clock, and its cue sheet."""
+    """The music between ``start`` and ``end`` on the documentary clock, and its cue sheet.
+
+    ``library`` holds a licensed track per mood (``app.audio.music_library``) and
+    ``sources`` its credit; a mood without one plays the built-in bed.
+    """
     directives = directives or {}
+    library, sources = library or {}, sources or {}
     rate = sfx.RATE
     a = max(start - PAD, 0.0)
     first = int(round(a * rate))
@@ -184,7 +202,7 @@ def music_stem(
                     "continues_into_next_section": span["end"] > end,
                     "position_in_cue_at_section_end": round(end - span["start"], 3),
                     "crossfade_seconds": CROSSFADE,
-                    "source": span["source"],
+                    "source": sources.get(mood) or span["source"],
                 }
             )
         if mood == "none":
@@ -199,7 +217,7 @@ def music_stem(
         )
         gain = np.sqrt(fade_in * fade_out).astype(np.float32)
         if gain.max() > 0:
-            out += _bed(mood, int(span["variant"]), first, count) * gain
+            out += _bed(mood, int(span["variant"]), first, count, library) * gain
     # Duck under the voice, breathe in the pauses.
     duck = np.ones(count, dtype=np.float32)
     for s, e in speech:
@@ -216,7 +234,7 @@ def music_stem(
         inside = np.clip((t - start) / 1.2, 0.0, 1.0) * np.clip((end - t) / 1.2, 0.0, 1.0)
         out *= (1.0 - inside).astype(np.float32)
         if override != "none":
-            bed = _bed(str(override), 7, first, count) * inside.astype(np.float32)
+            bed = _bed(str(override), 7, first, count, library) * inside.astype(np.float32)
             out += bed * duck * sfx.BED_GAIN
         sheet = [
             {
@@ -228,7 +246,8 @@ def music_stem(
                 "continues_from_previous_section": False,
                 "continues_into_next_section": False,
                 "crossfade_seconds": 1.2,
-                "source": "silence" if override == "none" else "built-in synthesised bed",
+                "source": "silence" if override == "none"
+                else sources.get(str(override)) or "built-in synthesised bed",
             }
         ]
     high = resample(out, rate, RATE)

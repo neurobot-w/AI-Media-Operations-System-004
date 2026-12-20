@@ -235,3 +235,10 @@ worker is alive the Studio says "Waiting for a worker".
 - One section renders at a time, inside the API process. Blender and FFmpeg compete with API
   requests for CPU. A dedicated worker service needs shared object storage first.
 - Not built: connectors for NYPL, DVIDS, NARA, NOAA, USGS, NPS, Pexels and Unsplash.
+
+## Sources, scenes, grade and music (quality-engine)
+
+- Settings: `WEB_SOURCES_ENABLED` (default on), `YOUTUBE_COOKIES` (Netscape cookies.txt; YouTube downloads from server addresses need it), `GOOGLE_CSE_API_KEY` and `GOOGLE_CSE_ID` (Google Images), `MUSIC_LIBRARY_ENABLED` (default on). Pinterest needs no key.
+- Scene kinds `evidence_board` and `collage` are drawn by `app/visual/scenes.py`; the storyboard picks them in `_compose_scene`.
+- The grade palette (`colour`, `mono`, `auto`) travels in the render spec's look; section memory carries `colour_votes`, `text_last_section`, `composed_count` and `composed_pictures`.
+- Music tracks are cached in `<production>/music/<mood>.f32` with a JSON credit beside each.

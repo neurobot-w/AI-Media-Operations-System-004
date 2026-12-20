@@ -34,7 +34,7 @@ SFX_GAIN = {
 # Effects that are meant to come in quick runs (counters, typing, map points).
 _RAPID = {"tick", "ping", "keys", "ticker", "marker", "flip", "pen"}
 BED_GAIN = 0.11
-BED_DUCKED = 0.42  # share of the bed left under the narrator
+BED_DUCKED = 0.32  # share of the bed left under the narrator (deeper duck, wider range)
 MOODS = ("ambient", "tension", "pulse", "reveal", "warm", "solemn")
 # A scene may ask for no bed at all: the narrator alone, or the film's own silence.
 NO_BED = "none"

@@ -47,7 +47,7 @@ PALETTES: dict[str, dict[str, tuple[int, int, int]]] = {
     "nature": {"accent": (90, 210, 90), "second": (255, 196, 0), "sky": (6, 14, 10)},
 }
 DEFAULT_PALETTE = PALETTES["true_crime"]
-DESIGNS = ("spotlight", "board", "monument", "versus")
+DESIGNS = ("spotlight", "board", "monument", "versus", "torn")
 WHITE = (250, 248, 242)
 
 
@@ -497,6 +497,72 @@ def versus(left: Image.Image, right: Image.Image, labels: tuple[str, str],
 # ---------------------------------------------------------------- choosing a design
 
 
+def _torn_edge(width: int, depth: int, rng: random.Random) -> list[float]:
+    """Offsets along one torn edge of paper: small fibres on a slow wander."""
+    out, level = [], 0.5
+    for _ in range(width // 6 + 2):
+        level = min(max(level + rng.uniform(-0.3, 0.3), 0.0), 1.0)
+        out.append(level * depth + rng.uniform(-depth * 0.12, depth * 0.12))
+    return out
+
+
+def torn(subject: Image.Image, word: str, size: tuple[int, int],
+         colours: dict[str, Any], seed: int) -> Image.Image:  # fmt: skip
+    """A paper poster ripped open across the middle to show the subject's eyes, the
+    heavy word on the paper above: the torn-paper reveal of the reference thumbnails."""
+    w, h = size
+    rng = random.Random(seed)
+    accent = colours["accent"]
+    # The subject, full frame and graded hard, behind everything.
+    top_y, bottom_y = int(h * 0.36), int(h * 0.80)
+    band = bottom_y - top_y
+    # The subject fills the rip: its upper third (where a face is) sits in the band.
+    picture = Image.new("RGB", size, colours["sky"])
+    fitted = _fit_picture(_grade(subject, contrast=1.3, colour=1.1), (w, int(band * 1.5)),
+                          (0.5, 0.3))  # fmt: skip
+    picture.paste(fitted, (0, top_y - int(band * 0.2)))
+    # The poster paper: warm off-white with a crumple of light and dark.
+    noise = np.random.default_rng(seed).normal(0, 1, (h // 8, w // 8)).astype(np.float32)
+    crumple = Image.fromarray(((noise * 40) + 128).clip(0, 255).astype(np.uint8), "L")
+    crumple = crumple.filter(ImageFilter.GaussianBlur(1.2)).resize(size, Image.BICUBIC)
+    shade = (np.asarray(crumple, dtype=np.float32) - 128) / 128
+    base = np.array([232, 228, 218], dtype=np.float32)[None, None, :]
+    paper = base * (1 + 0.07 * shade[..., None])
+    paper_image = Image.fromarray(paper.clip(0, 255).astype(np.uint8), "RGB")
+    # The rip: a band across the frame, its edges torn, a curled white fibre along each.
+    depth = max(h // 14, 8)
+    top = _torn_edge(w, depth, rng)
+    bottom = _torn_edge(w, depth, rng)
+    xs = [i * w / (len(top) - 1) for i in range(len(top))]
+    hole = Image.new("L", size, 0)
+    polygon = [(x, top_y + top[i]) for i, x in enumerate(xs)]
+    polygon += [(x, bottom_y - bottom[i]) for i, x in reversed(list(enumerate(xs)))]
+    ImageDraw.Draw(hole).polygon(polygon, fill=255)
+    rim = hole.filter(ImageFilter.MaxFilter(max(w // 160, 3) | 1))
+    paper_mask = ImageOps.invert(hole)
+    # Inside the rip, the paper casts a shadow onto the picture near its edges.
+    cast = ImageChops.multiply(paper_mask.filter(ImageFilter.GaussianBlur(w // 70)), hole)
+    dark = ImageChops.multiply(picture, Image.new("RGB", size, (70, 70, 76)))
+    image = Image.composite(dark, picture, cast.point(lambda v: min(255, v * 2)))
+    # The paper over everything else, and the white fibre where it tore.
+    image = Image.composite(paper_image, image, paper_mask)
+    image.paste((250, 249, 244), (0, 0), ImageChops.subtract(rim, hole))
+    # The word on the paper: heavy black type with the last letters in the accent.
+    word = (word or "WHY").upper()
+    fnt = _fit(int(h * 0.27), word, int(w * 0.9))
+    text = _text_layer(word, fnt, (18, 18, 20))
+    tx, ty = (w - text.width) // 2, max(int(top_y * 0.5 - text.height / 2), int(h * 0.03))
+    _paste(image, text, (tx, ty))
+    bar = Image.new("RGBA", (int(w * 0.18), max(h // 60, 4)), (*accent, 255))
+    _paste(image, bar, ((w - bar.width) // 2, ty + text.height + h // 50))
+    # A strip of red tape across one corner of the rip.
+    tape = Image.new("RGBA", (int(w * 0.16), int(h * 0.06)), (*accent, 215)).rotate(
+        -18, resample=Image.BICUBIC, expand=True
+    )
+    _paste(image, tape, (int(w * 0.80), int(bottom_y - tape.height * 0.6)))
+    return _grain(image, 7, seed)
+
+
 def design(kind: str, *, pictures: list[Image.Image], word: str, title: str,
            labels: tuple[str, str] | None, size: tuple[int, int], genre: str | None,
            seed: int) -> Image.Image:  # fmt: skip
@@ -508,6 +574,8 @@ def design(kind: str, *, pictures: list[Image.Image], word: str, title: str,
         return board(pictures or [blank], word, title, size, colours, seed)
     if kind == "monument":
         return monument(subject, word, size, colours, seed)
+    if kind == "torn":
+        return torn(subject, word, size, colours, seed)
     if kind == "versus" and labels and len(pictures) >= 2:
         return versus(pictures[0], pictures[1], labels, size, colours, seed)
     return spotlight(subject, pictures[1] if len(pictures) > 1 else None, word, size, colours, seed)
@@ -515,7 +583,7 @@ def design(kind: str, *, pictures: list[Image.Image], word: str, title: str,
 
 def plan(*, has_pair: bool, picture_count: int) -> list[str]:
     """Which designs to offer, strongest first."""
-    designs = ["spotlight", "board" if picture_count >= 2 else "monument", "monument"]
+    designs = ["spotlight", "board" if picture_count >= 2 else "monument", "torn"]
     if has_pair:
         designs[2] = "versus"
     if designs[1] == designs[2]:
