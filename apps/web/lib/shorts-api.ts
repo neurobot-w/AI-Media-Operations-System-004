@@ -316,6 +316,10 @@ export function getClipResults(projectId: string): Promise<{ project_id: string;
   return shortsRequest(`/projects/${projectId}/results`);
 }
 
+export function deleteClip(clipId: string): Promise<{ deleted: string }> {
+  return shortsRequest(`/clips/${clipId}`, { method: "DELETE" });
+}
+
 export function clipFileUrl(clip: FinishedClip): string {
   return `/api/backend${clip.video_url}`;
 }

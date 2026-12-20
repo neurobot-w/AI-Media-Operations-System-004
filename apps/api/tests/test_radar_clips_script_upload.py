@@ -490,9 +490,106 @@ async def test_an_uploaded_video_is_clipped_from_one_call(
     row = next(item for item in listed if item["video_project_id"] == video_id)
     assert row["short_project_id"] == order["project_id"]
 
+    # The clips were edited from the film's lines, not cut as one block, and framed upright.
+    from app.models.shorts import ShortClip, ShortRenderJob
+
+    async with app.state.database.session_factory() as session:
+        jobs = list(
+            (
+                await session.execute(
+                    select(ShortRenderJob).where(
+                        ShortRenderJob.short_project_id == uuid.UUID(order["project_id"])
+                    )
+                )
+            ).scalars()
+        )
+    edits = [job.result.get("edit") for job in jobs if (job.result or {}).get("edit")]
+    assert edits, [job.result for job in jobs]
+    for edit in edits:
+        assert {piece["framing"] for piece in edit} <= {"fill", "tight", "split", "framed"}
+        assert all(piece["source_end"] > piece["source_start"] for piece in edit)
+        output = Path(
+            next(job.result["video_path"] for job in jobs if job.result.get("edit") == edit)
+        )
+        probe = subprocess.run(  # noqa: S603, ASYNC221 - fixed arguments
+            [
+                settings.video_ffprobe_executable,
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=width,height",
+                "-of",
+                "csv=p=0",
+                str(output),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert probe.stdout.strip() == "1080,1920"
+        assert (output.parent / "captions.ass").is_file()
+
+    # A finished clip can be deleted to free space; its files go with it.
+    first = clips[0]
+    folder = output.parent.parent
+    gone = await client.delete(f"/api/v1/shorts/clips/{first['clip_id']}", headers=admin_headers)
+    assert gone.status_code == 200, gone.text
+    assert gone.json()["data"]["deleted"] == first["clip_id"]
+    after = (
+        await client.get(
+            f"/api/v1/shorts/projects/{order['project_id']}/results", headers=admin_headers
+        )
+    ).json()["data"]["clips"]
+    assert first["clip_id"] not in {clip["clip_id"] for clip in after}
+    assert len(after) == 1
+    async with app.state.database.session_factory() as session:
+        assert await session.get(ShortClip, uuid.UUID(first["clip_id"])) is None
+    del folder
+    missing = await client.delete(f"/api/v1/shorts/clips/{uuid.uuid4()}", headers=admin_headers)
+    assert missing.status_code == 404
+    bad = await client.delete("/api/v1/shorts/clips/not-an-id", headers=admin_headers)
+    assert bad.status_code == 404
+
     nothing = await client.post(
         "/api/v1/shorts/clip",
         headers={**admin_headers, "Idempotency-Key": "clip-order-missing"},
         json={"video_project_id": str(uuid.uuid4())},
     )
     assert nothing.status_code in (404, 409), nothing.text
+
+
+# ------------------------------------------------------------- pasted script
+
+
+def test_a_pasted_script_without_blank_lines_is_split_into_blocks() -> None:
+    sentences = [
+        "You know how much money I spent on security in Sauti Sol?",
+        "This last year it was nine million.",
+        "That's Bien from Sauti Sol, and he spent nine million shillings on one festival.",
+        "One VIP ticket to Sol Fest 2026 costs 25,026 shillings.",
+        "Mr. Polycarp says it was never a breakup, it's a hiatus.",
+        "The four of them still run six to seven companies together.",
+        "Running Sol Fest costs between 50 and 70 million shillings every edition.",
+        "So where does that money come from? And how much of it comes back?",
+    ]
+    text = " ".join(sentences * 4)
+    split = imported.split_long(text)
+    assert len(split) >= 3
+    assert all(len(part.split()) <= 140 for part in split)
+    assert " ".join(split).split() == text.split()
+    # A title such as "Mr." does not end a block.
+    assert not any(part.rstrip().endswith("Mr.") for part in split)
+
+    chapters = imported.parse_script(text)
+    blocks = [block for chapter in chapters for block in chapter["paragraphs"]]
+    assert len(blocks) >= 3
+    assert " ".join(blocks).split() == text.split()
+
+    # A short single paragraph that is long enough still gives two blocks.
+    one = imported.parse_script(" ".join(sentences * 2))
+    assert sum(len(chapter["paragraphs"]) for chapter in one) == 2
+
+    with pytest.raises(imported.ScriptImportError, match="has 9 words and needs at least 120"):
+        imported.parse_script("Only nine words here, which is far too short.")

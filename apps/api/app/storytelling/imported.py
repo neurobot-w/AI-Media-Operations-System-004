@@ -23,6 +23,12 @@ MAX_BLOCKS = 100
 EXTENSIONS = (".txt", ".md", ".markdown", ".docx")
 
 _WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9'’-]*")
+# Where one sentence may end: after . ! ? (or one of them and a closing quote), before a
+# capital, a digit or an opening quote. Titles such as "Mr." are joined back afterwards.
+_SENTENCE_END = re.compile(r"(?:(?<=[.!?])|(?<=[.!?][\"'’”)]))\s+(?=[\"'“‘(]?[A-Z0-9])")
+_TITLES = ("Mr.", "Mrs.", "Ms.", "Dr.", "St.", "Prof.", "Gen.", "Col.", "Sgt.", "Jr.", "Sr.")
+# A long paragraph is cut into blocks of about this many words, at sentence ends.
+BLOCK_WORDS = 90
 _HEADING_MARK = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$")
 _HEADING_WORD = re.compile(
     r"^\s*(chapter|part|section|act|intro|introduction|outro|conclusion|epilogue|prologue|"
@@ -31,12 +37,60 @@ _HEADING_WORD = re.compile(
 )
 _STOP = frozenset(
     [
-        "about", "after", "again", "also", "because", "been", "before", "being", "between",
-        "both", "could", "does", "during", "each", "from", "have", "having", "here", "into",
-        "just", "more", "most", "much", "only", "other", "over", "same", "should", "some",
-        "such", "than", "that", "their", "them", "then", "there", "these", "they", "this",
-        "those", "through", "under", "until", "very", "were", "what", "when", "where", "which",
-        "while", "will", "with", "would", "your",
+        "about",
+        "after",
+        "again",
+        "also",
+        "because",
+        "been",
+        "before",
+        "being",
+        "between",
+        "both",
+        "could",
+        "does",
+        "during",
+        "each",
+        "from",
+        "have",
+        "having",
+        "here",
+        "into",
+        "just",
+        "more",
+        "most",
+        "much",
+        "only",
+        "other",
+        "over",
+        "same",
+        "should",
+        "some",
+        "such",
+        "than",
+        "that",
+        "their",
+        "them",
+        "then",
+        "there",
+        "these",
+        "they",
+        "this",
+        "those",
+        "through",
+        "under",
+        "until",
+        "very",
+        "were",
+        "what",
+        "when",
+        "where",
+        "which",
+        "while",
+        "will",
+        "with",
+        "would",
+        "your",
     ]
 )
 _DOCX_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -63,9 +117,7 @@ def text_from_upload(filename: str, data: bytes) -> str:
         for paragraph in root.iter(f"{_DOCX_NS}p"):
             text = "".join(node.text or "" for node in paragraph.iter(f"{_DOCX_NS}t")).strip()
             style = paragraph.find(f"{_DOCX_NS}pPr/{_DOCX_NS}pStyle")
-            heading = style is not None and "heading" in (
-                style.get(f"{_DOCX_NS}val") or ""
-            ).lower()
+            heading = style is not None and "heading" in (style.get(f"{_DOCX_NS}val") or "").lower()
             if text:
                 lines.append(f"# {text}" if heading else text)
         return "\n\n".join(lines)
@@ -98,6 +150,36 @@ def _clean(paragraph: str) -> str:
     return re.sub(r"^(narrator|narration|voice ?over|v\.?o\.?)\s*[:\-–—]\s*", "", text, flags=re.I)
 
 
+def split_long(paragraph: str, *, size: int = BLOCK_WORDS) -> list[str]:
+    """Cut a long paragraph into blocks of about ``size`` words, never inside a sentence."""
+    if len(_WORD.findall(paragraph)) <= size * 1.5:
+        return [paragraph]
+    blocks: list[str] = []
+    current: list[str] = []
+    count = 0
+    sentences: list[str] = []
+    for piece in _SENTENCE_END.split(paragraph):
+        piece = piece.strip()
+        if not piece:
+            continue
+        if sentences and sentences[-1].endswith(_TITLES):
+            sentences[-1] = f"{sentences[-1]} {piece}"
+        else:
+            sentences.append(piece)
+    for sentence in sentences:
+        current.append(sentence)
+        count += len(_WORD.findall(sentence))
+        if count >= size:
+            blocks.append(" ".join(current))
+            current, count = [], 0
+    if current:
+        if blocks and count < size // 3:
+            blocks[-1] = f"{blocks[-1]} {' '.join(current)}"
+        else:
+            blocks.append(" ".join(current))
+    return blocks
+
+
 def parse_script(text: str) -> list[dict[str, Any]]:
     """Split the author's text into chapters of paragraphs, in the author's order."""
     text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
@@ -124,12 +206,23 @@ def parse_script(text: str) -> list[dict[str, Any]]:
             current["paragraphs"].append(body[:20000])
     if current["paragraphs"]:
         chapters.append(current)
+    for chapter in chapters:
+        # A script pasted as one long run of text has no paragraphs of its own;
+        # cut it at sentence ends so every block can be checked against the research.
+        chapter["paragraphs"] = [
+            block for paragraph in chapter["paragraphs"] for block in split_long(paragraph)
+        ]
     paragraphs = [item for chapter in chapters for item in chapter["paragraphs"]]
+    if len(paragraphs) == 1:
+        # One short run of text: two halves, still cut at a sentence end.
+        half = max(20, len(_WORD.findall(paragraphs[0])) // 2)
+        chapters[0]["paragraphs"] = split_long(paragraphs[0], size=half)
+        paragraphs = chapters[0]["paragraphs"]
     words = sum(len(_WORD.findall(item)) for item in paragraphs)
     if len(paragraphs) < MIN_PARAGRAPHS or words < MIN_WORDS:
         raise ScriptImportError(
-            f"The script is too short to review: it needs at least {MIN_PARAGRAPHS} paragraphs "
-            f"and {MIN_WORDS} words, separated by blank lines."
+            f"The script is too short to review: it has {words} words and needs at least "
+            f"{MIN_WORDS}."
         )
     if len(chapters) < 2:
         # No headings: cut the text into parts so every later stage has chapters to work on.

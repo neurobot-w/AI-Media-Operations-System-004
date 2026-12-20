@@ -1949,3 +1949,8 @@ a.mc-queue-item:hover { border-color: #5c4f35; transform: translateX(2px); }
 .script-mode-switch button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 8px 6px; border: 0; border-radius: 6px; background: none; color: #93a4a6; font-size: 9.5px; cursor: pointer; }
 .script-mode-switch button[aria-pressed="true"] { background: #17302f; color: #dff5ef; box-shadow: inset 0 0 0 1px #2f6d63; }
 .script-field textarea { width: 100%; min-height: 150px; resize: vertical; font-family: var(--mono); font-size: 9.5px; line-height: 1.55; }
+
+.clipper-clip-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.clipper-delete { display: inline-flex; align-items: center; gap: 5px; margin-top: 3px; padding: 6px 10px; border-radius: 7px; border: 1px solid rgba(248, 113, 113, 0.4); background: transparent; color: #fca5a5; font-size: 9px; cursor: pointer; }
+.clipper-delete:hover:not(:disabled) { background: rgba(248, 113, 113, 0.16); }
+.clipper-delete:disabled { opacity: 0.6; cursor: wait; }

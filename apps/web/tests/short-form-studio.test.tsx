@@ -65,6 +65,9 @@ function setupFetch() {
     if (url.includes("/shorts/runs/run-01")) {
       return response({ id: "run-01", status: "completed", error: null, progress: { done: 8, total: 8, stage: "Done" } });
     }
+    if (url.includes("/shorts/clips/clip-01") && init?.method === "DELETE") {
+      return response({ deleted: "clip-01" });
+    }
     if (url.includes("/shorts/projects/short-01/results")) {
       return response({ project_id: "short-01", config: {}, clips: [clip, { ...clip, clip_id: "clip-02", job_id: "job-02" }] });
     }
@@ -124,6 +127,16 @@ describe("Short-Form Studio", () => {
       "href",
       "/api/backend/api/v1/shorts/renders/job-01/output",
     );
+
+    vi.stubGlobal("confirm", () => true);
+    fireEvent.click(screen.getByRole("button", { name: "Delete clip 1" }));
+    await waitFor(() => expect(screen.getAllByTestId("finished-clip")).toHaveLength(1));
+    expect(
+      fetchMock.mock.calls.some(
+        ([url, init]) => String(url).includes("/shorts/clips/clip-01") && init?.method === "DELETE",
+      ),
+    ).toBe(true);
+    expect(screen.getByText("Clip deleted.")).toBeInTheDocument();
   }, 15000);
 
   it("will not start on a video that is still being prepared", async () => {
