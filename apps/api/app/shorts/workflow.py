@@ -1177,7 +1177,7 @@ def _render_edited(
         source_size=(width, height),
         has_audio=bool((source_probe.get("audio") or {}).get("codec")),
         work_dir=work_dir,
-        caption_style="bold_pop" if caption_style == "auto" else caption_style,
+        caption_style="story" if caption_style == "auto" else caption_style,
         title=platform_copy.title,
     )
     out_probe = processor.probe(final)
@@ -1191,7 +1191,7 @@ def _render_edited(
         mode=mode,
         video_path=final,
         cover_path=cover,
-        caption_files={"srt": str(work_dir / "captions.srt")},
+        caption_files={"srt": str(work_dir / "captions" / "captions.srt")},
         probe=out_probe,
         decode=decode,
         warnings=[] if mode != "preview" else ["preview render — not for platform upload"],

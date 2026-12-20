@@ -166,4 +166,46 @@ def test_a_short_is_rendered_upright_from_parts_of_a_wide_film(tmp_path: Path) -
     )
     assert '"width": 1080' in probe.stdout and '"height": 1920' in probe.stdout
     assert '"codec_type": "audio"' in probe.stdout
-    assert (tmp_path / "out" / "captions.srt").read_text().strip()
+    assert (tmp_path / "out" / "captions" / "captions.srt").read_text().strip()
+
+
+def test_story_captions_show_short_phrases_mid_frame_like_the_references(tmp_path: Path) -> None:
+    path = tmp_path / "s.ass"
+    words = [
+        "Why",
+        "does",
+        "nobody",
+        "smile",
+        "in",
+        "old",
+        "photos?",
+        "The",
+        "first",
+        "cameras",
+        "were",
+        "slow.",
+    ]
+    timed = [(word, i * 0.3, i * 0.3 + 0.28) for i, word in enumerate(words)]
+    title = pro_edit.headline("Why does nobody smile in old photos?", words=8)
+    pro_edit.write_ass(path, timed, style="story", title=title, length=6.0)
+    text = path.read_text()
+    events = [row for row in text.splitlines() if row.startswith("Dialogue: 0,")]
+    assert all(1 <= len(row.split(",,")[-1].split()) <= 3 for row in events)
+    style = next(row for row in text.splitlines() if row.startswith("Style: Word"))
+    assert int(style.split(",")[-2]) >= int(pro_edit.HEIGHT * 0.35)  # middle of the frame
+    title_style = next(row for row in text.splitlines() if row.startswith("Style: Title"))
+    assert title_style.split(",")[15] == "3"  # boxed headline
+    title_event = next(row for row in text.splitlines() if row.startswith("Dialogue: 1,"))
+    assert "\\c&H0000D4FF&}" in title_event  # last headline line in yellow
+
+
+def test_a_short_that_opens_on_a_question_uses_it_as_the_headline() -> None:
+    words = [
+        Word(w, i * 0.3, i * 0.3 + 0.25)
+        for i, w in enumerate(
+            ["So", "where", "does", "that", "money", "come", "from?", "Tickets", "first."]
+        )
+    ]
+    assert pro_edit.opening_question(words) == "So where does that money come from?"
+    plain = [Word(w, i * 0.3, i * 0.3 + 0.25) for i, w in enumerate(["Tickets", "first.", "Then?"])]
+    assert pro_edit.opening_question(plain) == ""

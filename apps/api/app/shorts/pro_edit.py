@@ -32,7 +32,9 @@ logger = logging.getLogger(__name__)
 WIDTH, HEIGHT, FPS = 1080, 1920, 30
 TRANSITION = 0.22
 TRANSITIONS = ("zoomin", "slideup", "smoothleft", "fadewhite")
-PIECE_SECONDS = 4.2  # a stretch longer than this is cut again
+# A stretch longer than this is cut again. The reference shorts change picture every
+# two to three seconds.
+PIECE_SECONDS = 3.0
 FONTS_DIR = Path(__file__).resolve().parent.parent / "assets" / "fonts"
 
 _WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9'’%$.,-]*")
@@ -631,12 +633,29 @@ def _ass_text(text: str) -> str:
 
 
 CAPTION_LOOKS = {
-    # name: (font size, colour of every word, colour of key words, boxed, words per card)
-    "bold_pop": (150, "&H00FFFFFF", "&H0000D4FF", False, 1),
-    "highlight": (150, "&H0000D4FF", "&H0000D4FF", False, 1),
-    "boxed": (124, "&H00FFFFFF", "&H0000D4FF", True, 1),
-    "minimal": (88, "&H00FFFFFF", "&H00FFFFFF", False, 3),
+    # name: (font size, colour of every word, colour of key words, boxed, words per card,
+    #        height of the caption above the bottom, as a share of the frame)
+    # "story" is the look of the reference shorts: a short phrase of two or three words
+    # in the middle of the frame, key words in yellow. It is what "auto" picks.
+    "story": (104, "&H00FFFFFF", "&H0000D4FF", False, 3, 0.38),
+    "bold_pop": (150, "&H00FFFFFF", "&H0000D4FF", False, 1, 0.25),
+    "highlight": (150, "&H0000D4FF", "&H0000D4FF", False, 1, 0.25),
+    "boxed": (124, "&H00FFFFFF", "&H0000D4FF", True, 1, 0.25),
+    "minimal": (88, "&H00FFFFFF", "&H00FFFFFF", False, 3, 0.25),
 }
+
+
+def opening_question(words: list[Word]) -> str:
+    """The first sentence of the short when it is a question; the reference shorts open on one."""
+    sentence: list[str] = []
+    for word in words:
+        sentence.append(word.text)
+        if word.text.rstrip("\"'’”)").endswith((".", "!", "?")):
+            break
+    text = " ".join(sentence).strip()
+    if text.endswith("?") and 3 <= len(sentence) <= 12:
+        return text
+    return ""
 
 
 def headline(text: str, *, words: int = 6) -> str:
@@ -659,8 +678,8 @@ def write_ass(
     title: str,
     length: float,
 ) -> None:
-    """One word at a time, low in the frame; the headline for the first seconds."""
-    size, colour, key, boxed, per_card = CAPTION_LOOKS.get(style, CAPTION_LOOKS["bold_pop"])
+    """Short caption cards timed to the voice; a boxed headline for the first seconds."""
+    size, colour, key, boxed, per_card, height = CAPTION_LOOKS.get(style, CAPTION_LOOKS["bold_pop"])
     font = "Anton" if (FONTS_DIR / "Anton-Regular.ttf").is_file() else "DejaVu Sans"
     border = "3" if boxed else "1"
     outline = "16" if boxed else "7"
@@ -678,21 +697,32 @@ def write_ass(
         "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
         "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
         f"Style: Word,{font},{size},{colour},&H000000FF,&H00000000,{back},0,0,0,0,100,100,1,0,"
-        f"{border},{outline},3,2,60,60,{int(HEIGHT * 0.25)},1",
-        f"Style: Title,{font},132,&H00FFFFFF,&H000000FF,&H00000000,&H64000000,0,0,0,0,100,100,1,0,"
-        "1,7,3,8,60,60,250,1",
+        f"{border},{outline},3,2,60,60,{int(HEIGHT * height)},1",
+        # The headline sits in black boxes, stacked, like the reference shorts' title cards.
+        f"Style: Title,{font},128,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,1,0,"
+        "3,14,0,8,60,60,330,1",
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
     if title:
+        if "\\N" in title:
+            # The last line of the headline in yellow, the punch of the question.
+            head, _, tail = title.rpartition("\\N")
+            title = f"{head}\\N{{\\c{key}&}}{tail}"
         lines.append(
             f"Dialogue: 1,{_ass_time(0.05)},{_ass_time(min(2.6, length))},Title,,0,0,0,,"
             "{\\fad(120,220)\\fscx85\\fscy85\\t(0,140,\\fscx100\\fscy100)}" + title
         )
     cards: list[tuple[list[str], float, float]] = []
-    for i in range(0, len(timed_words), per_card):
-        group = timed_words[i : i + per_card]
+    group: list[tuple[str, float, float]] = []
+    for item in timed_words:
+        group.append(item)
+        # A card never runs across the end of a sentence.
+        if len(group) >= per_card or item[0].rstrip("\"'’”)").endswith((".", "!", "?")):
+            cards.append(([w for w, _, _ in group], group[0][1], group[-1][2]))
+            group = []
+    if group:
         cards.append(([w for w, _, _ in group], group[0][1], group[-1][2]))
     first = True
     for k, (group, start, end) in enumerate(cards):
@@ -703,7 +733,7 @@ def write_ass(
         texts = []
         for word in group:
             clean = _ass_text(word.strip()).upper()
-            if per_card == 1 and is_key_word(word, first=first):
+            if is_key_word(word, first=first):
                 texts.append("{\\c" + key + "&}" + clean)
             else:
                 texts.append(clean)
@@ -830,7 +860,14 @@ def render_short(
                 timed.append((word.text, a, b))
     timed.sort(key=lambda item: item[1])
     ass = work_dir / "captions.ass"
-    write_ass(ass, timed, style=caption_style, title=headline(title), length=length)
+    question = opening_question(pieces[0].words) if pieces else ""
+    write_ass(
+        ass,
+        timed,
+        style=caption_style,
+        title=headline(question, words=8) if question else headline(title),
+        length=length,
+    )
     escaped = str(ass).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
     fonts = str(FONTS_DIR).replace(":", "\\:")
     graph.append(f"{current_v}subtitles='{escaped}':fontsdir='{fonts}',format=yuv420p[vout]")
@@ -882,7 +919,9 @@ def render_short(
         }
         for piece, start in zip(pieces, starts, strict=True)
     ]
-    (work_dir / "captions.srt").write_text(_srt(timed), encoding="utf-8")
+    # Same place as the one-cut renderer, so the caption download finds it either way.
+    (work_dir / "captions").mkdir(parents=True, exist_ok=True)
+    (work_dir / "captions" / "captions.srt").write_text(_srt(timed), encoding="utf-8")
     return final, length, edit
 
 

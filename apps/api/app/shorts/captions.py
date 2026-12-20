@@ -108,6 +108,13 @@ def write_caption_files(
 
 # Burn-in looks for vertical clips. Sizes are libass units on its 288-line canvas.
 CAPTION_STYLES: dict[str, dict[str, Any]] = {
+    "story": {
+        "label": "Story",
+        "about": "Two or three words mid-frame, key words in yellow, like the reference shorts.",
+        "font_size": 17, "primary_colour": "&H00FFFFFF", "outline_colour": "&H00000000",
+        "outline": 3, "shadow": 0, "border_style": 1, "words_per_cue": 3, "uppercase": True,
+        "position": 0.40,
+    },
     "bold_pop": {
         "label": "Bold pop",
         "about": "Two or three big white capitals at a time, heavy black outline.",
