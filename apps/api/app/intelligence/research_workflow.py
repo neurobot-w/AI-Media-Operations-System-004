@@ -10,12 +10,13 @@ from typing import Any, TypedDict, cast
 from urllib.parse import urlsplit
 
 from langgraph.graph import END, START, StateGraph
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 
 from app.connectors.base import ConnectorError
 from app.connectors.research import ResearchDocument, canonical_public_url, sha256_text
 from app.core.subject_terms import on_subject, search_queries, subject_terms
 from app.intelligence.research_agents import (
+    MIN_SCRIPT_CLAIMS,
     CitationFinding,
     ResearchAgentClaim,
     ResearchAgentContext,
@@ -482,9 +483,15 @@ class ResearchWorkflow:
         warnings = list(execution.warning_codes)
         if rejected:
             warnings.append("unverifiable_or_unsafe_model_citations_filtered")
-        if agent_name == "investigative_reporting" and accepted == 0 and not context.claims:
-            # No model claims (quota, outage or model processing off): lift exact fact
-            # sentences from the passages so the script has evidence to cite.
+        if (
+            agent_name == "investigative_reporting"
+            and await self._material_claim_count(dossier_id) < MIN_SCRIPT_CLAIMS
+        ):
+            # Too few model claims to write from (quota, outage, model processing off, or
+            # the one model call that ran found only a couple): lift exact fact sentences
+            # from the passages so the script has evidence to cite. The 2026-12-20
+            # murder-books dossier stopped at 2 claims from 40 sources because this used
+            # to run only when there were none at all.
             lifted = await self._rule_claims(dossier_id, context)
             if lifted:
                 accepted += lifted
@@ -689,6 +696,18 @@ class ResearchWorkflow:
                         ]
                     )
                 ),
+            )
+
+    async def _material_claim_count(self, dossier_id: uuid.UUID) -> int:
+        async with self.database.session_factory() as session:
+            return int(
+                await session.scalar(
+                    select(func.count(ResearchClaim.id)).where(
+                        ResearchClaim.dossier_id == dossier_id,
+                        ResearchClaim.is_material.is_(True),
+                    )
+                )
+                or 0
             )
 
     async def _rule_claims(self, dossier_id: uuid.UUID, context: ResearchAgentContext) -> int:

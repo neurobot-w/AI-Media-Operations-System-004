@@ -24,9 +24,21 @@ complete full whole entire mystery mysteries case cases file files documentary
 film video explained explain incredible amazing shocking strange weird insane
 crazy famous infamous notorious legendary ultimate rise fall new old modern
 ancient life lives day days year years time times out vs versus part chapter
-episode
+episode gripping thrilling chilling captivating fascinating compelling stunning
+unmissable unforgettable must-read must-see essential
 """
 GENERIC = frozenset(_GENERIC_WORDS.split())  # noqa: SIM905
+
+# Filler dropped from a title before it is used as a search query; genre words such as
+# "mystery" and a year stay, because "murder mystery books 2026" finds the books and
+# "murder book" finds the police term and a TV series.
+_QUERY_FILLER_WORDS = """
+a an the and or of in on at to for from by with into inside behind about that this
+these those its is was were are you your our we top best greatest ever most
+gripping thrilling chilling captivating fascinating compelling
+"""
+_QUERY_FILLER = frozenset(_QUERY_FILLER_WORDS.split())  # noqa: SIM905
+_YEAR = re.compile(r"^(1[5-9]\d\d|20\d\d)$")
 
 _WORD = re.compile(r"[a-z0-9][a-z0-9'\-]*")
 
@@ -84,6 +96,24 @@ def subject_share(texts: list[str], terms: list[str]) -> float:
     return sum(1 for text in texts if on_subject(text, terms)) / len(texts)
 
 
+def title_query(title: str) -> str:
+    """The title as a search query: list counts and filler dropped, genre and year kept.
+
+    "9 Murder Mystery Books From 2026" becomes "murder mystery books 2026".
+    """
+    kept = [
+        word
+        for word in re.findall(r"[a-z0-9][a-z0-9'\-]*", str(title or "").casefold())
+        if word not in _QUERY_FILLER and (not word.isdigit() or _YEAR.match(word))
+    ]
+    return " ".join(kept)
+
+
+def title_years(title: str) -> list[str]:
+    """Years named in a title ("2026"), which every query should keep."""
+    return [w for w in re.findall(r"\d+", str(title or "")) if _YEAR.match(w)]
+
+
 def search_queries(main_subject: str, title: str, extra: list[str], *, limit: int) -> list[str]:
     """Short search queries that name the subject, most specific first.
 
@@ -93,14 +123,19 @@ def search_queries(main_subject: str, title: str, extra: list[str], *, limit: in
     subject words so it cannot drift.
     """
     terms = subject_terms(main_subject, title)
+    years = title_years(title)
     queries: list[str] = []
 
     def add(query: str) -> None:
         query = " ".join(str(query or "").split()).strip(" ?.!,:;")
+        if query and years and not any(year in query for year in years):
+            # A film about the books of 2026 must not research every murder book ever.
+            query = f"{query} {years[0]}"
         if len(query) >= 3 and query.casefold() not in {q.casefold() for q in queries}:
             queries.append(query[:200])
 
     add(main_subject if len(words(main_subject)) <= 8 else " ".join(terms[:5]))
+    add(title_query(title))
     add(" ".join(t for t in subject_terms(title)) or title)
     add(" ".join(terms[:4]))
     anchor = " ".join(terms[:2])
