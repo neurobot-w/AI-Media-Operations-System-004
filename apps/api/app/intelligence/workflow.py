@@ -412,7 +412,9 @@ class DiscoveryWorkflow:
             str(item.get("source_url")) for item in manual_topics if item.get("source_url")
         }
         enabled_slugs = {row.slug for row in categories}
-        for lead in saved_leads:
+        # A run the user queued with a topic of their own looks into that topic only.
+        focused = bool(manual_topics or request_data.get("explicit_queries"))
+        for lead in [] if focused else saved_leads:
             if lead.original_url and lead.original_url in manual_urls:
                 continue
             # A lead belongs to the niche it was saved under. Leads saved before
@@ -563,8 +565,12 @@ class DiscoveryWorkflow:
         explicit = [str(item) for item in state.get("request_data", {}).get("explicit_queries", [])]
         niche_cfg = state.get("niche_config", {})
         preset = preset_for_active(niche_cfg.get("active_niche"), niche_cfg.get("niche_label"))
+        request_data = state.get("request_data", {})
+        focused = bool(request_data.get("manual_topics") or explicit)
         category_queries = self.trend_agent.plan_queries(
-            [
+            []
+            if focused
+            else [
                 category
                 for category in state.get("categories", [])
                 if category.get("category_type") == "subcategory" or not category.get("parent_slug")
@@ -753,10 +759,19 @@ class DiscoveryWorkflow:
         if social.enabled and request_data.get("include_social_signals", True):
             niche_cfg = state.get("niche_config", {})
             social_queries: list[str] = []
+            own_topics = [
+                str(item.get("title") or "")
+                for item in request_data.get("manual_topics") or []
+                if isinstance(item, dict)
+            ] + [str(item) for item in request_data.get("explicit_queries") or []]
+            own_topics = [" ".join(item.split()) for item in own_topics if item.strip()]
             label_query = keyword_query(str(niche_cfg.get("niche_label") or ""), limit=3)
-            if label_query:
+            if own_topics:
+                # The user's own topic: ask the platforms about it, not about the niche.
+                social_queries.extend(dict.fromkeys(item[:240] for item in own_topics[:3]))
+            elif label_query:
                 social_queries.append(label_query)
-            for category in state.get("categories", []):
+            for category in [] if own_topics else state.get("categories", []):
                 name = str(category.get("name") or "")
                 if ":" in name or category.get("parent_slug") is None:
                     continue

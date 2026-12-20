@@ -248,7 +248,14 @@ describe("Phase 2 intelligence console", () => {
   it("lists what the user queued under Queued discoveries", async () => {
     const fetchMock = setupFetch();
     render(<IntelligenceConsole section="opportunities" />);
-    fireEvent.click(await screen.findByRole("button", { name: /Queued discoveries/ }));
+    const queuedTab = await screen.findByRole("button", { name: /Queued discoveries/ });
+    // The main list leaves the user's own topics out; they live under Queued discoveries.
+    await waitFor(() => {
+      expect(
+        fetchMock.mock.calls.some(([url]) => String(url).includes("origin=discovered")),
+      ).toBe(true);
+    });
+    fireEvent.click(queuedTab);
 
     await waitFor(() => {
       expect(

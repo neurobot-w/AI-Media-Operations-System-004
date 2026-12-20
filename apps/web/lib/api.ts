@@ -249,7 +249,7 @@ export function listOpportunities(options: {
   categorySlug?: string;
   rankingEligibleOnly?: boolean;
   runId?: string;
-  origin?: "queued";
+  origin?: "queued" | "discovered";
 } = {}): Promise<OpportunityList> {
   return request(
     `/api/v1/intelligence/opportunities${queryString({
