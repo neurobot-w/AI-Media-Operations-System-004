@@ -68,6 +68,39 @@ def parse_channel_page(page: str) -> dict[str, str | None]:
     }
 
 
+_SCALE = {"": 1, "K": 1_000, "M": 1_000_000, "B": 1_000_000_000}
+
+
+def _count(text: str | None) -> int | None:
+    """ "397K subscribers" -> 397000; "81,717,439 views" -> 81717439."""
+    match = re.match(r"\s*([\d.,]+)\s*([KMB]?)", text or "", re.IGNORECASE)
+    if not match:
+        return None
+    digits, scale = match.group(1), match.group(2).upper()
+    try:
+        number = float(digits.replace(",", ""))
+    except ValueError:
+        return None
+    return int(round(number * _SCALE[scale]))
+
+
+def parse_channel_totals(page: str) -> dict[str, int | None]:
+    """The channel's own public totals, as YouTube prints them on its About page.
+
+    Subscribers are rounded by YouTube itself (397K); views and videos are exact.
+    """
+
+    def first(key: str) -> int | None:
+        found = re.search(rf'"{key}":"([^"]+)"', page)
+        return _count(found.group(1)) if found else None
+
+    return {
+        "subscriber_count": first("subscriberCountText"),
+        "view_count": first("viewCountText"),
+        "video_count": first("videoCountText"),
+    }
+
+
 def _int(value: str | None) -> int | None:
     try:
         return int(value) if value not in (None, "") else None
@@ -203,13 +236,24 @@ class YouTubePublicResearch:
         else:
             match = re.search(r"/channel/(UC[A-Za-z0-9_-]{20,30})", candidate)
             channel_id = match.group(1) if match else None
-        if channel_id is None or not channel_id:
-            info = parse_channel_page(await self._get(channel_page_url(candidate)))
-            channel_id = info.get("channel_id")
+        page = ""
+        if channel_id:
+            # The id is known; the About page still gives the name and the public totals.
+            try:
+                page = await self._get(f"https://www.youtube.com/channel/{channel_id}/about")
+            except ConnectorError:
+                page = ""
+        else:
+            about = channel_page_url(candidate).rstrip("/")
+            page = await self._get(about if about.endswith("/about") else f"{about}/about")
+        if page:
+            info = parse_channel_page(page)
+            channel_id = channel_id or info.get("channel_id")
         if not channel_id:
             raise _error(
                 "channel_not_found", "The channel id could not be read from its YouTube page."
             )
+        totals = parse_channel_totals(page) if page else {}
         return ChannelMetadata(
             channel_id=channel_id,
             channel_url=f"https://www.youtube.com/channel/{channel_id}",
@@ -217,6 +261,9 @@ class YouTubePublicResearch:
             description=info.get("description"),
             handle=info.get("handle"),
             thumbnail_url=info.get("thumbnail_url") or None,
+            subscriber_count=totals.get("subscriber_count"),
+            view_count=totals.get("view_count"),
+            video_count=totals.get("video_count"),
             metadata={"provider": PROVIDER},
         )
 

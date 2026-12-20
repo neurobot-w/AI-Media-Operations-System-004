@@ -1040,7 +1040,7 @@ function CompetitorObservatory() {
           <PanelHeading
             eyebrow="TRACKED CHANNELS"
             title="Competitor watchlist"
-            description="Only public channel and video fields returned by the official API are shown. Missing metrics stay unavailable."
+            description="Public numbers only: from the YouTube API when its key works, otherwise from the channel&apos;s public page and latest uploads. Subscribers are rounded by YouTube."
             action={<span className="activity-count">{competitors.data?.count ?? 0}</span>}
           />
           {competitors.loading && !competitors.data ? <LoadingRows /> : null}

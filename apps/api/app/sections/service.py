@@ -1427,6 +1427,31 @@ class SectionService:
             out["needs_rebuild"] = True
         return out
 
+    async def _story_source_pages(self, script_project_id: uuid.UUID | None) -> list[str]:
+        """The web pages this film was researched from, best-documented first."""
+        if script_project_id is None:
+            return []
+        from app.models import ResearchSource, ScriptProject
+
+        try:
+            async with self.database.session_factory() as session:
+                project = await session.get(ScriptProject, script_project_id)
+                if project is None:
+                    return []
+                rows = await session.scalars(
+                    select(ResearchSource.url)
+                    .where(
+                        ResearchSource.dossier_id == project.research_dossier_id,
+                        ResearchSource.url.is_not(None),
+                    )
+                    .limit(40)
+                )
+                urls = [str(url) for url in rows if url and str(url).startswith("http")]
+        except Exception:  # noqa: BLE001 - the archives still answer without the source list
+            logger.warning("story_source_pages_unavailable", exc_info=True)
+            return []
+        return list(dict.fromkeys(urls))
+
     async def _materials_for(
         self, production_id: uuid.UUID, needs: list[dict[str, Any]], fps: int
     ) -> tuple[dict[int, list[dict[str, Any]]], list[dict[str, Any]]]:
@@ -1784,9 +1809,11 @@ class SectionService:
             )  # fmt: skip
         else:
             try:
+                story_pages = await self._story_source_pages(production.script_project_id)
                 for number, need in enumerate(needs):
                     if need["sentence"] is None or not need["queries"]:
                         continue
+                    need["source_pages"] = story_pages
                     # The year stated so far, else the film's own era (a sentence with no
                     # date in a 2003 story is still in 2003, never an 18th-century portrait).
                     need["period_year"] = sourcing_period(

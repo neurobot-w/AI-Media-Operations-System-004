@@ -52,6 +52,21 @@ def _age_days(published_at: datetime | None, now: datetime) -> float | None:
     return max(0.0, (now - published).total_seconds() / 86400)
 
 
+_API_NOTES = {
+    "authentication": "YouTube API key was rejected",
+    "quota_exceeded": "YouTube API quota is used up for today",
+    "configured_quota_limit": "YouTube API daily limit reached",
+    "rate_limited": "YouTube API is rate limiting",
+    "not_configured": "No YouTube API key",
+}
+
+
+def _api_note(error: ConnectorError) -> str:
+    """Why the official API was skipped, in words; the numbers shown are still real."""
+    reason = _API_NOTES.get(error.category, f"YouTube API failed ({error.category})")
+    return f"{reason}. Showing the channel's public page and latest uploads instead."[:120]
+
+
 def _aware_iso(value: datetime | None) -> str | None:
     aware = _aware(value)
     return aware.isoformat() if aware is not None else None
@@ -367,16 +382,21 @@ class CompetitorService:
             channel.thumbnail_url = str(metadata.thumbnail_url) if metadata.thumbnail_url else None
             channel.connector_status = "basic_research" if basic else "available"
             if not basic:
-                # Basic research cannot see channel totals; keep the last measured ones.
                 channel.public_subscriber_count = (
                     None if metadata.hidden_subscriber_count else metadata.subscriber_count
                 )
                 channel.public_view_count = metadata.view_count
                 channel.public_video_count = metadata.video_count
+            else:
+                # Read from the channel's public page; keep the last number when one is missing.
+                if metadata.subscriber_count is not None:
+                    channel.public_subscriber_count = metadata.subscriber_count
+                if metadata.view_count is not None:
+                    channel.public_view_count = metadata.view_count
+                if metadata.video_count is not None:
+                    channel.public_video_count = metadata.video_count
             channel.last_refreshed_at = now
-            channel.last_refresh_error = (
-                f"api {api_error.category}; used basic research"[:120] if api_error else None
-            )
+            channel.last_refresh_error = _api_note(api_error) if api_error else None
             channel.api_metadata = {
                 "subscriber_count_hidden": metadata.hidden_subscriber_count,
                 "source": provider,

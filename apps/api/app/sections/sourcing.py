@@ -74,6 +74,7 @@ PROVIDER_NOTES: dict[str, str] = {
     "stocksnap": "not built: no public API",
     "iso_republic": "not built: no public API",
     "pexels": "not built (optional; needs PEXELS_API_KEY)",
+    "source_pages": "ready (pictures from the story's own research sources, credited)",
     "pinterest": "ready (credited web pictures)",
     "google_images": "needs GOOGLE_CSE_API_KEY and GOOGLE_CSE_ID",
     "youtube": "needs YOUTUBE_COOKIES (YouTube refuses server downloads without sign-in)",
@@ -430,26 +431,37 @@ class Sourcing:
         return rows
 
     async def _search_images(
-        self, query: str, skip: frozenset[str] | set[str] = frozenset()
+        self,
+        query: str,
+        skip: frozenset[str] | set[str] = frozenset(),
+        pages: list[str] | None = None,
     ) -> tuple[list[dict[str, Any]], list[str]]:
         async def one(name: str, connector: Any) -> tuple[str, list[ArchivalCandidate] | None]:
-            cached = self.cache.get((name, query))
+            # A source that reads the story's own research pages is asked with that list.
+            story = bool(getattr(connector, "wants_pages", False))
+            if story and not pages:
+                return name, []
+            key = (name, f"{query}|{hash(tuple(pages or ()))}" if story else query)
+            cached = self.cache.get(key)
             if cached and cached[0] > time.monotonic():
                 return name, cached[1]
             if self._cooling_down(name):
                 return name, None
             try:
-                found = await asyncio.wait_for(connector.search(query, limit=4), 25)
+                found = await asyncio.wait_for(
+                    connector.search(query, limit=4, pages=pages)
+                    if story
+                    else connector.search(query, limit=4),
+                    40 if story else 25,
+                )
             except Exception as exc:  # noqa: BLE001 - one source down must not stop the rest
                 self._failed(name, exc)
                 return name, None
             self._answered(name)
-            self.cache[(name, query)] = (time.monotonic() + CACHE_SECONDS, found)
+            self.cache[key] = (time.monotonic() + CACHE_SECONDS, found)
             return name, found
 
-        results = await asyncio.gather(
-            *(one(n, c) for n, c in self.image_sources if n not in skip)
-        )
+        results = await asyncio.gather(*(one(n, c) for n, c in self.image_sources if n not in skip))
         found: list[dict[str, Any]] = []
         down: list[str] = []
         for name, candidates in results:
@@ -563,7 +575,7 @@ class Sourcing:
         unavailable: set[str] = set()
         searches: list[dict[str, Any]] = []
         for query in need["queries"]:
-            images, down = await self._search_images(query, skip)
+            images, down = await self._search_images(query, skip, need.get("source_pages"))
             videos, vdown = (
                 await self._search_video(query) if need.get("wants_footage") else ([], [])
             )
@@ -633,9 +645,7 @@ class Sourcing:
                 and max(years) < int(period) - ERA_SLACK_YEARS
                 and candidate["provider"] != "user_upload"
             ):
-                reason = (
-                    f"The record is dated {max(years)}; it cannot show events of {period}."
-                )
+                reason = f"The record is dated {max(years)}; it cannot show events of {period}."
             if (
                 not reason
                 and need.get("identity_required")
@@ -906,11 +916,15 @@ def default_sourcing(settings: Any) -> Sourcing:
     video = FootageSearch(pixabay_api_key=settings.pixabay_api_key.get_secret_value())
     images = list(archive.connectors)
     clips = list(video.sources)
-    cookies = settings.youtube_cookies.get_secret_value() if hasattr(
-        settings, "youtube_cookies") else ""
+    cookies = (
+        settings.youtube_cookies.get_secret_value() if hasattr(settings, "youtube_cookies") else ""
+    )
     if getattr(settings, "web_sources_enabled", False):
         from app.visual import web_sources
+        from app.visual.source_pages import StorySourcePages
 
+        # First in line: the pages the story was researched from hold its real pictures.
+        images.insert(0, ("source_pages", StorySourcePages(timeout_seconds=timeout)))
         images.append(("pinterest", web_sources.PinterestImagesConnector(timeout)))
         key = settings.google_cse_api_key.get_secret_value()
         if key and settings.google_cse_id:
