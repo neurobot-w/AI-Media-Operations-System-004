@@ -30,6 +30,7 @@ from app.models import (
     CompetitorChannel,
     CompetitorVideo,
     DiscoveryRun,
+    DiscoverySignal,
     DocumentaryProposal,
     IntelligenceJob,
     IntelligenceSchedule,
@@ -37,6 +38,7 @@ from app.models import (
     NicheConfiguration,
     OpportunityScore,
     ProposalSource,
+    ResearchQuery,
     RunSource,
     ScoringConfiguration,
     SourceRegistry,
@@ -1334,6 +1336,41 @@ class IntelligenceService:
             )
         return SourceList(items=[_source_out(row) for row in rows], count=total)
 
+    async def _own_topics(self, session: Any) -> Any:
+        """Ids of the opportunities that came from what the user typed into a discovery.
+
+        A queued run also looks around the niche, so the run alone says nothing about
+        whose idea a topic was. A topic is the user's when one of its sources was found
+        by the lead or the search they entered.
+        """
+        runs = (
+            await session.execute(
+                select(DiscoveryRun.id, DiscoveryRun.request_data)
+                .where(DiscoveryRun.triggered_by.in_(QUEUED_TRIGGERS))
+                .order_by(DiscoveryRun.created_at.desc())
+                .limit(300)
+            )
+        ).all()
+        asked: set[str] = set()
+        for _, data in runs:
+            data = data or {}
+            for topic in data.get("manual_topics") or []:
+                if isinstance(topic, dict) and str(topic.get("title") or "").strip():
+                    asked.add(" ".join(str(topic["title"]).split()).casefold()[:240])
+            for query in data.get("explicit_queries") or []:
+                if str(query).strip():
+                    asked.add(" ".join(str(query).split()).casefold()[:240])
+        run_ids = [run_id for run_id, _ in runs]
+        theirs = ResearchQuery.provider == "manual"
+        if asked:
+            theirs = theirs | func.lower(ResearchQuery.query).in_(asked)
+        return (
+            select(CandidateSource.candidate_id)
+            .join(DiscoverySignal, DiscoverySignal.source_id == CandidateSource.source_id)
+            .join(ResearchQuery, ResearchQuery.id == DiscoverySignal.query_id)
+            .where(ResearchQuery.run_id.in_(run_ids), theirs)
+        )
+
     async def list_opportunities(
         self,
         *,
@@ -1349,10 +1386,14 @@ class IntelligenceService:
         async with self.database.session_factory() as session:
             active = await active_niche_slug(session)
         filters.append(TopicCandidate.run_id.in_(_niche_run_ids(active)))
-        queued_runs = select(DiscoveryRun.id).where(DiscoveryRun.triggered_by.in_(QUEUED_TRIGGERS))
+        async with self.database.session_factory() as session:
+            own = await self._own_topics(session)
         if origin == "queued":
-            # What the user asked for by hand; these used to be buried under the ranked list.
-            filters.append(TopicCandidate.run_id.in_(queued_runs))
+            # Only the topics the user typed in themselves, never what else a run turned up.
+            filters.append(TopicCandidate.id.in_(own))
+        elif origin == "discovered":
+            # The radar proper: what the system found. The user's own topics live apart.
+            filters.append(TopicCandidate.id.not_in(own))
         if run_id is not None:
             filters.append(TopicCandidate.run_id == run_id)
         if category_slug:
@@ -1419,14 +1460,18 @@ class IntelligenceService:
                 ).all()
             )
             candidate_ids = [candidate.id for candidate, _ in rows]
-            queued_ids = set(
-                (
-                    await session.scalars(
-                        queued_runs.where(
-                            DiscoveryRun.id.in_({candidate.run_id for candidate, _ in rows})
+            queued_ids = (
+                set(
+                    (
+                        await session.scalars(
+                            select(TopicCandidate.id).where(
+                                TopicCandidate.id.in_(candidate_ids), TopicCandidate.id.in_(own)
+                            )
                         )
-                    )
-                ).all()
+                    ).all()
+                )
+                if candidate_ids
+                else set()
             )
             proposals: dict[uuid.UUID, DocumentaryProposal] = {}
             if candidate_ids:
@@ -1443,7 +1488,7 @@ class IntelligenceService:
                 _opportunity_out(
                     candidate,
                     score,
-                    origin="queued" if candidate.run_id in queued_ids else "auto",
+                    origin="queued" if candidate.id in queued_ids else "auto",
                     proposal=proposals.get(candidate.id),
                 )
                 for candidate, score in rows

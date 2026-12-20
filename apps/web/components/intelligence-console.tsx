@@ -580,7 +580,7 @@ function OpportunityRadar() {
       limit: 50,
       categorySlug: categorySlug || undefined,
       rankingEligibleOnly: view === "all" && eligibleOnly,
-      origin: view === "queued" ? "queued" : undefined,
+      origin: view === "queued" ? "queued" : "discovered",
     }),
     [categorySlug, eligibleOnly, view],
   );
@@ -701,14 +701,14 @@ function OpportunityRadar() {
         <Panel>
           <PanelHeading
             eyebrow={view === "queued" ? "YOUR QUEUED DISCOVERIES" : "RANKED RESEARCH CANDIDATES"}
-            title={view === "queued" ? "Results of what you queued" : "Evidence-linked opportunities"}
+            title={view === "queued" ? "Topics you queued" : "Evidence-linked opportunities"}
             description={view === "queued"
-              ? "Everything found by the discoveries you queued yourself, newest first. Approve one to send it to research."
+              ? "Only the topics you asked the system to look into, newest first. Approve one to send it to research."
               : "Approve an opportunity to send it straight to research. Scores are decision support, not view forecasts."}
             action={(
               <div className="intel-filter-row">
                 <div aria-label="Which opportunities to show" className="radar-view-switch" role="group">
-                  <button aria-pressed={view === "all"} onClick={() => setView("all")} type="button">All opportunities</button>
+                  <button aria-pressed={view === "all"} onClick={() => setView("all")} type="button">Found by the system</button>
                   <button aria-pressed={view === "queued"} onClick={() => setView("queued")} type="button">
                     Queued discoveries{queuedRuns.length ? <span>{queuedRuns.length}</span> : null}
                   </button>

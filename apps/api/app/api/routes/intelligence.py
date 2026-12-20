@@ -373,7 +373,7 @@ async def list_opportunities(
     run_id: uuid.UUID | None = None,
     category_slug: str | None = Query(default=None, max_length=100),
     ranking_eligible_only: bool = False,
-    origin: Literal["queued"] | None = None,
+    origin: Literal["queued", "discovered"] | None = None,
 ) -> OpportunityList:
     return await _service(request).list_opportunities(
         limit=limit,

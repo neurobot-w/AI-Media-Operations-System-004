@@ -14,10 +14,14 @@ from typing import Any
 import pytest
 from app.core.config import get_settings
 from app.models import (
+    CandidateSource,
     DiscoveryRun,
+    DiscoverySignal,
     DocumentaryProposal,
     OpportunityScore,
+    ResearchQuery,
     ScriptVersion,
+    SourceRegistry,
     TopicCandidate,
     TopicCluster,
 )
@@ -30,7 +34,10 @@ from tests.test_storytelling import seed_ready_research_input
 # ------------------------------------------------------------------ the radar
 
 
-async def _seed_opportunity(app: Any, *, triggered_by: str, title: str, eligible: bool) -> str:
+async def _seed_opportunity(
+    app: Any, *, triggered_by: str, title: str, eligible: bool, own: bool | None = None
+) -> str:
+    own = triggered_by == "manual" if own is None else own
     run_id, cluster_id, candidate_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     async with app.state.database.session_factory() as session:
         session.add(
@@ -38,7 +45,7 @@ async def _seed_opportunity(app: Any, *, triggered_by: str, title: str, eligible
                 id=run_id,
                 status="completed",
                 triggered_by=triggered_by,
-                request_data={},
+                request_data={"manual_topics": [{"title": title}]} if own else {},
                 config_snapshot={},
                 stage_status={},
                 state_json={},
@@ -79,6 +86,41 @@ async def _seed_opportunity(app: Any, *, triggered_by: str, title: str, eligible
                 missing_data=[],
             )
         )
+        # What the run found: the user's own lead, or something the run turned up itself.
+        source_id, query_id = uuid.uuid4(), uuid.uuid4()
+        session.add(
+            SourceRegistry(
+                id=source_id,
+                title=title,
+                publisher="User-provided lead" if own else "Example News",
+                source_type="manual_lead" if own else "reputable_news",
+                platform="manual" if own else "web_search",
+                provider="manual" if own else "tavily",
+                is_manual=own,
+            )
+        )
+        session.add(
+            ResearchQuery(
+                id=query_id,
+                run_id=run_id,
+                query=title if own else "unsolved mysteries latest developments",
+                provider="manual" if own else "tavily",
+                status="succeeded",
+            )
+        )
+        await session.flush()
+        session.add(
+            DiscoverySignal(
+                run_id=run_id,
+                source_id=source_id,
+                query_id=query_id,
+                topic_text=title,
+                normalized_key=f"radar-signal-{candidate_id}",
+                signal_kind="manual_lead" if own else "web_search_result",
+                signal_data={},
+            )
+        )
+        session.add(CandidateSource(candidate_id=candidate_id, source_id=source_id))
         await session.commit()
     return str(candidate_id)
 
@@ -94,10 +136,26 @@ async def test_queued_discoveries_are_listed_and_approved_in_the_radar(
         app, triggered_by="manual", title="The Dyatlov Pass incident", eligible=False
     )
 
+    # A queued run also looks around; what it turned up by itself is not the user's topic.
+    byproduct = await _seed_opportunity(
+        app,
+        triggered_by="manual",
+        title="A headline the run happened to find",
+        eligible=True,
+        own=False,
+    )
+
     everything = await client.get("/api/v1/intelligence/opportunities", headers=admin_headers)
     assert everything.status_code == 200, everything.text
     origins = {item["id"]: item["origin"] for item in everything.json()["items"]}
-    assert origins == {auto: "auto", queued: "queued"}
+    assert origins == {auto: "auto", queued: "queued", byproduct: "auto"}
+
+    radar = await client.get(
+        "/api/v1/intelligence/opportunities?origin=discovered", headers=admin_headers
+    )
+    assert radar.status_code == 200, radar.text
+    assert {item["id"] for item in radar.json()["items"]} == {auto, byproduct}
+    assert radar.json()["count"] == 2
 
     mine = await client.get(
         "/api/v1/intelligence/opportunities?origin=queued", headers=admin_headers
@@ -243,9 +301,7 @@ async def test_an_uploaded_script_is_reviewed_and_approved_like_a_written_one(
     assert detail["project"]["status"] == "awaiting_final_approval", detail["project"]
     version = detail["active_version"]
     assert [item["title"] for item in version["chapters"]] == ["The record", "What it means"]
-    spoken = [
-        block["text"] for item in version["chapters"] for block in item["narration_blocks"]
-    ]
+    spoken = [block["text"] for item in version["chapters"] for block in item["narration_blocks"]]
     # The author's words are kept; the review reports, it does not rewrite.
     assert spoken[2].startswith("Here the author adds a thought of their own")
     assert len(spoken) == 4
@@ -326,11 +382,28 @@ async def test_an_uploaded_video_is_clipped_from_one_call(
     film = tmp_path / "talk.mp4"
     made = subprocess.run(  # noqa: S603, ASYNC221 - fixed arguments
         [
-            settings.video_ffmpeg_executable, "-v", "error", "-y",
-            "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=72",
-            "-f", "lavfi", "-i", "sine=frequency=330:duration=72",
-            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-shortest", str(film),
+            settings.video_ffmpeg_executable,
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=640x360:rate=30:duration=72",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=330:duration=72",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-shortest",
+            str(film),
         ],
         capture_output=True,
         check=False,
