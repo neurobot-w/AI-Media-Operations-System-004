@@ -28,5 +28,8 @@ transformers==5.27.1
 # Word timing for section narration and reference transcripts (app/sections/narration.py,
 # app/reference/analyzer.py). The base.en model is baked into the image at build time.
 faster-whisper==1.2.1
+# Shorts editor: finds faces so a short keeps the speaker in the middle of an upright frame
+# (app/shorts/pro_edit.py). Uses the face model that ships inside the wheel; no download.
+opencv-python-headless==4.12.0.88
 yt-dlp==2026.12.12
 deno==2.9.9

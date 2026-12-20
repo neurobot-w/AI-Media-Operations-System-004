@@ -7,7 +7,9 @@ storage paths and secrets are never echoed.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import shutil
 from datetime import UTC
 from pathlib import Path
 from typing import Any
@@ -1092,6 +1094,68 @@ async def make_clips(request: Request, body: ClipRequest) -> Response:
                 code="readiness_blocked",
             )
         return _err(exc)
+
+
+def _remove_clip_files(project_id: str, label: str) -> None:
+    """Remove a clip's render folder, and nothing outside the shorts storage."""
+    root = Path(get_settings().shorts_storage_root).resolve()
+    folder = (root / project_id / label).resolve()
+    if folder.is_relative_to(root / project_id) and folder != root / project_id:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+@router.delete("/clips/{clip_id}")
+async def delete_clip(request: Request, clip_id: str) -> Response:
+    """Delete a finished clip and its files, to make room for better ones."""
+    service = _service(request)
+    try:
+        cid = UUID(str(clip_id))
+    except ValueError:
+        return _err(ShortsWorkflowError("Clip not found.", status_code=404, code="not_found"))
+    async with service.session_factory() as session:
+        clip = await session.get(ShortClip, cid)
+        if clip is None:
+            return _err(ShortsWorkflowError("Clip not found.", status_code=404, code="not_found"))
+        jobs = (
+            await session.scalars(select(ShortRenderJob).where(ShortRenderJob.clip_id == cid))
+        ).all()
+        if any(job.status in {"queued", "running"} for job in jobs):
+            return _err(
+                ShortsWorkflowError(
+                    "This clip is still being made. Delete it when it has finished.",
+                    status_code=409,
+                    code="clip_busy",
+                )
+            )
+        label = clip.title
+        project_id = clip.short_project_id
+        reports = (
+            await session.scalars(select(ShortQaReport).where(ShortQaReport.clip_id == cid))
+        ).all()
+        for model in (
+            ShortQcFinding,
+            ShortCaptionSegment,
+            ShortClipAsset,
+            ShortApproval,
+            ShortRightsAssessment,
+            ShortRevision,
+        ):
+            for row in (await session.scalars(select(model).where(model.clip_id == cid))).all():
+                await session.delete(row)
+        for row in [*reports, *jobs]:
+            await session.delete(row)
+        for row in (
+            await session.scalars(
+                select(ShortPlatformVariant).where(ShortPlatformVariant.clip_id == cid)
+            )
+        ).all():
+            await session.delete(row)
+        await session.flush()
+        await session.delete(clip)
+        await session.commit()
+    if label:
+        await asyncio.to_thread(_remove_clip_files, str(project_id), label)
+    return _data({"deleted": str(cid)})
 
 
 @router.get("/projects/{project_id}/results")

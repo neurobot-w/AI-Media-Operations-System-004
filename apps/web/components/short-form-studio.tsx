@@ -1,10 +1,11 @@
 "use client";
 
-import { AlertTriangle, Check, Download, Film, LoaderCircle, RefreshCw, Scissors, Sparkles, UploadCloud } from "lucide-react";
+import { AlertTriangle, Check, Download, Film, LoaderCircle, RefreshCw, Scissors, Sparkles, Trash2, UploadCloud } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   clipFileUrl,
+  deleteClip,
   getClipResults,
   getShortsRun,
   listClipSources,
@@ -60,6 +61,7 @@ export default function ShortFormStudio() {
   const [run, setRun] = useState<{ projectId: string; videoId: string; runId: string; done: number; total: number; stage: string } | null>(null);
   const [made, setMade] = useState<{ videoId: string; clips: FinishedClip[] } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
 
   const loadSources = useCallback(
@@ -105,6 +107,21 @@ export default function ShortFormStudio() {
   const selected = (sources ?? []).find((row) => row.video_project_id === selectedId) ?? null;
   const selectedProject = selected?.short_project_id ?? null;
   const clips = made && made.videoId === selectedId ? made.clips : [];
+
+  async function removeClip(clip: FinishedClip) {
+    if (!window.confirm("Delete this clip? Its file is removed to free up space.")) return;
+    setDeletingId(clip.clip_id);
+    setError(null);
+    try {
+      await deleteClip(clip.clip_id);
+      setMade((current) => current ? { ...current, clips: current.clips.filter((item) => item.clip_id !== clip.clip_id) } : current);
+      setNotice("Clip deleted.");
+    } catch (reason) {
+      setError(message(reason));
+    } finally {
+      setDeletingId(null);
+    }
+  }
 
   // Show the clips already made from the chosen video.
   useEffect(() => {
@@ -346,7 +363,12 @@ export default function ShortFormStudio() {
                   <strong>Clip {index + 1}{clip.duration_seconds ? ` · ${clock(clip.duration_seconds)}` : ""}</strong>
                   <p>{clip.hook}</p>
                   {clip.review === "needs_correction" ? <small className="clipper-warn"><AlertTriangle size={11} />The system flagged this clip: watch it before posting.</small> : null}
-                  <a className="clipper-download" download={`clip-${index + 1}.mp4`} href={clipFileUrl(clip)}><Download size={13} />Download</a>
+                  <div className="clipper-clip-actions">
+                    <a className="clipper-download" download={`clip-${index + 1}.mp4`} href={clipFileUrl(clip)}><Download size={13} />Download</a>
+                    <button aria-label={`Delete clip ${index + 1}`} className="clipper-delete" disabled={deletingId === clip.clip_id} onClick={() => void removeClip(clip)} type="button">
+                      {deletingId === clip.clip_id ? <LoaderCircle className="spin" size={13} /> : <Trash2 size={13} />}Delete
+                    </button>
+                  </div>
                 </div>
               </article>
             ))}

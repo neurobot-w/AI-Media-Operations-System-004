@@ -54,8 +54,9 @@ from app.shorts.platforms import (
     build_platform_copy,
     validate_clip,
 )
+from app.shorts.pro_edit import Line, frame_pieces, lines_from_transcript, plan_parts, render_short
 from app.shorts.qa import assess
-from app.shorts.rendering import render_vertical
+from app.shorts.rendering import RenderOutcome, _write_package, render_vertical
 from app.shorts.story import Story, build_story
 from app.shorts.transcript import build_transcript
 from app.shorts.vertical import AdaptationPlan, classify, select_adaptation
@@ -713,6 +714,62 @@ class ShortsService:
         work_dir = (
             Path(self.settings.shorts_storage_root) / str(job.short_project_id) / label / mode
         )
+        config = (owner.config if owner else {}) or {}
+        lines: list[Line] = []
+        if config.get("edit_style") != "classic":
+            try:
+                lines = lines_from_transcript(
+                    await build_transcript(session, owner.video_project_id if owner else None)
+                )
+            except Exception as exc:  # noqa: BLE001 - fall back to the one-cut renderer
+                logging.getLogger(__name__).warning(
+                    "shorts_script_lines_unavailable", extra={"error": str(exc)}
+                )
+        if lines:
+            band = config.get("duration_band_seconds") or [15.0, 60.0]
+            try:
+                outcome = await asyncio.to_thread(
+                    _render_edited,
+                    self.processor,
+                    source_path=Path(source_path),
+                    lines=lines,
+                    window=window,
+                    min_seconds=float(band[0]),
+                    max_seconds=float(min(float(band[1]), self.settings.shorts_max_clip_seconds)),
+                    caption_style=str(config.get("caption_style") or "auto"),
+                    story=story,
+                    platform_copy=platform_copy,
+                    mode=mode,
+                    work_dir=work_dir,
+                )
+            except Exception as exc:  # noqa: BLE001 - the one-cut renderer still makes a clip
+                logging.getLogger(__name__).warning(
+                    "shorts_edited_render_failed", extra={"error": str(exc)[-500:]}
+                )
+                edited = None
+            else:
+                edited = outcome
+            if edited is not None:
+                clip = await session.scalar(
+                    select(ShortClip).where(
+                        ShortClip.short_project_id == job.short_project_id, ShortClip.title == label
+                    )
+                )
+                length = float((edited.probe.get("video") or {}).get("duration_seconds") or 0.0)
+                if clip is not None and length > 0:
+                    clip.duration_seconds = round(length, 2)
+                job.status = "completed"
+                job.completed_at = _utcnow()
+                job.progress = 1.0
+                job.error_code = None
+                job.error_message = None
+                job.result = {
+                    **(job.result or {}),
+                    "edit": edited.package.get("edit"),
+                    "video_path": str(edited.video_path),
+                }
+                await session.commit()
+                return edited.as_dict()
         # FFmpeg work runs off the event loop so the API keeps answering while it renders.
         outcome = await asyncio.to_thread(
             render_vertical,
@@ -1092,6 +1149,58 @@ def _content_type(kind: str) -> str:
     }.get(kind, "application/octet-stream")
 
 
+def _render_edited(
+    processor: FFmpegVideoProcessor,
+    *,
+    source_path: Path,
+    lines: list[Line],
+    window: tuple[float, float],
+    min_seconds: float,
+    max_seconds: float,
+    caption_style: str,
+    story: Story,
+    platform_copy: Any,
+    mode: str,
+    work_dir: Path,
+) -> RenderOutcome:
+    """Edit the short from the film's lines: cold open, the moment, a payoff; framed for a phone."""
+    ffmpeg = processor._require_ffmpeg()  # noqa: SLF001
+    source_probe = processor.probe(source_path)
+    video = source_probe.get("video") or {}
+    width, height = int(video.get("width") or 1920), int(video.get("height") or 1080)
+    pieces = plan_parts(lines, window, min_seconds=min_seconds, max_seconds=max_seconds)
+    frame_pieces(ffmpeg, source_path, pieces, source_ratio=width / max(1, height))
+    final, _length, edit = render_short(
+        ffmpeg,
+        source_path,
+        pieces,
+        source_size=(width, height),
+        has_audio=bool((source_probe.get("audio") or {}).get("codec")),
+        work_dir=work_dir,
+        caption_style="story" if caption_style == "auto" else caption_style,
+        title=platform_copy.title,
+    )
+    out_probe = processor.probe(final)
+    decode = processor.decode_check(final)
+    cover: Path | None
+    try:
+        cover = processor.extract_frame(final, 0.5, work_dir / "cover.png")
+    except Exception:  # noqa: BLE001 - a missing cover never blocks the video
+        cover = None
+    outcome = RenderOutcome(
+        mode=mode,
+        video_path=final,
+        cover_path=cover,
+        caption_files={"srt": str(work_dir / "captions" / "captions.srt")},
+        probe=out_probe,
+        decode=decode,
+        warnings=[] if mode != "preview" else ["preview render — not for platform upload"],
+    )
+    _write_package(outcome, story=story, platform_copy=platform_copy, work_dir=work_dir)
+    outcome.package["edit"] = edit
+    return outcome
+
+
 def _window_for_state(state: ShortsState, label: str) -> tuple[float, float]:
     window = ((state.get("windows") or {}).get(label)) if "windows" in state else None
     if not window:
@@ -1378,9 +1487,7 @@ async def node_rendering(state: ShortsState, *, ctx: GraphContext) -> ShortsStat
             )
             await session.commit()
             try:
-                outcome = await service.execute_render_job(
-                    session, job, state=state, context=ctx
-                )
+                outcome = await service.execute_render_job(session, job, state=state, context=ctx)
             except ShortsWorkflowError as exc:
                 if position == 0:
                     raise
@@ -1402,9 +1509,7 @@ async def _keep_clip_assets(
     session: Any, project: ShortFormProject, label: str, outcome: dict[str, Any]
 ) -> None:
     clip = await session.scalar(
-        select(ShortClip).where(
-            ShortClip.short_project_id == project.id, ShortClip.title == label
-        )
+        select(ShortClip).where(ShortClip.short_project_id == project.id, ShortClip.title == label)
     )
     if clip is None:
         return
