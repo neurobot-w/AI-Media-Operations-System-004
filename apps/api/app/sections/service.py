@@ -433,6 +433,14 @@ class SectionService:
                         "rewrite the script, or start again and tick “Produce it anyway”.",
                         409,
                     )
+                subject = scripts.subject_check(title, sentences)
+                if subject["off_subject"]:
+                    raise SectionError(
+                        f"This script does not match its title: {subject['reason']} Rewrite "
+                        "the script about the title's subject, or change the title to what the "
+                        "script is about.",
+                        409,
+                    )
                 if script_integrity.get("blocked") and not accept_unverified_script:
                     # The review film was written from an empty dossier: every block was
                     # unsupported and the names in it were invented. That is stopped here,

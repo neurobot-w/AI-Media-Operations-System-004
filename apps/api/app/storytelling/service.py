@@ -1586,6 +1586,21 @@ class DocumentaryScriptService:
                 f"{MIN_SCRIPT_CLAIMS}. Run the research again or add claims before writing.",
             )
         )
+        off_subject = next(
+            (
+                gate for gate in (readiness.get("gates") or [])
+                if isinstance(gate, dict)
+                and gate.get("key") == "about_the_subject" and gate.get("blocking")
+            ),
+            None,
+        )
+        conditions.append(
+            (
+                off_subject is None,
+                "The dossier is not about the film's subject: "
+                f"{(off_subject or {}).get('reason', '')}",
+            )
+        )
         missing = [reason for passed, reason in conditions if not passed]
         return {
             "status": "ready_for_script_development" if not missing else "blocked",

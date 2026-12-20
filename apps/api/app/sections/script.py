@@ -6,6 +6,7 @@ import re
 from typing import Any
 
 from app.core.spoken_text import spoken_text
+from app.core.subject_terms import on_subject, subject_terms
 
 _SENTENCE = re.compile(r"(?<=[.!?…])[\"'”’)]*\s+(?=[\"'“‘(]?[A-Z0-9])")
 _ABBREVIATIONS = re.compile(r"\b(Mr|Mrs|Ms|Dr|St|Gen|Col|Lt|Sgt|Prof|Jr|Sr|vs|No|U\.S|U\.K)\.$")
@@ -210,6 +211,28 @@ def length_check(sentences: list[dict[str, Any]], target_minutes: float | None) 
         else ""
     )
     return {"words": words, "seconds": seconds, "target_minutes": target, "short": short,
+            "reason": reason}
+
+
+def subject_check(title: str, sentences: list[dict[str, Any]]) -> dict[str, Any]:
+    """Whether the script is about what its title promises.
+
+    "Inside the World's Most Complex Heists" went to render with a script about
+    computer security: not one sentence said "heist". A film whose narration never
+    names its own subject is refused, and no override lets it through.
+    """
+    terms = subject_terms(title)
+    texts = [str(item.get("text", "")) for item in sentences]
+    hits = sum(1 for text in texts if on_subject(text, terms)) if terms else len(texts)
+    needed = 1 if len(texts) <= 10 else 2
+    off = bool(terms) and hits < needed
+    reason = (
+        f"the title is about {', '.join(terms[:4])}, and {hits} of {len(texts)} sentences "
+        "mention it."
+        if off
+        else ""
+    )
+    return {"terms": terms, "sentences_on_subject": hits, "off_subject": off,
             "reason": reason}
 
 
