@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from app.core.config import ProviderName, Settings
+from app.services.llm.anthropic_provider import AnthropicProvider
 from app.services.llm.base import LLMProvider
 from app.services.llm.errors import ErrorCategory, ProviderError
 from app.services.llm.gemini_provider import GeminiProvider
@@ -110,6 +111,12 @@ def build_provider_registry(settings: Settings) -> ProviderRegistry:
             model=settings.gemini_model,
             timeout_seconds=settings.llm_request_timeout,
             base_url=settings.gemini_base_url,
+        ),
+        "anthropic": AnthropicProvider(
+            api_key=settings.anthropic_api_key,
+            model=settings.anthropic_model,
+            timeout_seconds=settings.llm_request_timeout,
+            base_url=settings.anthropic_base_url,
         ),
     }
     return ProviderRegistry(

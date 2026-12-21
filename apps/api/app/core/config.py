@@ -8,8 +8,9 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-ProviderName = Literal["openai", "ollama", "gemini"]
-FallbackProviderName = Literal["openai", "ollama", "gemini", "none"]
+ProviderName = Literal["openai", "ollama", "gemini", "anthropic"]
+FallbackProviderName = Literal["openai", "ollama", "gemini", "anthropic", "none"]
+DirectorProviderName = Literal["auto", "anthropic", "gemini", "openai", "none"]
 AudioTTSProviderName = Literal["openai", "elevenlabs", "kokoro", "voicestudio", "pocket", "none"]
 AudioMediaProviderName = Literal["elevenlabs", "openverse", "earshot", "none"]
 EnvironmentName = Literal["development", "test", "staging", "production"]
@@ -61,6 +62,22 @@ class Settings(BaseSettings):
     gemini_api_key: SecretStr = Field(default_factory=lambda: SecretStr(""))
     gemini_model: str = ""
     gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
+
+    # Claude. Adding ANTHROPIC_API_KEY is enough: the model defaults to the current Sonnet,
+    # Claude becomes the first writer for scripts (the previous primary stays as backup,
+    # unless LLM_PREFER_ANTHROPIC=false) and the creative director starts planning shots.
+    anthropic_api_key: SecretStr = Field(default_factory=lambda: SecretStr(""))
+    anthropic_model: str = ""
+    anthropic_base_url: str = "https://api.anthropic.com/v1"
+    llm_prefer_anthropic: bool = True
+
+    # The creative director (app.sections.creative_director): a strong model plans camera
+    # moves, transitions, music mood and thumbnail lines; the rules plan stays underneath.
+    # "auto" uses Claude when its key is set, else Gemini when GEMINI_DIRECTOR_MODEL names
+    # a paid model (e.g. gemini-3-pro-preview), else the rules alone.
+    creative_director_provider: DirectorProviderName = "auto"
+    gemini_director_model: str = ""
+    creative_director_timeout_seconds: float = Field(default=90.0, gt=0, le=600)
 
     diagnostic_content_logging: bool = False
 
@@ -120,6 +137,10 @@ class Settings(BaseSettings):
     # The pace the built-in narrator actually speaks at (George measures about 178
     # words a minute before pauses). At the old 150 a twelve-minute script ran ten.
     script_words_per_minute: int = Field(default=170, ge=80, le=220)
+    # Extra sites (any links, even cut short) the research searches first and the film
+    # credits; added to app.core.source_sites.PREFERRED_SITES.
+    story_source_sites: str = ""
+    story_source_sites_enabled: bool = True
     # Words written beyond the bare target so the film lands on or just over the
     # requested length, never under it.
     script_length_margin: float = Field(default=1.05, ge=1.0, le=1.25)
@@ -479,6 +500,21 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "ADMIN_API_TOKEN must contain at least 32 characters in production"
                 )
+        if (
+            self.llm_prefer_anthropic
+            and self.anthropic_api_key.get_secret_value().strip()
+            and self.llm_primary_provider != "anthropic"
+        ):
+            # A Claude key switches Claude on as the first writer; the old primary becomes
+            # the backup when that slot is free.
+            previous = self.llm_primary_provider
+            self.llm_primary_provider = "anthropic"
+            if self.llm_secondary_provider in {"none", "anthropic"}:
+                self.llm_secondary_provider = previous
+            if self.llm_fallback_provider == "anthropic":
+                self.llm_fallback_provider = "none"
+            if self.llm_fallback_provider == self.llm_secondary_provider:
+                self.llm_fallback_provider = "none"
         chain = [self.llm_primary_provider]
         if self.llm_secondary_provider != "none":
             chain.append(self.llm_secondary_provider)

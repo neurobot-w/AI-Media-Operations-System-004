@@ -562,8 +562,10 @@ def wikipedia_passages(
 class ExistingSearchResearchConnector:
     name = "existing_search"
 
-    def __init__(self, provider: SearchProvider | None) -> None:
+    def __init__(self, provider: SearchProvider | None, preferred: list[str] | None = None) -> None:
         self.provider = provider
+        # Our source sites ("newyorker.com"): searched first, on top of the open web.
+        self.preferred = list(preferred or [])
 
     @property
     def configured(self) -> bool:
@@ -572,9 +574,28 @@ class ExistingSearchResearchConnector:
     async def search(self, query: str, *, max_results: int) -> list[ResearchDocument]:
         if self.provider is None or not self.provider.configured:
             return []
-        results = await self.provider.search(
-            SearchRequest(query=query[:500], max_results=max(1, min(max_results, 20)))
-        )
+        results = []
+        if self.preferred:
+            try:
+                results = await self.provider.search(
+                    SearchRequest(
+                        query=query[:500],
+                        max_results=max(1, min(max_results, 5)),
+                        include_domains=self.preferred,
+                    )
+                )
+            except ConnectorError as exc:
+                if exc.category in {"authentication", "not_configured"}:
+                    raise
+                results = []
+        seen = {str(result.url) for result in results}
+        results += [
+            result
+            for result in await self.provider.search(
+                SearchRequest(query=query[:500], max_results=max(1, min(max_results, 20)))
+            )
+            if str(result.url) not in seen
+        ]
         return [
             ResearchDocument(
                 title=result.title,
@@ -628,7 +649,14 @@ class ResearchConnectorRegistry:
             usage_recorder=usage_recorder,
             transport=transport(),
         )
-        self.search_provider = ExistingSearchResearchConnector(existing_search)
+        from app.core.source_sites import preferred_hosts
+
+        self.search_provider = ExistingSearchResearchConnector(
+            existing_search,
+            preferred_hosts(settings.story_source_sites)
+            if settings.story_source_sites_enabled
+            else [],
+        )
 
     def get(self, name: str) -> ExistingSearchResearchConnector | ResearchSearchProvider | None:
         if name == "existing_search":

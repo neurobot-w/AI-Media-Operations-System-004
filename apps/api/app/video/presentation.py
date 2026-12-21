@@ -751,6 +751,7 @@ def build_kit(
     chapters: list[dict[str, Any]] | None = None,
     sources: list[str] | None = None,
     genre: str | None = None,
+    headlines: list[str] | None = None,
 ) -> dict[str, Any]:
     """Everything offered after the edit: six thumbnails (as PNG bytes) and the captions.
 
@@ -765,6 +766,16 @@ def build_kit(
 
     captions = caption_options(title, script, chapters, duration)
     heads = captions["thumbnail_text"]
+    if headlines:
+        # Lines written by the director model (Claude or a paid Gemini) lead.
+        theirs = [
+            {"text": line, "accent": max(line.split(), key=len).strip(".,!?").upper()}
+            for line in headlines
+            if line.strip()
+        ]
+        known = {h["text"] for h in theirs}
+        heads = [*theirs, *(h for h in heads if h["text"] not in known)]
+        captions["thumbnail_text"] = heads
     frames = source_frames(sources or [], count=6)
     if len(frames) < 3 and video_path:
         frames += candidate_frames(video_path, duration, 3 - len(frames))
