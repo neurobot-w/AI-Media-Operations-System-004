@@ -244,7 +244,10 @@ async def test_section_is_frame_accurate_and_waits_for_a_person(
     assets = await service.assets(first["id"] and production["id"])
     chosen = [a for a in assets if a["selected"]]
     refused = [a for a in assets if a["rights_status"] == "cc_by_nc"]
-    assert chosen and all(a["sha256"] and a["licence_name"] and a["source_url"] for a in chosen)
+    # Graphics we render ourselves are owned and have no source page.
+    sourced = [a for a in chosen if a["rights_status"] != "owned"]
+    assert sourced and all(a["sha256"] and a["licence_name"] for a in chosen)
+    assert all(a["source_url"] for a in sourced)
     assert all(a["commercial_use"] == "allowed" for a in chosen)
     assert refused and all(not a["selected"] and a["rejected_reason"] for a in refused)
 

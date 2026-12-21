@@ -127,7 +127,11 @@ async def test_approve_anyway_after_failure_with_no_narration_writes_and_approve
     approved = await client.post(
         f"/api/v1/scripts/projects/{project_id}/approve",
         headers={**admin_headers, "Idempotency-Key": f"fb-final-{project_id}"},
-        json={"note": "Proceed anyway."},
+        json={
+            "note": "Proceed anyway.",
+            "override": True,
+            "override_reason": "Proceed anyway with the fallback draft.",
+        },
     )
     assert approved.status_code == 202, approved.text
     assert approved.json()["project"]["status"] == "approved"

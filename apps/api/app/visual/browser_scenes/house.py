@@ -293,7 +293,7 @@ def timeline(*, text: str, years: list[str], label: str, ghost: str, accent: Any
     low, high = int(min(years)), int(max(years))
     span = max(1, high - low)
     marks = "".join(
-        f"<div class='mark' style='left:{120 + round(1560 * (int(y) - low) / span)}px'>"
+        f"<div class='mark' style='left:{220 + round(1380 * (int(y) - low) / span)}px'>"
         f"<i></i><b>{esc(y)}</b></div>"
         for y in years
     )
@@ -305,7 +305,7 @@ def timeline(*, text: str, years: list[str], label: str, ghost: str, accent: Any
     css = (
         ".line{position:absolute;left:120px;top:320px;width:1400px;font:400 46px/1.34 'Inter';"
         "letter-spacing:-.3px;color:#f4f4f2;max-height:250px;overflow:hidden}"
-        ".axis,.run{position:absolute;left:120px;top:690px;width:1560px;height:1px;"
+        ".axis,.run{position:absolute;left:220px;top:690px;width:1380px;height:1px;"
         "background:#44444c;transform-origin:0 50%}"
         ".run{height:3px;top:689px;background:var(--accent)}"
         ".mark{position:absolute;top:660px;width:0}"

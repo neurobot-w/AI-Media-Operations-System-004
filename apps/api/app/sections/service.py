@@ -2055,7 +2055,9 @@ class SectionService:
             if seconds < 3.0:
                 continue
             target = folder / f"scene-{number + 1:02d}-{choice[0]}.mp4"
+            # Asked to replace the pictures, the graphic is redrawn with the next camera.
             shot_number = int(memory.get("scene_count") or 0) + 1
+            shot_number += int(bool(directives.get("replace_assets")))
             try:
                 record = await browser_shots.make(
                     text=sentence, planned=choice,

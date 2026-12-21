@@ -619,8 +619,10 @@ export function cancelScriptProject(projectId: string): Promise<ScriptActionResu
   return mutate(`/api/v1/scripts/projects/${encodeURIComponent(projectId)}/cancel`, "POST");
 }
 
-export function approveScriptProject(projectId: string, note: string): Promise<ScriptActionResult> {
-  return mutate(`/api/v1/scripts/projects/${encodeURIComponent(projectId)}/approve`, "POST", { note });
+export function approveScriptProject(projectId: string, note: string, overrideReason = ""): Promise<ScriptActionResult> {
+  // An override is sent only with a written reason: the editorial engine did not approve the script.
+  const body = overrideReason ? { note, override: true, override_reason: overrideReason } : { note };
+  return mutate(`/api/v1/scripts/projects/${encodeURIComponent(projectId)}/approve`, "POST", body);
 }
 
 export function requestScriptChanges(projectId: string, note: string): Promise<ScriptActionResult> {

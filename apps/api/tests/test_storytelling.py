@@ -468,9 +468,18 @@ async def test_script_studio_runs_from_human_story_approval_to_immutable_final_v
     )
     assert detail_response.status_code == 200, detail_response.text
     detail = detail_response.json()
-    assert detail["project"]["status"] == "awaiting_final_approval"
+    # The two-paragraph fixture script is far too thin to earn editorial approval.
+    assert detail["project"]["status"] == "requires_correction"
     active_version = detail["active_version"]
     assert active_version["version_number"] == 2
+    quality = (
+        await client.get(f"/api/v1/scripts/projects/{project_id}/quality", headers=admin_headers)
+    ).json()
+    assert quality["assessed"] and not quality["approved"]
+    assert quality["status"] == "NOT APPROVED — EDITORIAL REVIEW REQUIRED"
+    assert len(quality["quality"]["categories"]) == 10
+    assert quality["quality"]["revision_cycles"] <= 3
+    assert quality["quality"]["checklist"]
     assert active_version["word_count"] >= 50
     assert len(active_version["chapters"]) == 2
     assert all(chapter["narration_blocks"] for chapter in active_version["chapters"])
@@ -498,10 +507,29 @@ async def test_script_studio_runs_from_human_story_approval_to_immutable_final_v
         "not certification of historical truth" in export.json()["content"]["integrity_disclaimer"]
     )
 
+    # Production receives only approved scripts: an unapproved one is refused...
+    refused = await client.post(
+        f"/api/v1/scripts/projects/{project_id}/approve",
+        headers={**admin_headers, "Idempotency-Key": "phase4-final-approval-refused"},
+        json={"note": "Human editorial review complete."},
+    )
+    assert refused.status_code == 409, refused.text
+    assert "NOT APPROVED" in refused.text
+    no_reason = await client.post(
+        f"/api/v1/scripts/projects/{project_id}/approve",
+        headers={**admin_headers, "Idempotency-Key": "phase4-final-approval-no-reason"},
+        json={"note": "Human editorial review complete.", "override": True},
+    )
+    assert no_reason.status_code == 409, no_reason.text
+    # ...unless a person overrides it, in writing.
     final_approval = await client.post(
         f"/api/v1/scripts/projects/{project_id}/approve",
         headers={**admin_headers, "Idempotency-Key": "phase4-final-approval"},
-        json={"note": "Human editorial review complete."},
+        json={
+            "note": "Human editorial review complete.",
+            "override": True,
+            "override_reason": "Fixture script approved for the pipeline test.",
+        },
     )
     assert final_approval.status_code == 202, final_approval.text
     assert final_approval.json()["project"]["status"] == "approved"
