@@ -37,6 +37,7 @@ from app.core.config import Settings  # noqa: E402
 from app.reference import captions  # noqa: E402
 from app.reference.qc import style_report  # noqa: E402
 from app.visual import origins  # noqa: E402
+from app.visual.browser_scenes import board as browser_board  # noqa: E402
 from app.visual.browser_scenes import film as browser_film  # noqa: E402
 from app.visual.browser_scenes import shots as browser_shots  # noqa: E402
 from app.visual.connectors import WikimediaCommonsVisualConnector  # noqa: E402
@@ -46,6 +47,7 @@ from app.visual.look import Look  # noqa: E402
 PROFILE = ROOT / "app" / "reference" / "data" / "originsdocus-reference.yaml"
 TITLE = "Krakatoa"
 VOICE = "george"
+THEME = ""  # set in main from the script
 
 # Original narration. Figures are the commonly cited ones (Royal Society report, 1888;
 # Simkin & Fiske, 1983).
@@ -179,7 +181,14 @@ async def main() -> None:  # noqa: PLR0915
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", default=str(ROOT / ".data" / "demo"))
     parser.add_argument("--no-pictures", action="store_true")
+    parser.add_argument("--theme", default="auto", help="navy, paper, noir, auto or none")
     args = parser.parse_args()
+    global THEME
+    THEME = (
+        browser_board.theme_for(" ".join([TITLE, *(c["text"] for c in CHAPTERS)]))
+        if args.theme == "auto"
+        else "" if args.theme == "none" else args.theme
+    )
     out = Path(args.out)
     (out / "pictures").mkdir(parents=True, exist_ok=True)
     (out / "scenes").mkdir(exist_ok=True)
@@ -231,7 +240,8 @@ async def main() -> None:  # noqa: PLR0915
         clips: list[dict[str, Any]] = []
         last_kind = ""
         for at, (sentence, length) in enumerate(zip(sentences, lengths, strict=True)):
-            if not browser_shots.available() or len(clips) >= 3 or length + 0.35 < 3.0:
+            # On the story board the drawn beats share one camera, so no separate shots.
+            if THEME or not browser_shots.available() or len(clips) >= 3 or length + 0.35 < 3.0:
                 continue
             choice = browser_shots.wants(sentence, subject=TITLE, avoid=last_kind)
             if not choice:
@@ -273,7 +283,7 @@ async def main() -> None:  # noqa: PLR0915
         # as browser motion graphics, the camera carrying from shot to shot.
         drawn = await browser_film.restyle(
             beats, folder=out / "film", label=chapter["title"], accent=tuple(look.accent),
-            start_number=film_shots,
+            start_number=film_shots, theme=THEME or None,
         )
         film_shots += len(beats)
         print(f"  drawn in the browser: {', '.join(drawn['drawn']) or 'none'}")

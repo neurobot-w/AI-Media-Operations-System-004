@@ -160,6 +160,10 @@ def _bed(
     return loop[index]
 
 
+# Half-width, in seconds, of the near-silence the music takes before a new cue.
+BREATH = 0.7
+
+
 def music_stem(
     spans: list[dict[str, Any]],
     speech: list[tuple[float, float]],
@@ -225,6 +229,13 @@ def music_stem(
         duck[max(i, 0) : max(min(j, count), 0)] = sfx.BED_DUCKED
     size = int(0.35 * rate)
     duck = np.convolve(duck, np.ones(size, dtype=np.float32) / size, mode="same")
+    # A breath before each turn: the music falls almost silent for a moment before the
+    # next cue enters, so the change lands as a decision rather than a crossfade.
+    for span in spans[1:]:
+        turn = float(span["start"])
+        if a - 2.0 < turn < end + PAD + 2.0:
+            depth = np.clip(1.0 - np.abs(t - (turn - 0.25)) / BREATH, 0.0, 1.0)
+            duck *= (1.0 - 0.88 * np.sqrt(depth)).astype(np.float32)
     out *= duck * sfx.BED_GAIN * 10 ** (float(directives.get("music_gain_db", 0.0)) / 20)
     if film_end is not None:
         out *= np.clip((film_end - t) / 2.5, 0.0, 1.0).astype(np.float32)
@@ -268,8 +279,12 @@ def select_events(
     def shot_of(t: float) -> int:
         return max((i for i, s in enumerate(starts) if s <= t + 0.01), default=0)
 
-    last_sweep_shot = -5
+    last_sweep_shot, last_sweep_at = -5, -99.0
     sweeps = 0
+    # A travelling camera earns a sweep on most of its flights; cuts between unrelated
+    # shots still get two at most.
+    flights = sum(1 for e in events if e.get("flight"))
+    limit = max(2, min(flights, len(shots) // 2 + 1))
     for event in sorted(events, key=lambda e: float(e["t"])):
         name, t = str(event["sfx"]), float(event["t"])
         shot = shot_of(t)
@@ -287,12 +302,14 @@ def select_events(
         elif name in {"whoosh", "swell"}:
             if mode == "fewer":
                 reason = "Reviewer asked for fewer effects: transition sweeps removed."
-            elif shot - last_sweep_shot < 2:
+            elif shot - last_sweep_shot < 2 and not (
+                event.get("flight") and t - last_sweep_at >= 3.5
+            ):
                 reason = "A sweep on consecutive cuts reads as a habit, not a choice."
-            elif sweeps >= 2:
-                reason = "Two transition sweeps per section is the limit."
+            elif sweeps >= limit:
+                reason = f"{limit} transition sweeps per section is the limit."
             else:
-                last_sweep_shot, sweeps = shot, sweeps + 1
+                last_sweep_shot, last_sweep_at, sweeps = shot, t, sweeps + 1
         if reason:
             dropped.append({**row, "reason": reason})
         else:

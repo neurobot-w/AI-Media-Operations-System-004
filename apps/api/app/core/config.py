@@ -88,6 +88,9 @@ class Settings(BaseSettings):
     # browser in the motion-graphic style (maps, globes and real footage keep their own
     # renderers). Off, the Origins renderer draws them as before.
     browser_film_look: bool = True
+    # With the film look on, consecutive drawn beats share one continuous story board
+    # (navy, paper or noir, picked from the script) that a single camera travels over.
+    browser_board: bool = True
     # A local model (Qwen through Ollama) directs the cut when no paid model is set. It
     # is slow on CPU and cannot see frames, so it writes shots only when this is on.
     local_model_writes_scenes: bool = False

@@ -9,6 +9,12 @@ draws it, so a section is never lost to this pass.
 The camera carries from shot to shot: each move starts the way the last one ended
 (a push is answered by a pull, a drift left by a drift right), so consecutive shots
 read as one travelling camera rather than unrelated moves.
+
+With a board theme, consecutive drawable beats become one passage on a continuous story
+board (``board.py``): a single camera travels from card to card, so the passage is
+rendered once and cut into each beat's slice, and each beat carries the sound cues of
+what happens in it (a sweep for every flight, paper as a card lands, a ticker under a
+count).
 """
 
 # ruff: noqa: E501, ASYNC240
@@ -22,12 +28,12 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from app.visual.browser_scenes import browser, house
+from app.visual.browser_scenes import board, browser, house
 from app.visual.browser_scenes.house import _camera, _frame, _scene, _words, esc
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["DRAWN", "next_camera", "restyle", "restyle_sync", "scene_for"]
+__all__ = ["DRAWN", "next_camera", "plan_board", "restyle", "restyle_sync", "scene_for"]
 
 # Origins beat kinds this pass draws in the browser.
 DRAWN = frozenset({
@@ -275,27 +281,127 @@ async def _render_one(scene: dict[str, Any], pictures: dict[str, str], seconds: 
     return output
 
 
+def _label(labels: list[str] | None, index: int, fallback: str) -> str:
+    return (labels[index] if labels and index < len(labels) else "") or fallback
+
+
+def plan_board(beats: list[dict[str, Any]], *, theme: str, accent: Any,
+               labels: list[str] | None = None, label: str = "") -> list[dict[str, Any]]:  # fmt: skip
+    """Group the drawable beats into board passages and give every beat in a passage its
+    sound cues; inside a passage the cut is the camera's own flight, so the beats after
+    the first are joined by a plain cut. Deterministic: planning the same beats twice
+    gives the same passages, so the sound can be designed before the picture exists."""
+    indices = [
+        i for i, beat in enumerate(beats)
+        if str(beat.get("kind") or "") in DRAWN and str(beat.get("kind")) != "chapter"
+        and float(beat.get("seconds") or 0) >= 0.6
+    ]  # fmt: skip
+    passages: list[dict[str, Any]] = []
+    for run in board.plan_run(beats, indices):
+        order = [i for i, _ in run]
+        seconds = [float(beats[i]["seconds"]) for i in order]
+        crumb = _label(labels, order[0], label)
+        scene, pictures, cues = board.scene([e for _, e in run], seconds, theme=theme,
+                                            accent=accent, crumb=crumb)  # fmt: skip
+        for n, i in enumerate(order):
+            beats[i]["sfx_events"] = cues[n]
+            if n:
+                beats[i]["transition"] = "cut"
+                beats[i].pop("transition_seconds", None)
+        passages.append({"indices": order, "seconds": seconds, "scene": scene,
+                         "pictures": pictures, "kinds": [e.kind for _, e in run]})  # fmt: skip
+    return passages
+
+
+async def _render_passage(passage: dict[str, Any], folder: Path, fps: int, parts: int) -> list[Path]:
+    """One passage rendered once, then cut into a clip per beat (frame-exact, so the
+    camera never jumps where one beat hands over to the next)."""
+    seconds = passage["seconds"]
+    key = hashlib.sha256(
+        json.dumps([passage["scene"], sorted(passage["pictures"].items()),
+                    [round(s, 3) for s in seconds], fps], sort_keys=True).encode()  # fmt: skip
+    ).hexdigest()[:16]
+    whole = folder / f"board-{key}.mp4"
+    if not whole.is_file():
+        await browser.render_parallel(passage["scene"], seconds=sum(seconds), folder=folder / f"board-{key}",
+                                      output=whole, pictures=passage["pictures"], fps=fps, parts=parts)  # fmt: skip
+    clips: list[Path] = []
+    total = 0.0
+    for n, length in enumerate(seconds):
+        first, last = round(total * fps), round((total + length) * fps)
+        total += length
+        clip = folder / f"board-{key}-{n}.mp4"
+        if not clip.is_file():
+            job = await asyncio.create_subprocess_exec(
+                "ffmpeg", "-loglevel", "error", "-y", "-i", str(whole),
+                "-vf", f"trim=start_frame={first}:end_frame={max(last, first + 1)},setpts=PTS-STARTPTS",
+                "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p",
+                str(clip), stderr=asyncio.subprocess.PIPE,
+            )  # fmt: skip
+            _, problems = await job.communicate()
+            if job.returncode != 0 or not clip.is_file():
+                raise browser.SceneFailed(f"The passage could not be cut: {problems.decode()[-300:]}")
+        clips.append(clip)
+    return clips
+
+
+def _as_footage(beat: dict[str, Any], path: Path, kind: str, seconds: float) -> None:
+    kept = {k: beat[k] for k in ("source", "transition", "transition_seconds", "sfx_events") if k in beat}
+    beat.clear()
+    beat.update({
+        "kind": "footage", "own_look": True, "clip": str(path), "url": str(path),
+        "drawn_as": kind, "seconds": seconds, "start": 0.0, "label": "", "credit": "",
+    }, **kept)  # fmt: skip
+
+
 async def restyle(beats: list[dict[str, Any]], *, folder: Path, label: str, accent: Any,
                   fps: int = browser.FPS, cancel: threading.Event | None = None,
                   start_number: int = 0, labels: list[str] | None = None,
-                  parallel: int = 2) -> dict[str, Any]:  # fmt: skip
+                  parallel: int = 2, theme: str | None = None) -> dict[str, Any]:  # fmt: skip
     """Turn each drawable beat into a rendered browser shot, in place.
 
     A converted beat becomes ``footage`` with ``own_look`` and keeps its length and its
     transition, so cuts and wipes between shots still play. Returns what was drawn.
     """
     folder.mkdir(parents=True, exist_ok=True)
+    drawn: list[str] = []
+    failed: list[str] = []
+    on_board: set[int] = set()
+    if theme:
+        passages = plan_board(beats, theme=theme, accent=accent, labels=labels, label=label)
+        for passage in passages:
+            on_board.update(passage["indices"])
+            if cancel is not None and cancel.is_set():
+                break
+            try:
+                clips = await _render_passage(passage, folder, fps, parts=max(2, parallel + 1))
+            except browser.BrowserUnavailable:
+                failed += passage["kinds"]
+                break
+            except Exception as exc:  # noqa: BLE001 - the Origins drawing of these beats stands
+                logger.warning("film_board_failed", extra={"error": type(exc).__name__})
+                failed += passage["kinds"]
+                continue
+            for index, clip, seconds in zip(passage["indices"], clips, passage["seconds"], strict=True):
+                kind = str(beats[index].get("kind") or "")
+                _as_footage(beats[index], clip, kind, seconds)
+                drawn.append(kind)
     jobs: list[tuple[int, str, float, dict[str, Any], dict[str, str]]] = []
     camera = "push"
     for index, beat in enumerate(beats):
         kind = str(beat.get("kind") or "")
         seconds = float(beat.get("seconds") or 0)
-        if kind not in DRAWN or seconds < 0.6:
+        if kind not in DRAWN or seconds < 0.6 or index in on_board:
             continue
         camera = next_camera(camera)
-        shown = (labels[index] if labels and index < len(labels) else "") or label
-        planned = scene_for(beat, label=shown, number=start_number + index + 1, accent=accent,
-                            camera=camera)  # fmt: skip
+        shown = _label(labels, index, label)
+        if theme and kind == "chapter":
+            planned = (board.chapter_card(number=int(beat.get("number") or 1),
+                                          title=" ".join(str(beat.get("text") or shown).split()),
+                                          theme=theme, accent=accent), {})  # fmt: skip
+        else:
+            planned = scene_for(beat, label=shown, number=start_number + index + 1, accent=accent,
+                                camera=camera)  # fmt: skip
         if planned is not None:
             jobs.append((index, kind, seconds, *planned))
     # Two browsers at a time: rendering is bound by the screenshots, not one core.
@@ -316,20 +422,12 @@ async def restyle(beats: list[dict[str, Any]], *, folder: Path, label: str, acce
             return None
 
     paths = await asyncio.gather(*(run(job) for job in jobs))
-    drawn: list[str] = []
-    failed: list[str] = []
     for job, path in zip(jobs, paths, strict=True):
         index, kind, seconds = job[0], job[1], job[2]
         if path is None:
             failed.append(kind)
             continue
-        beat = beats[index]
-        kept = {k: beat[k] for k in ("source", "transition", "transition_seconds") if k in beat}
-        beat.clear()
-        beat.update({
-            "kind": "footage", "own_look": True, "clip": str(path), "url": str(path),
-            "drawn_as": kind, "seconds": seconds, "start": 0.0, "label": "", "credit": "",
-        }, **kept)  # fmt: skip
+        _as_footage(beats[index], path, kind, seconds)
         drawn.append(kind)
     return {"drawn": drawn, "failed": failed}
 

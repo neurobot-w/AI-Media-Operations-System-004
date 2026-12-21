@@ -57,6 +57,7 @@ from app.sections.sourcing import period_year as sourcing_period
 from app.sections.subject import film_subject
 from app.storytelling.story_shape import choose_shape, genre_look
 from app.visual import blender3d, origins, web_sources
+from app.visual.browser_scenes import board as browser_board
 from app.visual.browser_scenes import film as browser_film
 from app.visual.browser_scenes import shots as browser_shots
 from app.visual.look import Look
@@ -2151,6 +2152,31 @@ class SectionService:
             board["director_model"] = {
                 k: director_plan[k] for k in ("provider", "model", "music")
             }
+        board_theme = ""
+        if (
+            self.settings.browser_film_look
+            and self.settings.browser_board
+            and browser_shots.available()
+        ):
+            # The story board: consecutive drawn beats share one travelling camera, and
+            # its moves are planned now so the sound design hears every flight and reveal.
+            board_theme = str(memory.get("board_theme") or "") or browser_board.theme_for(
+                " ".join([title, *(str(s.get("text") or "") for s in segments)])
+            )
+            memory["board_theme"] = board_theme
+            try:
+                browser_film.plan_board(
+                    [shot["beat"] for shot in board["shots"]], theme=board_theme,
+                    accent=tuple(look.accent), label=title[:40],
+                    labels=[str((shot.get("script_context") or {}).get("chapter") or "")[:40]
+                            for shot in board["shots"]],
+                )  # fmt: skip
+                for shot in board["shots"]:
+                    shot["sound_effects"] = origins.beat_events(shot["beat"])
+                    shot["transition_in"] = shot["beat"].get("transition", "cut")
+            except Exception as exc:  # noqa: BLE001 - the planned cut and its sound stand
+                logger.warning("board_plan_failed", extra={"error": type(exc).__name__})
+                board_theme = ""
         shown_ids = {a["asset_id"] for shot in board["shots"] for a in shot["assets"]}
         for candidate in considered:
             if candidate.get("selected") and candidate["asset_id"] not in shown_ids:
@@ -2190,7 +2216,8 @@ class SectionService:
                 )
             )  # fmt: skip
             events = [
-                {"t": round(shot["start_seconds"] + e["t"], 3), "sfx": e["sfx"]}
+                {"t": round(shot["start_seconds"] + e["t"], 3), "sfx": e["sfx"],
+                 **({"flight": True} if e.get("flight") else {})}
                 for shot in board["shots"]
                 for e in shot["sound_effects"]
             ]
@@ -2246,6 +2273,7 @@ class SectionService:
                     start_number=int(memory.get("film_shot_count") or 0),
                     labels=[str((shot.get("script_context") or {}).get("chapter") or "")[:40]
                             for shot in shots_to_draw],
+                    theme=board_theme or None,
                 )  # fmt: skip
             except Exception as exc:  # noqa: BLE001 - the Origins drawing stands
                 logger.warning("film_look_failed", extra={"error": type(exc).__name__})
@@ -2257,6 +2285,7 @@ class SectionService:
             board["film_look"] = {
                 "engine": "browser", "drawn": len(drawn["drawn"]),
                 "kinds": sorted(set(drawn["drawn"])), "failed": len(drawn["failed"]),
+                "board": board_theme or None,
             }  # fmt: skip
         if cancel.is_set():
             raise StageFailed("cancelled", "cancelled", "Cancelled.", False)
