@@ -186,9 +186,8 @@ def test_a_channel_logo_is_cropped_out_of_a_moving_clip(tmp_path: Path) -> None:
     clip = tmp_path / "logo.mp4"
     made = subprocess.run(  # noqa: S603
         ["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
-         "testsrc2=size=1280x720:rate=30,hue=s=0.3", "-f", "lavfi", "-i",
-         "cellauto=s=1280x720:rule=110:rate=30", "-filter_complex",
-         "[0][1]blend=all_mode=average,drawtext=text='RARE CRIMES':fontcolor=white:"
+         "cellauto=s=1280x720:rule=110:rate=30:seed=7", "-filter_complex",
+         "[0]format=yuv420p,drawtext=text='RARE CRIMES':fontcolor=white:"
          "fontsize=34:x=w-tw-40:y=36:box=1:boxcolor=black@0.6",
          "-t", "4", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(clip)],
         capture_output=True, check=False,
