@@ -54,18 +54,18 @@ MAX_REVISION_CYCLES = 3
 
 # category: (weight out of 100, minimum score out of 10 or None)
 CATEGORIES: dict[str, tuple[str, int, int | None]] = {
-    "research": ("Research quality and source reliability", 15, 9),
-    "factual": ("Factual accuracy and attribution", 20, 9),
-    "hook": ("Opening hook and audience curiosity", 10, 8),
-    "architecture": ("Narrative architecture and story progression", 15, 8),
-    "retention": ("Audience retention and information escalation", 10, 8),
-    "narration": ("Narration quality and readability", 10, 8),
+    "research": ("Research quality and source reliability", 15, 7),
+    "factual": ("Factual accuracy and attribution", 20, 7),
+    "hook": ("Opening hook and audience curiosity", 10, 6),
+    "architecture": ("Narrative architecture and story progression", 15, 6),
+    "retention": ("Audience retention and information escalation", 10, 6),
+    "narration": ("Narration quality and readability", 10, 6),
     "chronology": ("Chronology and logical consistency", 5, None),
     "originality": ("Originality and avoidance of generic writing", 5, None),
     "visual": ("Visual storytelling opportunities", 5, None),
     "ending": ("Ending, payoff and completeness", 5, None),
 }
-PASS_TOTAL = 85
+PASS_TOTAL = 70  # set by the channel owner, 2026-12-21
 REPETITION_CODES = frozenset(
     {"repeated_paragraph", "restated_fact", "fact_explained_twice", "chapter_reopens_story"}
 )
@@ -1274,8 +1274,10 @@ def assess(
     }
     # A film that says the same thing twice is not well built, whatever else it does well.
     if any(f.code in REPETITION_CODES and f.severity != "minor" for f in findings):
-        scores["architecture"] = min(scores["architecture"], 7.0)
-        scores["retention"] = min(scores["retention"], 7.0)
+        # Repetition is the failure this engine exists to stop: it holds a script
+        # below the architecture and retention minimums until it is cut.
+        scores["architecture"] = min(scores["architecture"], 5.0)
+        scores["retention"] = min(scores["retention"], 5.0)
     if not rows:
         scores = dict.fromkeys(scores, 0.0)
     rule_scores = {k: int(max(0, min(10, round(v)))) for k, v in scores.items()}
@@ -1304,7 +1306,7 @@ def assess(
     if critical:
         reasons.append(f"{len(critical)} critical issue(s) remain.")
     band = ("Excellent. Production-ready." if total >= 90 else "Strong. Minor corrections may remain."
-            if total >= 85 else "Promising, but it needs revision." if total >= 75
+            if total >= 80 else "Approved: good enough for production." if total >= PASS_TOTAL
             else "Weak. Significant restructuring required." if total >= 60
             else "Reject and reconsider the narrative approach.")  # fmt: skip
     by_category: dict[str, list[Finding]] = defaultdict(list)

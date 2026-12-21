@@ -1383,7 +1383,10 @@ def render_frame(
         motion.callout(
             frame, (float(anchor[0]), float(anchor[1])), str(beat["callout"]).upper(), t - 0.9
         )
-    if look.wants_light(number, kind):
+    # A shot we rendered ourselves (the browser's motion graphics) is shown as made:
+    # no light ground, corner tag or grade on top of its own look.
+    own = kind == "footage" and bool(beat.get("own_look"))
+    if look.wants_light(number, kind) and not own:
         from app.visual import motion
 
         frame = motion.to_light_ground(frame)
@@ -1401,7 +1404,7 @@ def render_frame(
             frame, move, t / max(seconds, 0.1), max(look.max_zoom - 1.0, 0.0)
         )
     # Pinned to the screen, not the picture, so camera moves never crop it.
-    if scene.tag and look.corner_tag:
+    if scene.tag and look.corner_tag and not own:
         pen = _Pen(frame)
         pen.rectangle((40, 32, 43, 44), fill=RED)
         pen.text((50, 30), _spaced(scene.tag)[:60], font=_font(_MONO, 13), fill=DIM)
@@ -1413,7 +1416,7 @@ def render_frame(
     )
     if t < span and transition != "cut":
         frame = _transition(frame, previous or scene.base, transition, t / span)
-    return _finish(frame, index, look)
+    return frame if own else _finish(frame, index, look)
 
 
 def _transition(

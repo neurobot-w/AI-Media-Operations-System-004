@@ -10,7 +10,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ProviderName = Literal["openai", "ollama", "gemini", "anthropic"]
 FallbackProviderName = Literal["openai", "ollama", "gemini", "anthropic", "none"]
-DirectorProviderName = Literal["auto", "anthropic", "gemini", "openai", "none"]
+DirectorProviderName = Literal["auto", "anthropic", "gemini", "openai", "ollama", "none"]
 AudioTTSProviderName = Literal["openai", "elevenlabs", "kokoro", "voicestudio", "pocket", "none"]
 AudioMediaProviderName = Literal["elevenlabs", "openverse", "earshot", "none"]
 EnvironmentName = Literal["development", "test", "staging", "production"]
@@ -84,6 +84,13 @@ class Settings(BaseSettings):
     browser_scenes_enabled: bool = True
     browser_scenes_per_section: int = Field(default=5, ge=0, le=16)
     authored_scene_rounds: int = Field(default=2, ge=0, le=4)
+    # The film look: every type, figure, date, document and picture beat is drawn by the
+    # browser in the motion-graphic style (maps, globes and real footage keep their own
+    # renderers). Off, the Origins renderer draws them as before.
+    browser_film_look: bool = True
+    # A local model (Qwen through Ollama) directs the cut when no paid model is set. It
+    # is slow on CPU and cannot see frames, so it writes shots only when this is on.
+    local_model_writes_scenes: bool = False
 
     diagnostic_content_logging: bool = False
 

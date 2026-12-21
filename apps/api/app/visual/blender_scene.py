@@ -2,8 +2,8 @@
 """Procedural 3D scenes, run inside Blender: ``blender -b -P blender_scene.py -- job.json``.
 
 This file is executed by Blender's own Python (it imports ``bpy``); the application
-never imports it. Every scene is built from primitives and procedural materials, so
-no model files are downloaded and nothing depicts a real person.
+never imports it. Every scene is built from primitives; materials are procedural or dressed with CC0
+texture sets (Poly Haven, ambientCG) passed in ``params.textures``, so no model files are downloaded and nothing depicts a real person.
 """
 
 import json
@@ -53,7 +53,52 @@ background.inputs[0].default_value = (0.012, 0.016, 0.028, 1.0)
 background.inputs[1].default_value = 1.0
 
 
-def material(name, color, rough=0.7, emit=0.0, metal=0.0):
+TEXTURES = params.get("textures") or {}
+
+
+def _textured(mat, shader, color, surface, scale):
+    """Dress a material with a downloaded CC0 texture set (colour, normal, roughness).
+
+    Projected in world space from three sides, so stretched boxes keep square texels,
+    and tinted by the scene colour so the shot keeps its grade.
+    """
+    maps = TEXTURES.get(surface) or {}
+    if not maps.get("color"):
+        return
+    nodes, links = mat.node_tree.nodes, mat.node_tree.links
+    position = nodes.new("ShaderNodeNewGeometry")
+    mapping = nodes.new("ShaderNodeMapping")
+    mapping.inputs["Scale"].default_value = (scale, scale, scale)
+    links.new(position.outputs["Position"], mapping.inputs["Vector"])
+
+    def image(path, data):
+        node = nodes.new("ShaderNodeTexImage")
+        node.image = bpy.data.images.load(path, check_existing=True)
+        if data:
+            node.image.colorspace_settings.name = "Non-Color"
+        node.projection = "BOX"
+        node.projection_blend = 0.25
+        links.new(mapping.outputs["Vector"], node.inputs["Vector"])
+        return node
+
+    albedo = image(maps["color"], False)
+    tint = nodes.new("ShaderNodeMixRGB")
+    tint.blend_type = "MULTIPLY"
+    tint.inputs["Fac"].default_value = 1.0
+    # A texture's albedo averages about 0.4; scale so the result keeps the scene colour.
+    tint.inputs["Color2"].default_value = (*[min(c / 0.4, 2.0) for c in color], 1.0)
+    links.new(albedo.outputs["Color"], tint.inputs["Color1"])
+    links.new(tint.outputs["Color"], shader.inputs["Base Color"])
+    if maps.get("roughness"):
+        links.new(image(maps["roughness"], True).outputs["Color"], shader.inputs["Roughness"])
+    if maps.get("normal"):
+        bump = nodes.new("ShaderNodeNormalMap")
+        bump.inputs["Strength"].default_value = 0.9
+        links.new(image(maps["normal"], True).outputs["Color"], bump.inputs["Color"])
+        links.new(bump.outputs["Normal"], shader.inputs["Normal"])
+
+
+def material(name, color, rough=0.7, emit=0.0, metal=0.0, surface=None, scale=0.5):
     mat = bpy.data.materials.new(name)
     mat.use_nodes = True
     shader = mat.node_tree.nodes["Principled BSDF"]
@@ -63,6 +108,8 @@ def material(name, color, rough=0.7, emit=0.0, metal=0.0):
     if emit:
         shader.inputs["Emission Color"].default_value = (*color, 1.0)
         shader.inputs["Emission Strength"].default_value = emit
+    elif surface:
+        _textured(mat, shader, color, surface, scale)
     return mat
 
 
@@ -199,13 +246,13 @@ def terrain():
     background.inputs[0].default_value = (0.05, 0.07, 0.11, 1.0)
 
 
-def _ground(color=(0.05, 0.055, 0.065), size=120):
-    return add(bpy.ops.mesh.primitive_plane_add, material("ground", color, rough=0.9), size=size)
+def _ground(color=(0.05, 0.055, 0.065), size=120, surface=None):
+    return add(bpy.ops.mesh.primitive_plane_add, material("ground", color, rough=0.9, surface=surface, scale=0.25), size=size)
 
 
 def city():
-    _ground()
-    tones = [material(f"block{i}", (0.16 + i * 0.05,) * 3, rough=0.6) for i in range(4)]
+    _ground(surface="asphalt")
+    tones = [material(f"block{i}", (0.16 + i * 0.05,) * 3, rough=0.6, surface="concrete") for i in range(4)]
     glow = material("glow", ACCENT, emit=4.0)
     span = int(params.get("blocks", 9))
     for ix in range(-span, span + 1):
@@ -225,10 +272,10 @@ def city():
 
 
 def factory():
-    _ground((0.07, 0.065, 0.06))
-    wall = material("wall", (0.32, 0.2, 0.15), rough=0.85)
-    roof = material("roof", (0.12, 0.13, 0.15), rough=0.5, metal=0.4)
-    stack = material("stack", (0.4, 0.22, 0.16), rough=0.9)
+    _ground((0.07, 0.065, 0.06), surface="asphalt")
+    wall = material("wall", (0.32, 0.2, 0.15), rough=0.85, surface="brick")
+    roof = material("roof", (0.12, 0.13, 0.15), rough=0.5, metal=0.4, surface="corrugated")
+    stack = material("stack", (0.4, 0.22, 0.16), rough=0.9, surface="brick", scale=0.8)
     lit = material("lit", ACCENT, emit=5.0)
     for row in range(3):
         y = row * 7.0
@@ -257,7 +304,7 @@ def factory():
 
 
 def crowd():
-    _ground((0.04, 0.04, 0.045))
+    _ground((0.04, 0.04, 0.045), surface="concrete")
     dark = material("figure", (0.012, 0.012, 0.014), rough=1.0)
     count = int(params.get("count", 160))
     cols = 20
@@ -280,8 +327,8 @@ def crowd():
 
 
 def colonnade():
-    _ground((0.3, 0.27, 0.22), size=160)
-    stone = material("stone", (0.62, 0.57, 0.48), rough=0.9)
+    _ground((0.3, 0.27, 0.22), size=160, surface="rock")
+    stone = material("stone", (0.62, 0.57, 0.48), rough=0.9, surface="stone")
     pairs = int(params.get("columns", 9))
     for side in (-1, 1):
         for index in range(pairs):
@@ -302,9 +349,9 @@ def colonnade():
 
 def institution():
     """A civic building: steps, a row of columns, a pediment, one lit doorway."""
-    _ground((0.09, 0.09, 0.1), size=160)
-    stone = material("stone", (0.5, 0.5, 0.52), rough=0.85)
-    dark = material("dark", (0.05, 0.05, 0.06), rough=0.9)
+    _ground((0.09, 0.09, 0.1), size=160, surface="asphalt")
+    stone = material("stone", (0.5, 0.5, 0.52), rough=0.85, surface="plaster")
+    dark = material("dark", (0.05, 0.05, 0.06), rough=0.9, surface="concrete")
     lit = material("lit", ACCENT, emit=4.0)
     for step in range(6):
         slab = add(bpy.ops.mesh.primitive_cube_add, stone, size=1, location=(0, -step * 0.55, 0.15 + (5 - step) * 0.3))
@@ -332,9 +379,9 @@ def institution():
 
 def archive():
     """A records room: two walls of drawers down a corridor, one drawer lit and open."""
-    _ground((0.05, 0.05, 0.055))
-    steel = material("steel", (0.2, 0.21, 0.22), rough=0.45, metal=0.7)
-    face = material("face", (0.28, 0.29, 0.3), rough=0.5, metal=0.5)
+    _ground((0.05, 0.05, 0.055), surface="concrete")
+    steel = material("steel", (0.2, 0.21, 0.22), rough=0.45, metal=0.7, surface="rusty_metal")
+    face = material("face", (0.28, 0.29, 0.3), rough=0.5, metal=0.5, surface="metal", scale=1.2)
     lit = material("lit", ACCENT, emit=2.5)
     depth = int(params.get("bays", 14))
     chosen = (1, depth // 3, 2)

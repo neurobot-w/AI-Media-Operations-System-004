@@ -34,6 +34,7 @@ from app.models.video import (
 )
 from app.shorts.errors import ShortsWorkflowError
 from app.video.processing import FFmpegVideoProcessor, VideoProcessingError
+from sqlalchemy import delete as sa_delete
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -330,6 +331,82 @@ class ClipSources:
             await session.commit()
         self.start_preparing(video_project_id)
         return {"video_project_id": video_project_id, "status": "preparing"}
+
+    async def delete_upload(self, video_project_id: uuid.UUID) -> dict[str, Any]:
+        """Delete an uploaded long video: its file, its transcript and every short-form
+        project, candidate and clip cut from it. Films made in the Production Studio are
+        not deleted here."""
+        from app.models.shorts import ShortDiscoveryRun, ShortRenderJob
+
+        busy = {"queued", "running"}
+        async with self.session_factory() as session:
+            project = await session.get(VideoProject, video_project_id)
+            if project is None or (project.project_metadata or {}).get("origin") != "upload":
+                raise ShortsWorkflowError(
+                    "Uploaded video not found.", status_code=404, code="not_found"
+                )
+            short_ids = list(
+                (
+                    await session.scalars(
+                        select(ShortFormProject.id).where(
+                            ShortFormProject.video_project_id == video_project_id
+                        )
+                    )
+                ).all()
+            )
+            if short_ids:
+                working = await session.scalar(
+                    select(ShortDiscoveryRun.id)
+                    .where(
+                        ShortDiscoveryRun.short_project_id.in_(short_ids),
+                        ShortDiscoveryRun.status.in_(busy),
+                    )
+                    .limit(1)
+                ) or await session.scalar(
+                    select(ShortRenderJob.id)
+                    .where(
+                        ShortRenderJob.short_project_id.in_(short_ids),
+                        ShortRenderJob.status.in_(busy),
+                    )
+                    .limit(1)
+                )
+                if working is not None:
+                    raise ShortsWorkflowError(
+                        "Clips are still being made from this video. Delete it when they finish.",
+                        status_code=409,
+                        code="source_busy",
+                    )
+            title = project.title
+            # Every table that hangs off a video or a short-form project cascades in the
+            # database, so one delete removes the transcript, timelines, outputs and clips.
+            for short_id in short_ids:
+                await session.execute(
+                    sa_delete(ShortFormProject).where(ShortFormProject.id == short_id)
+                )
+            await session.execute(
+                sa_delete(VideoProject).where(VideoProject.id == video_project_id)
+            )
+            await session.commit()
+        running = _PREPARING.pop(video_project_id, None)
+        if running is not None and not running.done():
+            running.cancel()
+        await asyncio.to_thread(
+            self._remove_files, video_project_id, [str(i) for i in short_ids]
+        )
+        return {"deleted": str(video_project_id), "title": title, "short_projects": len(short_ids)}
+
+    def _remove_files(self, video_project_id: uuid.UUID, short_ids: list[str]) -> None:
+        import shutil
+
+        roots = [
+            (self.root.resolve(), [str(video_project_id)]),
+            (Path(self.settings.shorts_storage_root).resolve(), short_ids),
+        ]
+        for root, names in roots:
+            for name in names:
+                folder = (root / name).resolve()
+                if name and folder.is_relative_to(root) and folder != root:
+                    shutil.rmtree(folder, ignore_errors=True)
 
     async def prepare(self, video_project_id: uuid.UUID) -> None:
         """Transcribe an uploaded video and give it the timeline the clipper reads."""

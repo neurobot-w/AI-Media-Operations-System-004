@@ -9,6 +9,8 @@ from typing import Any
 os.environ.setdefault("SQLITE_FOREIGN_KEYS", "1")
 # The picture check downloads a CLIP model; tests use the archive-record fallback.
 os.environ.setdefault("VISUAL_CLIP_CHECK", "false")
+os.environ.setdefault("BLENDER_TEXTURES", "false")  # no downloads in tests
+os.environ.setdefault("BROWSER_FILM_LOOK", "false")  # browser-drawn shots are tested on their own
 
 import httpx
 import pytest

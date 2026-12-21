@@ -100,6 +100,16 @@ def choose(settings: Settings) -> tuple[str, LLMProvider] | None:
             model=settings.gemini_director_model or settings.gemini_model,
             timeout_seconds=timeout, base_url=settings.gemini_base_url,
         )  # fmt: skip
+    elif wanted == "ollama" or (
+        wanted == "auto" and settings.ollama_base_url.strip() and settings.ollama_model.strip()
+    ):
+        # The free local model (Qwen through Ollama) when no paid model is configured.
+        from app.services.llm.ollama_provider import OllamaProvider
+
+        provider = OllamaProvider(
+            base_url=settings.ollama_base_url, model=settings.ollama_model,
+            api_key=settings.ollama_api_key, timeout_seconds=max(timeout, 300.0),
+        )  # fmt: skip
     elif wanted == "openai":
         from app.services.llm.openai_provider import OpenAIProvider
 
