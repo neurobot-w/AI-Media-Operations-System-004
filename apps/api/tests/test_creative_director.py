@@ -123,3 +123,35 @@ def test_a_failing_model_leaves_the_rules_plan() -> None:
         _settings(), title="t", sentences=["a"], chapters=["c"], chosen=("anthropic", Broken()),
     ))  # fmt: skip
     assert plan is None
+
+
+def test_the_director_reads_the_house_style_written_from_the_reference_films() -> None:
+    from app.reference import style_library
+
+    seen: list[LLMRequest] = []
+
+    class Recorder:
+        name, model_name, configured = "anthropic", "x", True
+
+        async def generate(self, request: LLMRequest) -> object:
+            seen.append(request)
+            return type("Answer", (), {"content": json.dumps(PLAN)})()
+
+        async def close(self) -> None:
+            return None
+
+    plan = asyncio.run(creative_director.direct_section(
+        _settings(), title="t", sentences=["a", "b"], chapters=["c", "c"],
+        chosen=("anthropic", Recorder()),
+    ))  # fmt: skip
+    assert plan is not None
+    system = seen[0].messages[0].content
+    assert system.startswith(creative_director.STYLE)
+    # Both layers reach the model: the rules every film keeps, and the choices each
+    # film makes for itself, so films are not cut to one template.
+    assert "The handwriting: the same in every film" in system
+    assert "The choices: made again for each film" in system
+    assert "Light is soft" in system
+    films = style_library.dissections()
+    assert {"originsdocus-secret-list", "originsdocus-canada-europe"} <= set(films)
+    assert all(path.read_text(encoding="utf-8").strip() for path in films.values())

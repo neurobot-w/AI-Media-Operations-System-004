@@ -16,3 +16,8 @@ training. Not b-roll.
 ## Policy
 - Only videos you have rights to use; log license + source URL in MANIFEST.csv
 - GitHub hard-caps files at 100 MB — oversized videos stay local, listed in MANIFEST
+
+## Written dissections
+Frame-by-frame breakdowns of reference films, and the house style the director model
+reads, live with the code at `apps/api/app/reference/library/` so the deployed api has
+them. Start with its `README.md`.
