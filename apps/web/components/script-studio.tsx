@@ -26,6 +26,7 @@ import {
   X,
 } from "lucide-react";
 import Link from "next/link";
+import { ScriptQuality } from "@/components/script-quality";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 
@@ -293,7 +294,7 @@ function ScriptContent({
           </div>
           {chapter.opening_question ? <p className="script-opening-question">{chapter.opening_question}</p> : null}
           {chapter.narration_blocks.map((block) => (
-            <div className="script-narration-block" key={block.id}>
+            <div className="script-narration-block" id={`block-${block.block_key}`} key={block.id}>
               {editable ? (
                 <label className="script-edit-label">
                   <span>Narration · {block.block_key}</span>
@@ -380,6 +381,7 @@ export default function ScriptStudio() {
   });
   const [approvalNote, setApprovalNote] = useState("");
   const [finalNote, setFinalNote] = useState("");
+  const [overrideReason, setOverrideReason] = useState("");
   const [editedBlocks, setEditedBlocks] = useState<Record<string, string>>({});
   const [scriptRevisionNote, setScriptRevisionNote] = useState("Human editorial revision.");
   const [requestText, setRequestText] = useState("");
@@ -427,7 +429,9 @@ export default function ScriptStudio() {
   const editorialIssues = objectArray(detail?.editorial_review.issues);
   const editorialBlockers = editorialIssues.filter((issue) => ["major", "critical"].includes(stringValue(issue.severity)));
   const integrityPassed = ["PASS", "PASS_WITH_REQUIRED_QUALIFICATIONS"].includes(integrityStatus);
-  const checksClear = Boolean(project?.status === "awaiting_final_approval" && integrityPassed && !openRequests.length && !editorialBlockers.length);
+  const quality = activeVersion?.integrity_report.editorial_quality as Record<string, unknown> | undefined;
+  const qualityApproved = quality?.approved === true;
+  const checksClear = Boolean(project?.status === "awaiting_final_approval" && integrityPassed && !openRequests.length && !editorialBlockers.length && qualityApproved);
   // The reviewer decides: approval is offered for every stopped state, with the
   // reasons the system has concerns listed next to the button.
   const canFinalApprove = Boolean(project && ["awaiting_final_approval", "requires_correction", "awaiting_research", "blocked_research", "failed"].includes(project.status));
@@ -790,6 +794,12 @@ export default function ScriptStudio() {
                 </Panel>
               ) : null}
 
+              {activeVersion ? (
+                <Panel eyebrow={`EDITORIAL QUALITY · v${activeVersion.version_number}`} title="Script quality assessment" description="Ten categories weighted to 100. A script is approved at 85 or more, with every minimum met and no critical issue; it is corrected and reassessed up to three times before that.">
+                  <ScriptQuality quality={quality} versionNumber={activeVersion.version_number} />
+                </Panel>
+              ) : null}
+
               {canFinalApprove ? (
                 <Panel eyebrow="HUMAN CHECKPOINT 2 OF 2" title="Final editorial approval" description="Review narration, claim links, qualifications, scene concepts, integrity findings, and any open research requests before locking the version.">
                   {checksClear ? <Notice tone="success">Integrity checks and editorial blockers are clear for the final human decision. This process result is not a certification of historical truth.</Notice> : (
@@ -798,9 +808,15 @@ export default function ScriptStudio() {
                       <ul className="script-issue-list">{approvalConcerns.map((reason) => <li key={reason}><span>{reason}</span></li>)}</ul>
                     </div>
                   )}
+                  {!qualityApproved ? (
+                    <div data-testid="quality-override">
+                      <Notice tone="error">{quality ? `${String(quality.status)} (${String(quality.total)}/100). ` : "This version has no editorial assessment. "}Production receives only approved scripts. To send this one anyway, write why below; the reason is kept with the approval.</Notice>
+                      <label className="script-field script-approval-note">Override reason <textarea maxLength={1000} onChange={(event) => setOverrideReason(event.target.value)} placeholder="Why this script should go to production without editorial approval (at least ten characters)." rows={2} value={overrideReason} /></label>
+                    </div>
+                  ) : null}
                   <label className="script-field script-approval-note">Final approval note <textarea maxLength={3000} onChange={(event) => setFinalNote(event.target.value)} placeholder="Record the human editorial decision." rows={2} value={finalNote} /></label>
                   <div className="script-control-row">
-                    <button className="primary-button intel-primary-button" disabled={submitDisabled || !canFinalApprove} onClick={() => void runAction("final-approve", () => approveScriptProject(project.id, finalNote.trim()))} type="button">{busyAction === "final-approve" ? <LoaderCircle className="spin" size={14} /> : <BadgeCheck size={14} />} {checksClear ? "Approve immutable script version" : "Approve anyway and continue"}</button>
+                    <button className="primary-button intel-primary-button" disabled={submitDisabled || !canFinalApprove || (!qualityApproved && overrideReason.trim().length < 10)} onClick={() => void runAction("final-approve", () => approveScriptProject(project.id, finalNote.trim(), qualityApproved ? "" : overrideReason.trim()))} type="button">{busyAction === "final-approve" ? <LoaderCircle className="spin" size={14} /> : <BadgeCheck size={14} />} {checksClear ? "Approve immutable script version" : qualityApproved ? "Approve anyway and continue" : "Override and send to production"}</button>
                     <button className="secondary-button" disabled={submitDisabled} onClick={() => void runAction("request-changes", () => requestScriptChanges(project.id, finalNote.trim() || "Editorial revision requested."))} type="button"><GitBranch size={14} /> Request changes</button>
                   </div>
                 </Panel>

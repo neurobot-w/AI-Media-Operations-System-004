@@ -24,6 +24,9 @@ class LLMRequest:
     max_output_tokens: int = 512
     response_schema: type[BaseModel] | None = None
     request_id: uuid.UUID = field(default_factory=uuid.uuid4)
+    # JPEG pictures shown to the model with the last user message (vision models only;
+    # providers without vision ignore them).
+    images: tuple[bytes, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

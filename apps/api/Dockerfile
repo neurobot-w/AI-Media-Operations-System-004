@@ -1,6 +1,7 @@
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
+    CHROMIUM_BIN=/usr/bin/chromium \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1
 
@@ -10,10 +11,11 @@ WORKDIR /app
 # ffmpeg + ffprobe (the processors resolve them via PATH first), the drawtext
 # and subtitles/libass filters, and DejaVu fonts at the exact path
 # app/video/processing.py::_resolve_font checks, and tesseract for reading
-# on-screen text in reference analysis. Installed before the pip
+# on-screen text in reference analysis, and Chromium, which draws the motion-graphic
+# shots (app/visual/browser_scenes) headless. Installed before the pip
 # layer so requirements.lock changes keep this layer cached.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core tesseract-ocr blender \
+    && apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core tesseract-ocr blender chromium \
     && rm -rf /var/lib/apt/lists/*
 
 RUN addgroup --system app && adduser --system --ingroup app app

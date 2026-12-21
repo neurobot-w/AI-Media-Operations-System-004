@@ -74,6 +74,8 @@ class TavilySearchProvider:
             "include_raw_content": False,
             "include_images": False,
         }
+        if request.include_domains:
+            body["include_domains"] = request.include_domains
         if request.topic:
             body["topic"] = request.topic
         if request.days and request.topic == "news":

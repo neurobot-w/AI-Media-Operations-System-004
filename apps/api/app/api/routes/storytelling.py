@@ -218,6 +218,16 @@ async def get_script_integrity(project_id: uuid.UUID, request: Request) -> dict[
     raise RuntimeError("Unreachable script integrity state.")
 
 
+@router.get("/projects/{project_id}/quality")
+async def get_script_quality(project_id: uuid.UUID, request: Request) -> dict[str, Any]:
+    """The editorial assessment: score, category scores, issues, repetition, history."""
+    try:
+        return await _service(request).get_quality(project_id)
+    except (ScriptNotFound, ScriptConflict, ValueError) as exc:
+        _raise_service_error(exc)
+    raise RuntimeError("Unreachable script quality state.")
+
+
 @router.get(
     "/projects/{project_id}/research-requests", response_model=list[ScriptResearchRequestOut]
 )

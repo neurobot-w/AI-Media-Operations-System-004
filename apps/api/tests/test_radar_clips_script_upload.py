@@ -298,7 +298,7 @@ async def test_an_uploaded_script_is_reviewed_and_approved_like_a_written_one(
     detail = (
         await client.get(f"/api/v1/scripts/projects/{project_id}", headers=admin_headers)
     ).json()
-    assert detail["project"]["status"] == "awaiting_final_approval", detail["project"]
+    assert detail["project"]["status"] == "requires_correction", detail["project"]
     version = detail["active_version"]
     assert [item["title"] for item in version["chapters"]] == ["The record", "What it means"]
     spoken = [block["text"] for item in version["chapters"] for block in item["narration_blocks"]]
@@ -318,7 +318,11 @@ async def test_an_uploaded_script_is_reviewed_and_approved_like_a_written_one(
     approved = await client.post(
         f"/api/v1/scripts/projects/{project_id}/approve",
         headers={**admin_headers, "Idempotency-Key": "script-import-approve"},
-        json={"note": "My own script."},
+        json={
+            "note": "My own script.",
+            "override": True,
+            "override_reason": "My own script, approved as written.",
+        },
     )
     assert approved.status_code == 202, approved.text
     assert approved.json()["project"]["status"] == "approved"
