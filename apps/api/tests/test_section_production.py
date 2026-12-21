@@ -544,3 +544,47 @@ def test_pictures_must_match_the_subject_and_the_period() -> None:
     assert "misdate" in reasons["bridge"]
     assert reasons["erie"]
     assert not reasons["dig"].startswith(("The record", "Modern"))
+
+
+def test_a_clip_about_the_story_is_not_played_under_a_sentence_it_does_not_match() -> None:
+    from app.sections.sourcing import Sourcing
+    from app.visual.footage import ClipCandidate
+
+    class Footage:
+        name = "test_footage"
+
+        async def search(self, query: str, *, limit: int = 3) -> list[ClipCandidate]:
+            return [
+                ClipCandidate(
+                    provider="test_footage", external_id="fest", description="",
+                    title="Sauti Sol live at Sol Fest, the album of the year night",
+                    video_url="https://archive.test/fest.mp4", thumb_url="",
+                    source_url="https://archive.test/fest", license_name="Public domain",
+                    rights_status="public_domain", credit="Test archive", duration=20.0,
+                )  # fmt: skip
+            ]
+
+    async def fetch(url: str) -> tuple[bytes, str]:
+        return b"", "video/mp4"
+
+    async def run(folder: Path) -> dict[str, Any]:
+        sourcing = Sourcing(image_sources=[], video_sources=[Footage()], fetch=fetch)
+        return await sourcing.find(
+            need={
+                "need": "Spotify Wrapped named Midnight Train the most streamed album of the year.",
+                "subject": "Sauti Sol",
+                "entities": {"people_or_organisations": ["Sauti Sol"], "places": []},
+                "places": [], "identity_required": [],
+                "queries": ["Spotify Wrapped Midnight Train"],
+                "seconds": 5.0, "pictures": 1, "period_year": 2026, "wants_footage": True,
+            },
+            policy={}, folder=folder, used=set(), exclude=set(),
+        )  # fmt: skip
+
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as folder:
+        found = asyncio.run(run(Path(folder)))
+    reasons = {c["external_id"]: c["rejected_reason"] or "" for c in found["considered"]}
+    assert "about the story in general" in reasons["fest"], reasons
+    assert not any(c["external_id"] == "fest" for c in found.get("selected") or [])

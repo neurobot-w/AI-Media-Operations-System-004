@@ -184,6 +184,9 @@ GENERAL_PHOTO_SOURCES = frozenset({"openverse", "smithsonian_open_access", "wiki
 # must be there; clips need more, because a wrong clip plays for many seconds.
 UNANCHORED_TEXT_RELEVANCE = 0.34
 UNANCHORED_CLIP_RELEVANCE = 0.5
+# A clip that names the film's subject is still not shown under a sentence it shares no
+# words with: a video "about" the story plays whatever it shows for many seconds.
+ANCHORED_CLIP_RELEVANCE = 0.2
 # Titles that signal hateful, extremist or explicit material. A record is refused when
 # one of these is in its title and the narration itself does not say the word.
 _UNSAFE_TITLE = re.compile(
@@ -709,6 +712,17 @@ class Sourcing:
                     "The source record names none of the film's people or places "
                     f"({', '.join(film_anchors[:3])}) and matches only "
                     f"{candidate['text_relevance']:.0%} of the sentence."
+                )
+            if (
+                not reason
+                and candidate["media_kind"] == "video"
+                and candidate["provider"] != "user_upload"
+                and candidate["text_relevance"] < ANCHORED_CLIP_RELEVANCE
+            ):
+                reason = (
+                    "The clip is about the story in general but matches only "
+                    f"{candidate['text_relevance']:.0%} of this sentence; it would play "
+                    "pictures of something else under it."
                 )
             if not reason and subject and about <= 0 and not named:
                 # "Labourers" alone would bring in any labourers from any century.

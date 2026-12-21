@@ -2267,7 +2267,8 @@ class SectionService:
             # browser motion graphics and played ungraded; the board keeps its plan.
             shots_to_draw = [{**shot, "beat": dict(shot["beat"])} for shot in board["shots"]]
             try:
-                drawn = await browser_film.restyle(
+                drawn = await asyncio.to_thread(
+                    browser_film.restyle_sync,
                     [shot["beat"] for shot in shots_to_draw], folder=folder / "film",
                     label=title[:40], accent=tuple(look.accent), fps=fps, cancel=cancel,
                     start_number=int(memory.get("film_shot_count") or 0),
@@ -2276,7 +2277,7 @@ class SectionService:
                     theme=board_theme or None,
                 )  # fmt: skip
             except Exception as exc:  # noqa: BLE001 - the Origins drawing stands
-                logger.warning("film_look_failed", extra={"error": type(exc).__name__})
+                logger.warning("film_look_failed %s: %s", type(exc).__name__, str(exc)[:300])
                 shots_to_draw = board["shots"]
                 drawn = {"drawn": [], "failed": ["all"]}
             memory["film_shot_count"] = int(memory.get("film_shot_count") or 0) + len(

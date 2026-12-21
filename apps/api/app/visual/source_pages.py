@@ -192,6 +192,10 @@ def parse_page(page_url: str, page: str) -> list[PagePicture]:
         if w is not None and w < 500:
             return
         seen.add(key)
+        # Only the page's own lead picture may stand for the whole page; a figure without
+        # a caption of its own (a related story, an author, an advert) says nothing.
+        if not caption and not lead:
+            return
         pictures.append(PagePicture(url, caption or title, page_url, title, publisher, w, h, lead))
 
     lead_alt = _text(meta.get("og:image:alt") or meta.get("twitter:image:alt") or "")
@@ -236,8 +240,11 @@ def rank(pictures: list[PagePicture], query: str) -> list[tuple[float, PagePictu
     scored: list[tuple[float, PagePicture]] = []
     for picture in pictures:
         caption, page = _terms(picture.caption), _terms(picture.page_title)
-        hits = len(wanted & caption) + 0.5 * len(wanted & (page - caption))
-        if hits >= 1:
+        own = len(wanted & caption)
+        hits = own + 0.5 * len(wanted & (page - caption))
+        # A figure is chosen for what its own caption says, the lead picture may lean on
+        # the page title.
+        if hits >= 1 and (own >= 1 or picture.lead):
             scored.append((hits + (0.25 if not picture.lead else 0.0), picture))
     scored.sort(key=lambda item: item[0], reverse=True)
     return scored

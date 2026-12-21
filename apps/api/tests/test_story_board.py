@@ -141,3 +141,30 @@ def test_a_passage_is_rendered_once_and_cut_into_beats(tmp_path: Path) -> None:
         )  # fmt: skip
         assert abs(int(out.stdout.strip()) - frames) <= 1
     assert beats[1]["transition"] == "cut" and beats[1]["sfx_events"]
+
+
+def test_a_board_that_will_not_draw_is_retried_then_drawn_beat_by_beat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tries: list[int] = []
+    made: list[float] = []
+
+    async def stumbles(passage: dict, folder: Path, fps: int, parts: int) -> list[Path]:
+        tries.append(parts)
+        raise browser.SceneFailed("page never became ready")
+
+    async def one(scene: dict, pictures: dict, seconds: float, folder: Path, fps: int) -> Path:
+        made.append(seconds)
+        return folder / f"{len(made)}.mp4"
+
+    monkeypatch.setattr(film, "_render_passage", stumbles)
+    monkeypatch.setattr(film, "_render_one", one)
+    beats = [
+        {"kind": "statement", "text": "Nobody saw it coming.", "seconds": 2.0},
+        {"kind": "statement", "text": "It cost 9 million shillings.", "seconds": 2.0},
+    ]
+    result = asyncio.run(film.restyle(beats, folder=tmp_path, label="Test", accent=(227, 163, 59),
+                                      theme="navy", parallel=2))  # fmt: skip
+    assert tries == [3, 1]
+    assert result["drawn"] == ["statement", "statement"]
+    assert all(beat["kind"] == "footage" for beat in beats)  # never a lone zoomed picture

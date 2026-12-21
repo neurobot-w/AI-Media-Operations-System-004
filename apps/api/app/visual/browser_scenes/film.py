@@ -370,18 +370,24 @@ async def restyle(beats: list[dict[str, Any]], *, folder: Path, label: str, acce
     if theme:
         passages = plan_board(beats, theme=theme, accent=accent, labels=labels, label=label)
         for passage in passages:
-            on_board.update(passage["indices"])
             if cancel is not None and cancel.is_set():
                 break
-            try:
-                clips = await _render_passage(passage, folder, fps, parts=max(2, parallel + 1))
-            except browser.BrowserUnavailable:
-                failed += passage["kinds"]
-                break
-            except Exception as exc:  # noqa: BLE001 - the Origins drawing of these beats stands
-                logger.warning("film_board_failed", extra={"error": type(exc).__name__})
-                failed += passage["kinds"]
+            clips = None
+            # A busy worker can make the split render stumble: try again in one browser
+            # before giving the passage up. Its beats then get a drawn scene each below,
+            # never a bare picture.
+            for parts in (max(2, parallel + 1), 1):
+                try:
+                    clips = await _render_passage(passage, folder, fps, parts=parts)
+                    break
+                except browser.BrowserUnavailable:
+                    return {"drawn": drawn, "failed": failed + passage["kinds"]}
+                except Exception as exc:  # noqa: BLE001 - retried, then drawn shot by shot
+                    logger.warning("film_board_failed parts=%s %s: %s", parts,
+                                   type(exc).__name__, str(exc)[:300])  # fmt: skip
+            if clips is None:
                 continue
+            on_board.update(passage["indices"])
             for index, clip, seconds in zip(passage["indices"], clips, passage["seconds"], strict=True):
                 kind = str(beats[index].get("kind") or "")
                 _as_footage(beats[index], clip, kind, seconds)
@@ -418,7 +424,7 @@ async def restyle(beats: list[dict[str, Any]], *, folder: Path, label: str, acce
             except browser.BrowserUnavailable:
                 missing.set()
             except Exception as exc:  # noqa: BLE001 - the Origins drawing of this beat stands
-                logger.warning("film_scene_failed", extra={"kind": kind, "error": type(exc).__name__})
+                logger.warning("film_scene_failed %s %s: %s", kind, type(exc).__name__, str(exc)[:300])
             return None
 
     paths = await asyncio.gather(*(run(job) for job in jobs))
@@ -433,5 +439,6 @@ async def restyle(beats: list[dict[str, Any]], *, folder: Path, label: str, acce
 
 
 def restyle_sync(beats: list[dict[str, Any]], **kwargs: Any) -> dict[str, Any]:
-    """``restyle`` for code running in a worker thread."""
+    """``restyle`` for code running in a worker thread: the browsers get an event loop of
+    their own, so a busy server loop can never stall them into timing out."""
     return asyncio.run(restyle(beats, **kwargs))
