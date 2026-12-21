@@ -1219,7 +1219,22 @@ def beat_events(beat: dict[str, Any]) -> list[dict[str, Any]]:
         events.append({"t": 0.0, "sfx": "sub_drop"})
     elif transition == "leak":
         events.append({"t": 0.0, "sfx": "swell"})
-    if kind == "chapter":
+    own = beat.get("sfx_events")
+    if isinstance(own, list) and own:
+        from app.audio import sfx
+
+        # A drawn passage names its own cues: a sweep for each flight of the camera,
+        # paper when a card lands, a ticker under a count, a stamp on a record.
+        events += [
+            {
+                "t": round(float(e["t"]), 3),
+                "sfx": str(e["sfx"]),
+                **({"flight": True} if e.get("flight") else {}),
+            }
+            for e in own
+            if isinstance(e, dict) and str(e.get("sfx") or "") in sfx.SFX_NAMES
+        ]
+    elif kind == "chapter":
         events.append({"t": 0.0, "sfx": "sub_drop"})
     elif kind == "document":
         events += [{"t": 0.05, "sfx": "paper"}, {"t": 1.1, "sfx": "marker"}]
@@ -1509,7 +1524,8 @@ class OriginsRenderer:
                 beat["seconds"] = seconds
                 start = frames / FPS
                 events += [
-                    {"t": round(start + e["t"], 3), "sfx": e["sfx"], "beat": str(beat.get("kind"))}
+                    {"t": round(start + e["t"], 3), "sfx": e["sfx"], "beat": str(beat.get("kind")),
+                     **({"flight": True} if e.get("flight") else {})}
                     for e in beat_events(beat)
                 ]
                 frame: Image.Image | None = None

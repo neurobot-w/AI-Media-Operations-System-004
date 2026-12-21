@@ -248,11 +248,46 @@ async def stills(scene: dict[str, Any], *, seconds: float, folder: Path,
         await session.close()
 
 
-async def render(scene: dict[str, Any], *, seconds: float, folder: Path, output: Path,
-                 pictures: dict[str, str] | None = None, fps: int = FPS) -> dict[str, Any]:  # fmt: skip
-    """The whole shot as an MP4: every frame sought and photographed, then encoded."""
-    target = _write(scene, seconds, folder, pictures)
+async def render_parallel(scene: dict[str, Any], *, seconds: float, folder: Path, output: Path,
+                          pictures: dict[str, str] | None = None, fps: int = FPS,
+                          parts: int = 3) -> dict[str, Any]:  # fmt: skip
+    """A long shot split into ``parts`` stretches, each photographed by its own browser at
+    the same time, then joined without re-encoding. The page is seekable, so every
+    stretch draws exactly the frames the whole shot would."""
     count = max(1, round(seconds * fps))
+    parts = max(1, min(parts, count // (fps * 4) or 1))
+    if parts == 1:
+        return await render(scene, seconds=seconds, folder=folder, output=output,
+                            pictures=pictures, fps=fps)  # fmt: skip
+    bounds = [round(count * i / parts) for i in range(parts + 1)]
+    pieces = [folder / f"part-{i}.mp4" for i in range(parts)]
+    await asyncio.gather(*(
+        render(scene, seconds=seconds, folder=folder / f"part-{i}", output=pieces[i],
+               pictures=pictures, fps=fps, frames=range(bounds[i], bounds[i + 1]))
+        for i in range(parts)
+    ))  # fmt: skip
+    listing = folder / "parts.txt"
+    listing.write_text("".join(f"file '{p.resolve()}'\n" for p in pieces), encoding="utf-8")
+    joined = await asyncio.create_subprocess_exec(
+        "ffmpeg", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(listing),
+        "-c", "copy", "-movflags", "+faststart", str(output),
+        stderr=asyncio.subprocess.PIPE,
+    )  # fmt: skip
+    _, problems = await joined.communicate()
+    if joined.returncode != 0 or not output.is_file():
+        raise SceneFailed(f"The stretches could not be joined: {problems.decode()[-300:]}")
+    return {"frames": count, "fps": fps, "width": WIDTH, "height": HEIGHT, "path": str(output),
+            "parts": parts}  # fmt: skip
+
+
+async def render(scene: dict[str, Any], *, seconds: float, folder: Path, output: Path,
+                 pictures: dict[str, str] | None = None, fps: int = FPS,
+                 frames: range | None = None) -> dict[str, Any]:  # fmt: skip
+    """The whole shot as an MP4: every frame sought and photographed, then encoded.
+    ``frames`` limits it to a stretch of the shot."""
+    target = _write(scene, seconds, folder, pictures)
+    span = frames if frames is not None else range(max(1, round(seconds * fps)))
+    count = len(span)
     session = await _open(target.as_uri())
     encoder = await asyncio.create_subprocess_exec(
         "ffmpeg", "-loglevel", "error", "-y", "-f", "image2pipe", "-framerate", str(fps),
@@ -261,7 +296,7 @@ async def render(scene: dict[str, Any], *, seconds: float, folder: Path, output:
         stdin=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
     )  # fmt: skip
     try:
-        for frame in range(count):
+        for frame in span:
             await session.evaluate(f"window.__seek({frame / fps:.5f})")
             encoder.stdin.write(await session.shot(95))  # type: ignore[union-attr]
             await encoder.stdin.drain()  # type: ignore[union-attr]
