@@ -14,6 +14,7 @@ Chromium is found from ``CHROMIUM_BIN``, then ``chromium``/``chromium-browser`` 
 path. Without it ``BrowserUnavailable`` is raised and the caller keeps its own renderer.
 """
 
+# ruff: noqa: E501, ASYNC240
 from __future__ import annotations
 
 import asyncio
@@ -161,11 +162,14 @@ async def _open(url: str) -> _Session:
             binary, "--headless", "--remote-debugging-port=0", f"--user-data-dir={profile}",
             "--no-sandbox", "--disable-gpu", "--hide-scrollbars", "--mute-audio",
             "--disable-background-networking", "--disable-extensions", "--no-first-run",
+            # Containers have a small /dev/shm and a service user without a home folder.
+            "--disable-dev-shm-usage", "--disable-crash-reporter",
             # A dead proxy: the page can reach no network address, by name or by number.
             "--proxy-server=http://127.0.0.1:9", "--force-device-scale-factor=1",
             f"--window-size={WIDTH},{HEIGHT}", "about:blank",
         ],
         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        env={**os.environ, "HOME": profile},
     )  # fmt: skip
     endpoint = ""
     loop = asyncio.get_running_loop()

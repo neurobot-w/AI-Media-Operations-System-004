@@ -78,6 +78,12 @@ class Settings(BaseSettings):
     creative_director_provider: DirectorProviderName = "auto"
     gemini_director_model: str = ""
     creative_director_timeout_seconds: float = Field(default=90.0, gt=0, le=600)
+    # Motion-graphic shots drawn in headless Chromium (app.visual.browser_scenes). The
+    # house scenes need no key; with a director model each is written for its sentence
+    # and checked for up to this many correction rounds.
+    browser_scenes_enabled: bool = True
+    browser_scenes_per_section: int = Field(default=5, ge=0, le=16)
+    authored_scene_rounds: int = Field(default=2, ge=0, le=4)
 
     diagnostic_content_logging: bool = False
 

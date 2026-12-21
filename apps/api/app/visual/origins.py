@@ -611,7 +611,10 @@ def _draw_footage(scene: _Scene, frame: Image.Image, beat: dict[str, Any], t: fl
         if colour_key not in scene.cache:
             # Decided once per clip from its first frame, so the grade never flickers.
             scene.cache[colour_key] = scene.palette != "mono" and footage.is_colour(shot)
-        frame.paste(footage.grade(shot, colour=scene.cache[colour_key]), (0, 0))
+        if beat.get("own_look"):
+            frame.paste(shot.convert(frame.mode), (0, 0))
+        else:
+            frame.paste(footage.grade(shot, colour=scene.cache[colour_key]), (0, 0))
     pen = _Pen(frame)
     # Only the credit a licence asks for, small and out of the caption's way. The
     # archive's own title is a catalogue entry, not something to read on screen.
@@ -1872,10 +1875,12 @@ def plan_beats(
         if date:
             dated.append({"date": date.group(0), "label": _date_label(sentence, date)})
         beat: dict[str, Any]
-        if position in film and not quote:
+        if position in film and (not quote or film[position].get("own_look")):
             clip = film[position]
             beat = {
                 "kind": "footage",
+                # A graphic we rendered ourselves is shown as made, never regraded.
+                "own_look": bool(clip.get("own_look")),
                 "url": str(clip["url"]),
                 "start": float(clip.get("start") or 0),
                 "label": str(clip.get("label") or "")[:64],

@@ -57,6 +57,7 @@ from app.sections.sourcing import period_year as sourcing_period
 from app.sections.subject import film_subject
 from app.storytelling.story_shape import choose_shape, genre_look
 from app.visual import blender3d, origins, web_sources
+from app.visual.browser_scenes import shots as browser_shots
 from app.visual.look import Look
 
 logger = logging.getLogger(__name__)
@@ -2018,6 +2019,110 @@ class SectionService:
             memory["last_3d_template"] = wanted["template"]
             report("generating_assets", 0.7)
             check()
+        # ---- motion graphics: sentences a graphic explains (a quote, a sum, a date, a
+        # document, a run of years, a web of names) are drawn in the browser renderer, by
+        # the director model when one is configured, otherwise as a house scene.
+        made_scenes = 0
+        scene_provider = None
+        if self.settings.browser_scenes_enabled and self.settings.browser_scenes_per_section:
+            picked = creative_director.choose(self.settings)
+            scene_provider = picked[1] if picked else None
+        last_scene_kind = str(memory.get("last_scene_kind") or "")
+        for number, need in enumerate(needs):
+            if not self.settings.browser_scenes_enabled:
+                break
+            if made_scenes >= self.settings.browser_scenes_per_section:
+                break
+            if need.get("three_d") or any(
+                c.get("selected") and c["media_kind"] == "video" for c in chosen.get(number, [])
+            ):
+                continue
+            spoken = origins._sentences(str(segments[number]["text"] or ""))
+            total_words = max(1, sum(len(s.split()) for s in spoken))
+            names = list((need.get("entities") or {}).get("people_or_organisations") or [])
+            choice, at = None, 0
+            for at, sentence in enumerate(spoken):  # noqa: B007
+                choice = browser_shots.wants(
+                    sentence, names=[n for n in names if n in sentence],
+                    subject=title, avoid=last_scene_kind,
+                )  # fmt: skip
+                if choice:
+                    break
+            if not choice:
+                continue
+            sentence = spoken[at]
+            seconds = float(need["seconds"]) * len(sentence.split()) / total_words
+            if seconds < 3.0:
+                continue
+            target = folder / f"scene-{number + 1:02d}-{choice[0]}.mp4"
+            shot_number = int(memory.get("scene_count") or 0) + 1
+            try:
+                record = await browser_shots.make(
+                    text=sentence, planned=choice,
+                    label=str(segments[number]["chapter"] or title)[:40],
+                    number=shot_number, seconds=min(seconds, 12.0), accent=tuple(look.accent),
+                    folder=folder / f"scene-{number + 1:02d}", output=target, fps=fps,
+                    provider=scene_provider, rounds=self.settings.authored_scene_rounds,
+                    context=title,
+                )  # fmt: skip
+            except browser_shots.browser.BrowserUnavailable:
+                failures.append(
+                    {
+                        "code": "browser_missing", "severity": "warn", "area": "visual",
+                        "message": "Motion-graphic shots were planned for this section but "
+                        "Chromium is not installed on this worker, so the older graphics "
+                        "were used.",
+                        "fix": "Deploy the API image that includes Chromium (see the "
+                        "Dockerfile), then request a revision of this section.",
+                    }
+                )  # fmt: skip
+                break
+            except Exception as exc:  # noqa: BLE001 - the older graphic stands
+                failures.append(
+                    {
+                        "code": "browser_scene_failed", "severity": "warn", "area": "visual",
+                        "message": f"A {choice[0]} motion graphic failed to render "
+                        f"({type(exc).__name__}: {str(exc)[:200]}); the older graphic was used.",
+                        "fix": "Request a revision to try again.",
+                    }
+                )  # fmt: skip
+                continue
+            if not record:
+                continue
+            digest = await asyncio.to_thread(_sha256, target)
+            asset = {
+                "segment": number, "sentence_in_segment": at,
+                "media_kind": "video", "asset_type": "2d_generated",
+                "asset_id": f"scene:{digest[:16]}", "provider": "browser_scene",
+                "external_id": digest[:16],
+                "title": f"Motion graphic: {record['kind']}",
+                "creator": "NEURO DOCUMENTARY AI",
+                "source_url": "", "file_url": "",
+                "licence_name": "Original graphic made by this application",
+                "licence_url": "", "attribution": "",
+                "rights_status": "owned", "commercial_use": "allowed",
+                "verification_status": "generated_illustration_not_evidence",
+                "verification_notes": "A motion graphic that sets the narration's own words "
+                "and figures. It depicts no real person, place or document.",
+                "relevance": {"method": "sentence_content", "reason": f"{record['kind']} in "
+                              f"the sentence; written by {record['written_by']}"},
+                "path": str(target), "sha256": digest, "content_type": "video/mp4",
+                "width": record["width"], "height": record["height"],
+                "duration_seconds": record["frames"] / fps,
+                "downloaded_at": utc_now().isoformat(),
+                "selected": True, "rejected_reason": "", "query": "", "label": "",
+                "credit": "", "render": record, "metadata": {}, "record": "",
+            }  # fmt: skip
+            chosen[number] = [asset] + list(chosen.get(number, []))
+            considered.append(asset)
+            made_scenes += 1
+            last_scene_kind = record["kind"]
+            memory["last_scene_kind"] = last_scene_kind
+            memory["scene_count"] = shot_number
+            report("generating_assets", 0.9)
+            check()
+        if scene_provider is not None:
+            await scene_provider.close()
         look = replace(look, palette=_palette(chosen, memory))
         # With Claude or a paid Gemini configured, a director model plans this section's
         # camera, cuts and music over the rules plan; without one this is a no-op.

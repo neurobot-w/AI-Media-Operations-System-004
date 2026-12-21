@@ -278,7 +278,9 @@ async def main() -> None:  # noqa: PLR0915
     (out / "scenes.txt").write_text("".join(f"file '{p.resolve()}'\n" for p in scene_files))
 
     audio_cfg = profile["audio"]
-    style = captions.force_style(profile["captions"])
+    # Low in the frame, where the films put them; the profile's "center" layout sat the
+    # captions on top of the scene's own lettering.
+    style = captions.force_style({**profile["captions"], "layout": "bottom"})
     final = out / "krakatoa-demo.mp4"
     subtitle = str((out / "captions.srt").resolve()).replace(":", r"\:")
     run(

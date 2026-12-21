@@ -686,7 +686,6 @@ def build(
             clips=[
                 {
                     "url": a["path"],
-                    "sentence": 0,
                     "start": 0.0,
                     "label": a.get("label", ""),
                     "credit": a.get("credit", ""),
@@ -696,6 +695,8 @@ def build(
                     "license_name": a.get("licence_name"),
                     "rights_status": a.get("rights_status"),
                     "title": a.get("title"),
+                    "sentence": int(a.get("sentence_in_segment") or 0),
+                    "own_look": a.get("asset_type") == "2d_generated",
                 }
                 for a in clips[:1]
             ],

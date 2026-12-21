@@ -7,6 +7,7 @@ Sonnet and carries on, so a key added later keeps working without a code change.
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import re
@@ -68,7 +69,7 @@ class AnthropicProvider:
 
     def _body(self, request: LLMRequest) -> dict[str, Any]:
         system: list[str] = []
-        messages: list[dict[str, str]] = []
+        messages: list[dict[str, Any]] = []
         for message in request.messages:
             if message.role == "system":
                 system.append(message.content)
@@ -76,6 +77,18 @@ class AnthropicProvider:
                 messages.append({"role": message.role, "content": message.content})
         if not messages or messages[0]["role"] != "user":
             messages.insert(0, {"role": "user", "content": "Continue."})
+        if request.images:
+            last = next(m for m in reversed(messages) if m["role"] == "user")
+            last["content"] = [
+                *(
+                    {"type": "image", "source": {
+                        "type": "base64", "media_type": "image/jpeg",
+                        "data": base64.b64encode(image).decode(),
+                    }}
+                    for image in request.images
+                ),
+                {"type": "text", "text": str(last["content"])},
+            ]  # fmt: skip
         if request.response_schema is not None:
             schema = strict_json_schema(request.response_schema, self.name)
             system.append(
