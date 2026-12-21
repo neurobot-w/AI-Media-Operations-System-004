@@ -37,6 +37,7 @@ from app.core.config import Settings  # noqa: E402
 from app.reference import captions  # noqa: E402
 from app.reference.qc import style_report  # noqa: E402
 from app.visual import origins  # noqa: E402
+from app.visual.browser_scenes import shots as browser_shots  # noqa: E402
 from app.visual.connectors import WikimediaCommonsVisualConnector  # noqa: E402
 from app.visual.free_sources import FREE_RIGHTS  # noqa: E402
 from app.visual.look import Look  # noqa: E402
@@ -198,6 +199,7 @@ async def main() -> None:  # noqa: PLR0915
     credits: list[dict[str, Any]] = []
     scene_files: list[Path] = []
     plan: list[dict[str, Any]] = []
+    graphics = 0
 
     for number, chapter in enumerate(CHAPTERS, start=1):
         print(f"chapter {number}: {chapter['title']}")
@@ -222,7 +224,30 @@ async def main() -> None:  # noqa: PLR0915
             local += length + 0.35
         scene_audio = np.concatenate(audio)
         seconds = len(scene_audio) / rate
+        # Sentences a graphic explains (a quote, a sum, a date, a run of years) get a
+        # motion-graphic shot from the browser renderer, as they do in a produced film.
+        clips: list[dict[str, Any]] = []
+        last_kind = ""
+        for at, (sentence, length) in enumerate(zip(sentences, lengths, strict=True)):
+            if not browser_shots.available() or len(clips) >= 3 or length + 0.35 < 3.0:
+                continue
+            choice = browser_shots.wants(sentence, subject=TITLE, avoid=last_kind)
+            if not choice:
+                continue
+            target = out / "scenes" / f"graphic-{number:02d}-{at:02d}.mp4"
+            made = await browser_shots.make(
+                text=sentence, planned=choice, label=chapter["title"], number=graphics + 1,
+                seconds=min(length + 0.35, 12.0), accent=tuple(look.accent),
+                folder=out / "scenes" / f"graphic-{number:02d}-{at:02d}", output=target,
+            )  # fmt: skip
+            if made:
+                graphics += 1
+                last_kind = made["kind"]
+                clips.append({"sentence": at, "url": str(target), "own_look": True,
+                              "label": "", "credit": ""})  # fmt: skip
+                print(f"  graphic: {made['kind']} ({made['camera']}) for sentence {at + 1}")
         beats = origins.plan_beats(
+            clips=clips,
             narration=chapter["text"],
             title=TITLE,
             chapter_title=chapter["title"],
@@ -233,6 +258,9 @@ async def main() -> None:  # noqa: PLR0915
             seconds=seconds,
             look=look,
         )
+        for beat in beats:
+            if beat.get("kind") == "footage":
+                beat["clip"] = beat["url"]  # already a file on this machine
         # Picture follows the voice: with one beat per sentence after the chapter card,
         # each beat lasts exactly as long as its sentence is spoken.
         if len(beats) == len(lengths) + 1:
@@ -278,7 +306,9 @@ async def main() -> None:  # noqa: PLR0915
     (out / "scenes.txt").write_text("".join(f"file '{p.resolve()}'\n" for p in scene_files))
 
     audio_cfg = profile["audio"]
-    style = captions.force_style(profile["captions"])
+    # Low in the frame, where the films put them; the profile's "center" layout sat the
+    # captions on top of the scene's own lettering.
+    style = captions.force_style({**profile["captions"], "layout": "bottom"})
     final = out / "krakatoa-demo.mp4"
     subtitle = str((out / "captions.srt").resolve()).replace(":", r"\:")
     run(

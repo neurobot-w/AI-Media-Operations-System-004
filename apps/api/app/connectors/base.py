@@ -32,6 +32,8 @@ class SearchRequest(BaseModel):
     search_depth: Literal["basic", "advanced"] = "basic"
     topic: Literal["general", "news"] | None = None
     days: int | None = Field(default=None, ge=1, le=30)
+    # Only these sites ("newyorker.com"); a provider without the filter ignores it.
+    include_domains: list[str] | None = Field(default=None, max_length=300)
 
 
 class SearchResult(BaseModel):

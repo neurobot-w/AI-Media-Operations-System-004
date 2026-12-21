@@ -138,8 +138,14 @@ def write_package(
     key: Any,
     researched: bool = True,
     credits: list[str] | None = None,
+    source_sites: list[str] | None = None,
+    headlines: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Draw the thumbnails and write the wording and caption files (blocking)."""
+    """Draw the thumbnails and write the wording and caption files (blocking).
+
+    ``source_sites`` are the pages the story was researched from and the pictures were
+    taken from; each site is listed once under "Sources" in the description."""
+    from app.core.source_sites import source_lines
     from app.video.presentation import build_kit
 
     rows = sentences(script, timeline)
@@ -151,6 +157,7 @@ def write_package(
         script=" ".join(r["text"] for r in rows),
         chapters=marks,
         sources=sources,
+        headlines=headlines,
     )
     if not researched:
         # A pasted script has no research dossier behind it: do not claim one.
@@ -164,6 +171,15 @@ def write_package(
             "This film was made from a pasted script, so the description makes no claim "
             "about its sources."
         )
+    site_lines = source_lines(list(source_sites or []))
+    if site_lines:
+        long = kit["captions"].get("long") or {}
+        long["description"] = (
+            str(long.get("description") or "").rstrip()
+            + "\n\nSources\n"
+            + "\n".join(f"- {line}" for line in site_lines)
+        )
+        long["sources"] = site_lines
     credit_lines = list(dict.fromkeys(c for c in credits or [] if c.strip()))
     if credit_lines:
         # Pictures and clips taken from Pinterest, Google or YouTube are credited by name.

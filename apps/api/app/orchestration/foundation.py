@@ -101,7 +101,8 @@ class FoundationWorkflow:
         duration_ms = (time.perf_counter() - started) * 1000
         status = "success" if state.get("status") == "success" else "failed"
         provider_value = state.get("provider")
-        provider_name = provider_value if provider_value in {"openai", "ollama", "gemini"} else None
+        known = {"openai", "ollama", "gemini", "anthropic"}
+        provider_name = provider_value if provider_value in known else None
         model_name = state.get("model") or None
         error_category = state.get("error_category")
         run = WorkflowRun(

@@ -246,6 +246,10 @@ class ScriptApprovalIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     note: str = Field(default="", max_length=3000)
+    # A script the editorial engine did not approve goes to production only when a
+    # person says so, in words, and the reason is kept with the approval.
+    override: bool = False
+    override_reason: str = Field(default="", max_length=1000)
 
 
 class ScriptRevisionBlockIn(BaseModel):

@@ -655,8 +655,12 @@ def build(
     directives: dict[str, Any],
     voice: dict[str, Any],
     previous: dict[str, Any] | None,
+    director_plan: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Shots for the section. ``assets`` maps a segment number to its selected assets."""
+    """Shots for the section. ``assets`` maps a segment number to its selected assets.
+
+    ``director_plan`` is the director model's plan (``app.sections.creative_director``),
+    laid over the rules plan when Claude or a paid Gemini is configured."""
     shown = memory.setdefault("shown", {})
     seconds_total = frames / fps
     edges = [round(s["start"] * fps) for s in segments] + [frames]
@@ -682,7 +686,6 @@ def build(
             clips=[
                 {
                     "url": a["path"],
-                    "sentence": 0,
                     "start": 0.0,
                     "label": a.get("label", ""),
                     "credit": a.get("credit", ""),
@@ -692,6 +695,8 @@ def build(
                     "license_name": a.get("licence_name"),
                     "rights_status": a.get("rights_status"),
                     "title": a.get("title"),
+                    "sentence": int(a.get("sentence_in_segment") or 0),
+                    "own_look": a.get("asset_type") == "2d_generated",
                 }
                 for a in clips[:1]
             ],
@@ -777,6 +782,13 @@ def build(
         previous_chapter=memory.get("last_chapter"),
         memory=memory,
     )
+    if director_plan:
+        from app.sections import creative_director
+
+        creative_director.apply(
+            beats, decisions, director_plan,
+            cuts_only=directives.get("transitions") == "cuts_only",
+        )  # fmt: skip
     if directives.get("transitions") == "cuts_only":
         for beat in beats:
             beat["transition"] = "cut"

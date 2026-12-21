@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import re
@@ -101,6 +102,16 @@ class GeminiProvider:
             contents.append({"role": role, "parts": [{"text": message.content}]})
         if not contents:
             contents = [{"role": "user", "parts": [{"text": "Continue."}]}]
+        if request.images:
+            last = next((c for c in reversed(contents) if c["role"] == "user"), contents[-1])
+            last["parts"] = [
+                *(
+                    {"inline_data": {"mime_type": "image/jpeg",
+                                     "data": base64.b64encode(image).decode()}}
+                    for image in request.images
+                ),
+                *last["parts"],
+            ]  # fmt: skip
         generation_config: dict[str, Any] = {"maxOutputTokens": request.max_output_tokens}
         if request.response_schema is not None:
             generation_config["responseMimeType"] = "application/json"

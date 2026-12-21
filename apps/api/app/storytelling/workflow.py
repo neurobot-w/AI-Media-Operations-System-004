@@ -10,6 +10,7 @@ from langgraph.graph import END, START, StateGraph
 
 from app.models import ScriptProject, ScriptRun
 from app.services.llm.retry import LLMRouter
+from app.storytelling import editorial_engine
 from app.storytelling.agents import (
     AudienceRetentionEngineeringAgent,
     ChapterDraft,
@@ -23,6 +24,7 @@ from app.storytelling.agents import (
     SceneAndSequencePlannerAgent,
     ScriptAgentUnavailable,
     ScriptIntegrityAgent,
+    _ask,
     minimum_word_total,
     target_word_total,
 )
@@ -39,6 +41,7 @@ SCRIPT_STAGES = (
     "scene_sequence_planner",
     "editorial_voice_quality",
     "script_integrity",
+    "editorial_approval",
     "persist_version",
 )
 
@@ -103,6 +106,7 @@ class ScriptDevelopmentWorkflow:
             "scene_sequence_planner": self._scene_sequence_planner,
             "editorial_voice_quality": self._editorial_voice_quality,
             "script_integrity": self._script_integrity,
+            "editorial_approval": self._editorial_approval,
             "persist_version": self._persist_version,
         }
         graph = StateGraph(ScriptState)
@@ -125,7 +129,8 @@ class ScriptDevelopmentWorkflow:
         graph.add_edge("documentary_scriptwriter", "scene_sequence_planner")
         graph.add_edge("scene_sequence_planner", "editorial_voice_quality")
         graph.add_edge("editorial_voice_quality", "script_integrity")
-        graph.add_edge("script_integrity", "persist_version")
+        graph.add_edge("script_integrity", "editorial_approval")
+        graph.add_edge("editorial_approval", "persist_version")
         graph.add_edge("persist_version", END)
         self.graph = graph.compile()
 
@@ -735,6 +740,73 @@ class ScriptDevelopmentWorkflow:
             "BLOCKED_PENDING_ADDITIONAL_RESEARCH",
         }
         return updates
+
+    async def _editorial_approval(self, state: ScriptState) -> ScriptState:
+        """The whole script is scored, corrected and scored again, three times at most.
+        What it earns travels with the version; an unapproved script cannot be approved
+        for production without a recorded override."""
+        context = state["context"]
+        config = dict(context["config"])
+        config.setdefault("words_per_minute", self.service.settings.script_words_per_minute)
+        use_model = bool(config.get("allow_model_processing", True))
+        used = {"calls": 0, "input": 0, "output": 0}
+
+        async def ask(schema: Any, purpose: str, instructions: str, payload: dict[str, Any]) -> Any:
+            if int(state.get("model_call_count", 0)) + used["calls"] >= self._call_budget(state):
+                return None
+            output, response, error = await _ask(
+                self.router,
+                schema=schema,
+                purpose=purpose,
+                instructions=instructions,
+                payload=payload,
+                max_output_tokens=self.service.settings.script_max_output_tokens,
+            )
+            used["calls"] += 1
+            if response is not None:
+                used["input"] += int(getattr(response, "input_tokens", 0) or 0)
+                used["output"] += int(getattr(response, "output_tokens", 0) or 0)
+            if error:
+                logger.warning(
+                    "script_editorial_model_unavailable",
+                    extra={"project_id": state.get("project_id"), "purpose": purpose,
+                           "category": error},
+                )  # fmt: skip
+            return output
+
+        result = await editorial_engine.review_and_revise(
+            list(state.get("chapters", [])),
+            claims=list(context.get("claims", [])),
+            architecture=dict(state.get("architecture") or {}),
+            config=config,
+            integrity_report=dict(state.get("integrity_report") or {}),
+            ask=ask if use_model and self.router is not None else None,
+        )
+        assessment = result["assessment"]
+        review = dict(state.get("editorial_review") or {})
+        review["quality"] = assessment
+        logger.info(
+            "script_editorial_assessment",
+            extra={
+                "project_id": state.get("project_id"),
+                "status": assessment["status"],
+                "total": assessment["total"],
+                "cycles": assessment["revision_cycles"],
+            },
+        )
+        return cast(
+            ScriptState,
+            {
+                "chapters": result["chapters"],
+                "editorial_review": review,
+                "model_call_count": int(state.get("model_call_count", 0)) + used["calls"],
+                "input_tokens": int(state.get("input_tokens", 0)) + used["input"],
+                "output_tokens": int(state.get("output_tokens", 0)) + used["output"],
+                "warnings": self._merge_warnings(
+                    state, () if assessment["approved"] else ("editorial_not_approved",)
+                ),
+            },
+        )
 
     async def _persist_version(self, state: ScriptState) -> ScriptState:
         await self.service._persist_script_package(

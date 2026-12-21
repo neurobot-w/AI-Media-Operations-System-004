@@ -62,7 +62,7 @@ from app.schemas.storytelling import (
     ScriptVersionOut,
 )
 from app.services.llm.retry import LLMRouter
-from app.storytelling import imported
+from app.storytelling import editorial_engine, imported
 from app.storytelling.agents import (
     AgentResult,
     ChapterDraft,
@@ -702,6 +702,39 @@ class DocumentaryScriptService:
             ),
         }
 
+    async def get_quality(self, project_id: uuid.UUID) -> dict[str, Any]:
+        """The editorial assessment of the active version, for the dashboard."""
+        detail = await self.get_project(project_id)
+        version = detail.active_version
+        quality = (version.integrity_report or {}).get("editorial_quality") if version else None
+        overrides = [
+            {"note": item.note, "at": item.created_at}
+            for item in detail.approvals
+            if "editorial override:" in (item.note or "")
+            and (version is None or item.version_id == version.id)
+        ]
+        return {
+            "project_id": str(project_id),
+            "version_id": str(version.id) if version else None,
+            "version_number": version.version_number if version else None,
+            "version_status": version.status if version else None,
+            "assessed": isinstance(quality, dict),
+            "approved": bool(isinstance(quality, dict) and quality.get("approved")),
+            "status": quality.get("status")
+            if isinstance(quality, dict)
+            else "NOT ASSESSED",
+            "quality": quality if isinstance(quality, dict) else {},
+            "override": overrides[0] if overrides else None,
+            "pass_total": editorial_engine.PASS_TOTAL,
+            "max_revision_cycles": editorial_engine.MAX_REVISION_CYCLES,
+            "notice": (
+                "A version written before the editorial engine existed has no assessment. "
+                "Save an edit or retry the run to have it assessed."
+                if not isinstance(quality, dict)
+                else ""
+            ),
+        }
+
     async def get_versions(self, project_id: uuid.UUID) -> list[ScriptVersionOut]:
         detail = await self.get_project(project_id)
         return detail.versions
@@ -974,6 +1007,7 @@ class DocumentaryScriptService:
                 "scene_sequence_planner",
                 "editorial_voice_quality",
                 "script_integrity",
+                "editorial_approval",
                 "persist_version",
             ):
                 stages.pop(stage, None)
@@ -1281,7 +1315,11 @@ class DocumentaryScriptService:
                     )
                     return await self.approve_project(
                         project_id,
-                        ScriptApprovalIn(note=(payload.note.strip() + note_suffix)[:3000]),
+                        ScriptApprovalIn(
+                            note=(payload.note.strip() + note_suffix)[:3000],
+                            override=payload.override,
+                            override_reason=payload.override_reason,
+                        ),
                     )
             elif project.status != "awaiting_final_approval":
                 advisories.append(f"approved while '{project.status}'")
@@ -1323,6 +1361,24 @@ class DocumentaryScriptService:
                 advisories.append(f"{len(editorial_blockers)} major/critical editorial finding(s)")
             if version.status == "approved":
                 raise ScriptConflict("This script version is already approved and immutable.")
+            # The editorial engine decides whether a script is ready. A person can still
+            # send an unapproved one to production, but only by saying so and why.
+            quality = report.get("editorial_quality")
+            passed = isinstance(quality, dict) and bool(quality.get("approved"))
+            if not passed:
+                verdict = (
+                    f"{editorial_engine.NOT_APPROVED} ({quality.get('total', 0)}/100). "
+                    + " ".join(str(r) for r in (quality.get("reasons") or [])[:6])
+                    if isinstance(quality, dict)
+                    else "This version has not been through the editorial assessment."
+                )
+                reason_given = payload.override_reason.strip()
+                if not payload.override or len(reason_given) < 10:
+                    raise ScriptConflict(
+                        verdict + " Correct the script and save a new version, or approve "
+                        "it with an override and a written reason of at least ten characters."
+                    )
+                advisories.append("editorial override: " + reason_given)
             version.status = "approved"
             version.approved_at = datetime.now(UTC)
             project.status = "approved"
@@ -2510,6 +2566,12 @@ class DocumentaryScriptService:
                 for key in block_keys:
                     block_rows[key].scene_ids.append(scene_key)
             wpm = int(config.get("words_per_minute", self.settings.script_words_per_minute))
+            quality = (
+                editorial_review.get("quality") if isinstance(editorial_review, dict) else None
+            )
+            if isinstance(quality, dict):
+                # The assessment travels with the version it judged.
+                integrity_report = {**integrity_report, "editorial_quality": quality}
             version.word_count = total_words
             version.estimated_runtime_minutes = estimated_runtime_minutes(total_words, wpm)
             version.intended_runtime_minutes = int(config.get("target_runtime_minutes", 15))
@@ -2551,11 +2613,12 @@ class DocumentaryScriptService:
             editorial_blockers = any(
                 item.get("severity") in {"critical", "major"} for item in editorial_issues
             )
+            not_approved = isinstance(quality, dict) and not quality.get("approved")
             project.status = (
                 "awaiting_research"
                 if open_requests or integrity_status == "BLOCKED_PENDING_ADDITIONAL_RESEARCH"
                 else "requires_correction"
-                if integrity_status == "REQUIRES_CORRECTION" or editorial_blockers
+                if integrity_status == "REQUIRES_CORRECTION" or editorial_blockers or not_approved
                 else "awaiting_final_approval"
             )
             project.progress = 1.0
@@ -2890,6 +2953,7 @@ class DocumentaryScriptService:
             "scene_sequence_planner",
             "editorial_voice_quality",
             "script_integrity",
+            "editorial_approval",
             "persist_version",
         ):
             stages.pop(stage, None)

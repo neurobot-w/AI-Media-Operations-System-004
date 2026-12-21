@@ -9,6 +9,7 @@ from typing import Any, Generic, Literal, TypeVar
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.youtube_craft import (
+    EDITORIAL_STANDARD,
     SCRIPT_RULES,
     SPOKEN_STYLE,
     script_craft_warnings,
@@ -16,6 +17,7 @@ from app.core.youtube_craft import (
 from app.services.llm.base import LLMMessage, LLMRequest, LLMResponse
 from app.services.llm.errors import LLMRouterError
 from app.services.llm.retry import LLMRouter
+from app.storytelling import editorial_checks
 from app.storytelling.story_shape import BANNED_PHRASES, stock_phrase
 from app.storytelling.story_shape import role as story_role
 
@@ -655,6 +657,10 @@ def auto_chapter_count(config: dict[str, Any], evidence_count: int = 0, *, limit
     if preferred >= 2:
         return min(preferred, limit)
     runtime = max(1, int(config.get("target_runtime_minutes", 15)))
+    if runtime < 5:
+        # A short film is one continuous story; three chapters in two minutes meant
+        # each one re-introduced the case (the review's biggest complaint).
+        return 2
     count = max(3, round(runtime / 2.5))
     if evidence_count:
         count = min(count, max(3, evidence_count))
@@ -1341,9 +1347,31 @@ class DocumentaryScriptwriterAgent:
                     }
                 )
             )
+        # A chapter that restates what earlier chapters said loses the viewer; the
+        # restated sentences go, the new ones stay.
+        restated = 0
+        if blocks:
+            trimmed = []
+            context = already_said
+            for block in blocks:
+                kept = editorial_checks.drop_restatements(block.text, context)
+                if kept != block.text:
+                    restated += 1
+                if kept:
+                    trimmed.append(block.model_copy(update={"text": kept}))
+                    context = f"{context} {kept}"
+            blocks = [b.model_copy(update={"paragraph_order": i}) for i, b in enumerate(trimmed)]
         if blocks:
             output = output.model_copy(update={"narration": blocks})
         craft_notes = script_craft_warnings(" ".join(block.text for block in blocks))
+        loaded = editorial_checks.loaded_terms(
+            " ".join(block.text for block in blocks),
+            json.dumps(payload["supporting_claims"], default=str),
+        )
+        if loaded:
+            craft_notes.append("loaded words no source uses: " + ", ".join(loaded))
+        if restated:
+            craft_notes.append(f"restated earlier chapters in {restated} block(s); trimmed")
         invented = unsupported_names(
             " ".join(block.text for block in blocks),
             " ".join(
@@ -1704,8 +1732,49 @@ class EditorialVoiceQualityAgent:
         "Return specific issues and optional revised text only for clear language improvements. "
         "Flag machine phrasing, sentences over 25 words, beats joined with 'and then', "
         "channel intros or subscribe requests before the payoff, and hooks that do not "
-        "confirm the title's promise in the first 15 seconds."
-    )
+        "confirm the title's promise in the first 15 seconds. Hold the script to this "
+        "standard and flag every break of it as major: "
+    ) + EDITORIAL_STANDARD
+
+    @staticmethod
+    def standard_issues(chapters: list[ChapterDraft]) -> list[EditorialIssue]:
+        """The editorial standard checked by rule, so it holds whoever wrote the script."""
+        issues: list[EditorialIssue] = []
+        blocks = [(b.block_key, b.text) for chapter in chapters for b in chapter.blocks]
+        for n, item in enumerate(editorial_checks.restatements(blocks)[:20]):
+            issues.append(EditorialIssue(
+                issue_id=f"restates-{n}-{item.block_key}"[:80], block_key=item.block_key,
+                category="repetition", severity="major" if item.overlap >= 0.85 else "minor",
+                issue=f"Says again what {item.earlier_key} already said: '{item.sentence[:300]}'",
+                suggestion="Cut it, or replace it with a fact the viewer has not heard yet.",
+            ))  # fmt: skip
+        for block_key, text in blocks:
+            formulas = editorial_checks.record_formulas(text)
+            flat = editorial_checks.weak_questions(text)
+            if formulas:
+                issues.append(EditorialIssue(
+                    issue_id=f"record-voice-{block_key}"[:80], block_key=block_key,
+                    category="tone", severity="minor",
+                    issue=f"Reads the record aloud ('{formulas[0]}').",
+                    suggestion="Tell what happened and attribute it in passing "
+                    "('her lawyers argued', 'the court ruled').",
+                ))  # fmt: skip
+            if flat:
+                issues.append(EditorialIssue(
+                    issue_id=f"flat-question-{block_key}"[:80], block_key=block_key,
+                    category="transition", severity="minor",
+                    issue=f"A question with no conflict in it: '{flat[0][:300]}'",
+                    suggestion="Ask why, or set the fact against what it contradicts.",
+                ))  # fmt: skip
+        texts = [" ".join(b.text for b in chapter.blocks) for chapter in chapters]
+        for n, sentence in enumerate(editorial_checks.chronology_jumps(texts)[:10]):
+            issues.append(EditorialIssue(
+                issue_id=f"time-jump-{n}", category="context_gap", severity="minor",
+                issue=f"Goes back to a year the film already left: '{sentence[:300]}'",
+                suggestion="After the opening, tell events forward in time; give each "
+                "event once, where it happened.",
+            ))  # fmt: skip
+        return issues
 
     async def run(
         self,
@@ -1764,6 +1833,8 @@ class EditorialVoiceQualityAgent:
                         )
                     )
                 seen[normalized] = block.block_key
+            known = {issue.issue_id for issue in issues}
+            issues += [i for i in self.standard_issues(chapters) if i.issue_id not in known]
             output = EditorialReview(
                 summary=(
                     "Deterministic spoken-language review completed. It "
@@ -1784,7 +1855,15 @@ class EditorialVoiceQualityAgent:
             block.model_copy(update={"claim_ids": allowed_blocks[block.block_key].claim_ids})
             for block in revised
         ]
-        output = output.model_copy(update={"revised_blocks": revised, "analysis_method": "llm"})
+        known = {issue.issue_id for issue in output.issues}
+        extra = [i for i in self.standard_issues(chapters) if i.issue_id not in known]
+        output = output.model_copy(
+            update={
+                "revised_blocks": revised,
+                "analysis_method": "llm",
+                "issues": (list(output.issues) + extra)[:200],
+            }
+        )
         return AgentResult(
             output,
             "llm",
