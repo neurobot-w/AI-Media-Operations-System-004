@@ -20,6 +20,9 @@ ARTICLE = """<html><head><title>Edith Macefield</title>
 <figure><img src="/media/court.jpg">
 <figcaption>Outside the courthouse (AP Photo/Elaine Thompson)</figcaption></figure>
 <figure><img src="/media/tiny.jpg" width="120"><figcaption>Macefield thumbnail</figcaption></figure>
+<figure><img src="/media/related.jpg" width="1200" height="800"></figure>
+<figure><img src="/media/mall.jpg" width="1200" height="800">
+<figcaption>A shopping mall at night</figcaption></figure>
 </body></html>"""
 
 
@@ -39,6 +42,7 @@ def test_a_page_gives_its_captioned_pictures_but_not_logos_or_agency_photos() ->
     assert "https://www.historylink.org/media/house-2015.jpg" in urls
     assert "https://www.historylink.org/media/edith-1600.jpg" in urls  # widest of the srcset
     assert not any("logo" in url or "court" in url or "tiny" in url for url in urls)
+    assert not any("related" in url for url in urls)  # no caption of its own
     assert pictures[0].lead and pictures[0].publisher == "HistoryLink"
 
 
@@ -57,6 +61,7 @@ async def test_story_pages_are_searched_and_credited() -> None:
     page = "https://www.historylink.org/file/11092"
     found = await source.search("Edith Macefield saxophone", pages=[page])
     assert found and "saxophone" in found[0].title
+    assert not any("mall" in c.file_url for c in found)  # its caption is about something else
     top = found[0]
     assert top.rights_status == "credited_web" and top.source_url == page
     assert top.creator == "HistoryLink"

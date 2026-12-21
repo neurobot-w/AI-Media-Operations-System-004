@@ -199,12 +199,14 @@ async def _open(url: str) -> _Session:
             {"width": WIDTH, "height": HEIGHT, "deviceScaleFactor": 1, "mobile": False},
         )
         await session.call("Page.navigate", {"url": url})
-        for _ in range(100):
+        # Pictures and fonts are inlined or beside the page; on a busy worker they can
+        # still take a while to decode, so the page gets half a minute to be ready.
+        for _ in range(300):
             if await session.evaluate(
                 "document.readyState==='complete' && typeof window.__seek==='function'"
             ):
                 break
-            await asyncio.sleep(0.05)
+            await asyncio.sleep(0.1)
         else:
             raise SceneFailed("The scene page did not finish loading.")
         await session.evaluate("document.fonts.ready.then(()=>true)")
