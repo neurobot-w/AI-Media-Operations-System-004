@@ -151,7 +151,35 @@ HOUSE_STYLE = (
     "in every beat, and describe what can be seen, because the edit cuts real pictures "
     "and footage to the words."
 )
-SCRIPT_RULES = SCRIPT_RULES + " " + HOUSE_STYLE
+# Lessons from an outside editorial review of one of our scripts (Alexee Trevizo, scored
+# 3.5/10: strong research, weak storytelling). Checked by rule in
+# app.storytelling.editorial_checks as well as asked for here.
+EDITORIAL_STANDARD = (
+    "Editorial standard: every paragraph must add a new fact, change what the viewer "
+    "understands, open a conflict or resolve a question; otherwise cut it. Say each fact "
+    "once (an autopsy, an arrest, a ruling is explained one time, then only referred to "
+    "when it adds something new), and never open a chapter by recapping the last one. "
+    "Organise the whole film around one central question that gives it a destination. "
+    "If the most extraordinary fact is the latest development (a ruling, a twist), open on "
+    "it in the first ten seconds, then rewind and tell the rest forward in time, so the "
+    "viewer always knows when they are. A question to the viewer must hold a conflict "
+    "('Why would a court throw out what she said?'), never just ask for the next fact "
+    "('What did the court decide?'); at most one per chapter. Tell the story in a human "
+    "voice: cause and effect, contrast, the telling detail. Do not read the database "
+    "aloud: 'court records show', 'official documents reveal', 'the record sets the "
+    "timeline' may appear once in the whole film at most; attribute in passing ('her "
+    "lawyers argued', 'the court ruled'). Attribute every allegation, ruling and disputed "
+    "claim to who makes it, and give competing accounts as competing accounts, never as "
+    "settled while a case is open. Use neutral, sourced words: 'statements' not "
+    "'confessions', 'accused' not 'killer', unless a source itself uses the word. Get "
+    "dates, counts and charges exactly as the sources give them, keep separate events "
+    "separate (a ruling and a later motion are two events), and give a person's age at "
+    "the event apart from their age now. No sensory or physical detail a source does not "
+    "give (no 'heavier-than-usual bag'). Leave out a date or event that needs a long "
+    "explanation the film cannot spare. End by answering the central question as far as "
+    "the evidence allows and naming what is still open."
+)
+SCRIPT_RULES = SCRIPT_RULES + " " + HOUSE_STYLE + " " + EDITORIAL_STANDARD
 
 # What each part of the script has to do, by its position in the running order.
 CHAPTER_ROLES = {
@@ -302,6 +330,14 @@ def script_craft_warnings(text: str) -> list[str]:
     """Editor-facing notes on narration that breaks the craft rules."""
     lowered = text.lower()
     notes = [f"machine phrasing: '{phrase}'" for phrase in AI_TELLS if phrase in lowered]
+    from app.storytelling import editorial_checks as ed
+
+    formulas = ed.record_formulas(text)
+    if len(formulas) > ed.RECORD_FORMULA_LIMIT:
+        notes.append(f"reads the record aloud {len(formulas)} times ('{formulas[0]}')")
+    flat = ed.weak_questions(text)
+    if flat:
+        notes.append(f"question without a conflict: '{flat[0][:80]}'")
     long_sentences = [
         sentence for sentence in re.split(r"(?<=[.!?])\s+", text) if len(sentence.split()) > 25
     ]

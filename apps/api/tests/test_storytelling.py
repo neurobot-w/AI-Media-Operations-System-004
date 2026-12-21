@@ -150,12 +150,18 @@ def _structured_response(request: LLMRequest, claim_id: str) -> dict[str, Any]:
                 {
                     "block_key": "block-01",
                     "paragraph_order": 0,
+                    # Each chapter says something new: the editorial gate blocks a
+                    # chapter that only repeats an earlier one.
                     "text": (
                         "The research file contains a human-reviewed claim linked to this chapter. "
                         "That record gives us a starting point, but it does not establish "
                         "the whole "
                         "history. We will distinguish the source's statement from interpretation, "
                         "and keep uncertainty visible as we examine what the evidence can support."
+                        if chapter_key.endswith("1")
+                        else "A second witness changes the picture: the ledger from that winter "
+                        "names a buyer nobody had traced. Whether he paid is the open question, "
+                        "and the archive answers it only in part."
                     ),
                     "claim_ids": [claim_id],
                     "qualifications": [

@@ -42,6 +42,7 @@ from app.models import (
 from app.sections import audio as sound
 from app.sections import (
     continuity,
+    creative_director,
     director,
     handoff,
     materials,
@@ -1067,18 +1068,38 @@ class SectionService:
                     )
                 )
             ).all()  # fmt: skip
+            used_pages = (
+                await session.scalars(
+                    select(MediaAssetRecord.source_url).where(
+                        MediaAssetRecord.production_id == production_id,
+                        MediaAssetRecord.selected.is_(True),
+                        MediaAssetRecord.source_url.is_not(None),
+                    )
+                )
+            ).all()
             title, script, timeline = row.title, list(row.script), list(row.narration_timeline)
             researched = row.script_project_id is not None
+            script_project_id = row.script_project_id
             film = self.path(row.final_key)
             seconds = float((row.final_report.get("measurements") or {}).get("seconds") or 0.0)
         sources = [str(self.root / k) for k in dict.fromkeys(pictures) if (self.root / k).is_file()]
+        # Every site the story was researched from or a picture came from, named in the
+        # description so each publisher is credited.
+        source_sites = await self._story_source_pages(script_project_id) + [
+            str(url) for url in used_pages if url
+        ]
+        # A director model (when configured) writes the thumbnail lines; else the rules do.
+        headlines = await creative_director.thumbnail_lines(
+            self.settings, title=title,
+            script=" ".join(str(b.get("text") or "") for b in script if isinstance(b, dict)),
+        )  # fmt: skip
         try:
             package = await asyncio.to_thread(
                 handoff.write_package,
                 folder=self.folder(production_id) / "package", film=film,
                 duration=seconds or total_seconds(timeline, script) or 0.0, title=title,
                 script=script, timeline=timeline, sources=sources, key=self.key,
-                researched=researched,
+                researched=researched, source_sites=source_sites, headlines=headlines,
                 credits=music_library.credits(self.folder(production_id) / "music") + [
                     f"{web_sources.credit_line({'creator': c, 'source_url': u})} "
                     f"(via {web_sources.PROVIDER_NAMES.get(p, p)})"
@@ -1998,11 +2019,28 @@ class SectionService:
             report("generating_assets", 0.7)
             check()
         look = replace(look, palette=_palette(chosen, memory))
+        # With Claude or a paid Gemini configured, a director model plans this section's
+        # camera, cuts and music over the rules plan; without one this is a no-op.
+        director_plan = await creative_director.direct_section(
+            self.settings, title=title,
+            sentences=[str(s["text"]) for s in segments],
+            chapters=[str(s["chapter"]) for s in segments],
+            reference=json.dumps({
+                "still_share": look.static_share, "max_zoom": look.max_zoom,
+                "transitions": look.transitions, "house_style": look.is_house,
+            }, default=str),
+        )  # fmt: skip
+        directives = creative_director.with_music(directives, director_plan)
         board = storyboard.build(
             segments=segments, needs=needs, assets=chosen, section_index=index,
             start_frame=start_frame, frames=frames, fps=fps, title=title, look=look,
             brief=brief, memory=memory, directives=directives, voice=voice, previous=previous,
+            director_plan=director_plan,
         )  # fmt: skip
+        if director_plan:
+            board["director_model"] = {
+                k: director_plan[k] for k in ("provider", "model", "music")
+            }
         shown_ids = {a["asset_id"] for shot in board["shots"] for a in shot["assets"]}
         for candidate in considered:
             if candidate.get("selected") and candidate["asset_id"] not in shown_ids:
