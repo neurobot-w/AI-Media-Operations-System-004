@@ -57,6 +57,7 @@ from app.sections.sourcing import period_year as sourcing_period
 from app.sections.subject import film_subject
 from app.storytelling.story_shape import choose_shape, genre_look
 from app.visual import blender3d, origins, web_sources
+from app.visual.browser_scenes import film as browser_film
 from app.visual.browser_scenes import shots as browser_shots
 from app.visual.look import Look
 
@@ -2027,6 +2028,8 @@ class SectionService:
         if self.settings.browser_scenes_enabled and self.settings.browser_scenes_per_section:
             picked = creative_director.choose(self.settings)
             scene_provider = picked[1] if picked else None
+            if picked and picked[0] == "ollama" and not self.settings.local_model_writes_scenes:
+                scene_provider = None  # the house scenes; a CPU model is too slow for shots
         last_scene_kind = str(memory.get("last_scene_kind") or "")
         for number, need in enumerate(needs):
             if not self.settings.browser_scenes_enabled:
@@ -2231,10 +2234,36 @@ class SectionService:
         if previous and previous.get("final_frames"):
             candidate_frame = self.path(previous["final_frames"][-1])
             previous_frame = str(candidate_frame) if candidate_frame.is_file() else None
+        shots_to_draw = board["shots"]
+        if self.settings.browser_film_look and browser_shots.available():
+            # The film look: type, figures, dates, documents and pictures are drawn as
+            # browser motion graphics and played ungraded; the board keeps its plan.
+            shots_to_draw = [{**shot, "beat": dict(shot["beat"])} for shot in board["shots"]]
+            try:
+                drawn = await browser_film.restyle(
+                    [shot["beat"] for shot in shots_to_draw], folder=folder / "film",
+                    label=title[:40], accent=tuple(look.accent), fps=fps, cancel=cancel,
+                    start_number=int(memory.get("film_shot_count") or 0),
+                    labels=[str((shot.get("script_context") or {}).get("chapter") or "")[:40]
+                            for shot in shots_to_draw],
+                )  # fmt: skip
+            except Exception as exc:  # noqa: BLE001 - the Origins drawing stands
+                logger.warning("film_look_failed", extra={"error": type(exc).__name__})
+                shots_to_draw = board["shots"]
+                drawn = {"drawn": [], "failed": ["all"]}
+            memory["film_shot_count"] = int(memory.get("film_shot_count") or 0) + len(
+                shots_to_draw
+            )
+            board["film_look"] = {
+                "engine": "browser", "drawn": len(drawn["drawn"]),
+                "kinds": sorted(set(drawn["drawn"])), "failed": len(drawn["failed"]),
+            }  # fmt: skip
+        if cancel.is_set():
+            raise StageFailed("cancelled", "cancelled", "Cancelled.", False)
         try:
             rendered = await asyncio.to_thread(
                 render.render_picture,
-                shots=board["shots"], folder=folder, frames=frames, fps=fps,
+                shots=shots_to_draw, folder=folder, frames=frames, fps=fps,
                 tag=title[:60],
                 look=look.to_dict() if not look.is_house or look.palette != "auto" else None,
                 brief=brief,

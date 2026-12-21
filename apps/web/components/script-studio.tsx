@@ -795,7 +795,7 @@ export default function ScriptStudio() {
               ) : null}
 
               {activeVersion ? (
-                <Panel eyebrow={`EDITORIAL QUALITY · v${activeVersion.version_number}`} title="Script quality assessment" description="Ten categories weighted to 100. A script is approved at 85 or more, with every minimum met and no critical issue; it is corrected and reassessed up to three times before that.">
+                <Panel eyebrow={`EDITORIAL QUALITY · v${activeVersion.version_number}`} title="Script quality assessment" description="Ten categories weighted to 100. A script is approved at 70 or more, with every minimum met and no critical issue; it is corrected and reassessed up to three times before that.">
                   <ScriptQuality quality={quality} versionNumber={activeVersion.version_number} />
                 </Panel>
               ) : null}

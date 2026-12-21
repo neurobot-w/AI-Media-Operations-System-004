@@ -19,6 +19,8 @@ from typing import Any
 
 from PIL import Image, ImageDraw, ImageStat
 
+from app.visual import textures
+
 SCRIPT = Path(__file__).with_name("blender_scene.py")
 TEMPLATES: dict[str, str] = {
     "institution": "A civic building at night: steps, columns, a pediment and one lit "
@@ -190,6 +192,11 @@ def render_shot(
     params = dict(params or {})
     if template == "globe":
         params["texture"] = str(earth_texture(folder / "earth.png", accent))
+    if os.environ.get("BLENDER_TEXTURES", "true").lower() not in {"0", "false", "no", "off"}:
+        try:
+            params["textures"] = textures.for_template(template)
+        except Exception:  # noqa: BLE001 - a texture never stops a render
+            params["textures"] = {}
     render_w = max(int(width * scale) // 2 * 2, 320)
     render_h = max(int(height * scale) // 2 * 2, 180)
     base = {
@@ -263,5 +270,6 @@ def render_shot(
         "correction_notes": notes,
         "production_measurements": final_measured,
         "render_seconds": round(time.monotonic() - started, 1),
-        "params": {k: v for k, v in params.items() if k != "texture"},
+        "params": {k: v for k, v in params.items() if k not in {"texture", "textures"}},
+        "textures": textures.credits(params.get("textures") or {}),
     }

@@ -1048,6 +1048,21 @@ async def prepare_source(request: Request, video_project_id: str) -> Response:
         return _err(exc)
 
 
+@router.delete("/sources/{video_project_id}")
+async def delete_source(request: Request, video_project_id: str) -> Response:
+    """Delete an uploaded long video, its transcript and the clips cut from it."""
+    try:
+        vid = UUID(str(video_project_id))
+    except ValueError:
+        return _err(
+            ShortsWorkflowError("Uploaded video not found.", status_code=404, code="not_found")
+        )
+    try:
+        return _data(await _sources(request).delete_upload(vid))
+    except ShortsWorkflowError as exc:
+        return _err(exc)
+
+
 @router.post("/clip", status_code=202)
 async def make_clips(request: Request, body: ClipRequest) -> Response:
     """One call from the studio: choose the video and the options, the system does the rest."""

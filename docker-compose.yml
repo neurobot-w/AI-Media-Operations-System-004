@@ -211,6 +211,17 @@ services:
       start_period: 120s
     restart: unless-stopped
 
+  # Free local model (Qwen) for scripts, the independent editor and the director plan
+  # before a Claude or Gemini key is added. Start with: docker compose --profile local-llm up
+  # then set OLLAMA_BASE_URL=http://ollama:11434/v1 and OLLAMA_MODEL=qwen3:8b.
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["local-llm"]
+    entrypoint: ["/bin/sh", "-c", "ollama serve & sleep 4 && ollama pull ${OLLAMA_MODEL:-qwen3:8b} && wait"]
+    volumes:
+      - ollama_models:/root/.ollama
+    restart: unless-stopped
+
   web:
     build:
       context: apps/web
@@ -246,3 +257,4 @@ volumes:
   video_assets:
   shorts_assets:
   voicestudio_data:
+  ollama_models:

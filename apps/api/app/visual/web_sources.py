@@ -206,9 +206,26 @@ class YouTubeClipSource:
 def youtube_candidates(
     entries: list[dict[str, Any]], *, limit: int, taken: dict[str, int] | None = None
 ) -> list[ClipCandidate]:
+    from app.visual import clip_screen
+
     found: list[ClipCandidate] = []
+    # Original material (broadcasters, archives) first; a creator's retelling is never
+    # used, because its picture is the creator, not the story.
+    entries = sorted(
+        entries,
+        key=lambda e: clip_screen.original_rank(
+            title=str(e.get("title") or ""),
+            channel=str(e.get("channel") or e.get("uploader") or ""),
+        ),
+    )
     for entry in entries:
         video_id = str(entry.get("id") or "")
+        if clip_screen.commentary_reason(
+            title=str(entry.get("title") or ""),
+            channel=str(entry.get("channel") or entry.get("uploader") or ""),
+            description=str(entry.get("description") or ""),
+        ):
+            continue
         duration = float(entry.get("duration") or 0)
         used = (taken or {}).get(video_id, 0)
         if not video_id or duration < 30 or used >= YOUTUBE_CLIPS_PER_VIDEO:

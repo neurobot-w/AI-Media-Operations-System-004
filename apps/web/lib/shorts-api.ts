@@ -316,6 +316,11 @@ export function getClipResults(projectId: string): Promise<{ project_id: string;
   return shortsRequest(`/projects/${projectId}/results`);
 }
 
+/** Delete an uploaded long video with its transcript and every clip cut from it. */
+export function deleteClipSource(videoProjectId: string): Promise<{ deleted: string; title: string; short_projects: number }> {
+  return shortsRequest(`/sources/${videoProjectId}`, { method: "DELETE" });
+}
+
 export function deleteClip(clipId: string): Promise<{ deleted: string }> {
   return shortsRequest(`/clips/${clipId}`, { method: "DELETE" });
 }

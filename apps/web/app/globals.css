@@ -1905,6 +1905,10 @@ a.mc-queue-item:hover { border-color: #5c4f35; transform: translateX(2px); }
 .clipper-source-top { display: flex; width: 100%; align-items: center; gap: 6px; color: #7f9aa1; font-size: 8px; }
 .clipper-source-top em { font-style: normal; }
 .clipper-source-top b { margin-left: auto; color: #b7d3da; font-family: var(--mono); font-weight: 500; }
+.clipper-source-delete { display: inline-grid; width: 24px; height: 24px; place-items: center; margin-left: 4px; padding: 0; border: 1px solid transparent; border-radius: 5px; background: transparent; color: #7f9aa1; cursor: pointer; }
+.clipper-source-top em + .clipper-source-delete { margin-left: auto; }
+.clipper-source-delete:hover, .clipper-source-delete:focus-visible { border-color: #5a2f2f; background: #2a1616; color: #f0a3a3; }
+.clipper-source-delete:disabled { cursor: wait; opacity: .6; }
 .clipper-source strong { color: #e3eff2; font-size: 10.5px; font-weight: 600; line-height: 1.35; }
 .clipper-source small { color: #8b9c9f; font-size: 8px; line-height: 1.4; }
 .clipper-source-state { display: inline-flex; align-items: center; gap: 4px; margin-top: auto; color: #7fd6a0; font-size: 8px; }
@@ -2010,3 +2014,20 @@ a.mc-queue-item:hover { border-color: #5c4f35; transform: translateX(2px); }
 .quality-history b { color: #dfe8e0; font-size: 8px; }
 .quality-history ul { margin: 0; padding-left: 12px; }
 .script-block-flash { outline: 1px solid #8fd9a8; outline-offset: 3px; transition: outline-color 0.4s; }
+
+/* Side panels follow the page: on wide screens the right-hand column stays in view
+   (scrolling on its own when taller than the window) instead of ending and leaving an
+   empty band beside long lists of ideas, claims and script blocks. */
+@media (min-width: 901px) {
+  .intel-side-column,
+  .script-side-column,
+  .research-two-column > :last-child {
+    position: sticky;
+    top: 76px;
+    max-height: calc(100vh - 92px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: #2c3a32 transparent;
+  }
+}

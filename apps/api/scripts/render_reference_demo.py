@@ -37,6 +37,7 @@ from app.core.config import Settings  # noqa: E402
 from app.reference import captions  # noqa: E402
 from app.reference.qc import style_report  # noqa: E402
 from app.visual import origins  # noqa: E402
+from app.visual.browser_scenes import film as browser_film  # noqa: E402
 from app.visual.browser_scenes import shots as browser_shots  # noqa: E402
 from app.visual.connectors import WikimediaCommonsVisualConnector  # noqa: E402
 from app.visual.free_sources import FREE_RIGHTS  # noqa: E402
@@ -200,6 +201,7 @@ async def main() -> None:  # noqa: PLR0915
     scene_files: list[Path] = []
     plan: list[dict[str, Any]] = []
     graphics = 0
+    film_shots = 0
 
     for number, chapter in enumerate(CHAPTERS, start=1):
         print(f"chapter {number}: {chapter['title']}")
@@ -267,6 +269,14 @@ async def main() -> None:  # noqa: PLR0915
             beats[0]["seconds"] = round(lead, 3)
             for beat, length in zip(beats[1:], lengths, strict=True):
                 beat["seconds"] = round(length + 0.35, 3)
+        # The film look, as in a produced film: type, figures, dates and pictures drawn
+        # as browser motion graphics, the camera carrying from shot to shot.
+        drawn = await browser_film.restyle(
+            beats, folder=out / "film", label=chapter["title"], accent=tuple(look.accent),
+            start_number=film_shots,
+        )
+        film_shots += len(beats)
+        print(f"  drawn in the browser: {', '.join(drawn['drawn']) or 'none'}")
         spec = {"beats": beats, "tag": f"{TITLE.upper()} · 1883", "look": look.to_dict()}
         scene_path = out / "scenes" / f"scene-{number:02d}.mp4"
         meta = origins.OriginsRenderer().render_mp4(spec, output_path=scene_path)

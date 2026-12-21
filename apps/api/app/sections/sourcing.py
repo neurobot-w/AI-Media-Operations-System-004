@@ -883,6 +883,15 @@ class Sourcing:
         if not ok or not path.is_file():
             candidate["rejected_reason"] = "The clip could not be downloaded or decoded."
             return False
+        if youtube or str(candidate.get("rights_status") or "") == web_sources.CREDITED:
+            from app.visual import clip_screen
+
+            check = await asyncio.to_thread(clip_screen.screen, path)
+            candidate["screen"] = check
+            if not check["ok"]:
+                candidate["rejected_reason"] = check["reason"]
+                path.unlink(missing_ok=True)
+                return False
         from app.visual import origins
 
         candidate.update(

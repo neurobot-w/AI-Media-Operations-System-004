@@ -352,4 +352,6 @@ def test_regression_epstein_files() -> None:
     text = " ".join(b["text"] for c in fixed["chapters"] for b in c["blocks"])
     assert "claim_id" not in text and "confidence:" not in text and "the the" not in text
     assert text.count("$851,344") == 1
-    assert fixed["assessment"]["status"] == engine.NOT_APPROVED
+    # At the 70 pass mark the revised script passes once its repetition is cut; the
+    # weak hook and the stale ending stay on its list of notes.
+    assert fixed["assessment"]["total"] >= engine.PASS_TOTAL

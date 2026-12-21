@@ -563,6 +563,23 @@ async def test_an_uploaded_video_is_clipped_from_one_call(
     )
     assert nothing.status_code in (404, 409), nothing.text
 
+    # The uploaded video itself can be deleted, with its file and every clip cut from it.
+    from app.models.video import VideoProject
+
+    stored = Path(settings.video_storage_root) / video_id
+    assert stored.is_dir()
+    removed = await client.delete(f"/api/v1/shorts/sources/{video_id}", headers=admin_headers)
+    assert removed.status_code == 200, removed.text
+    assert removed.json()["data"]["short_projects"] == 1
+    listed = (await client.get("/api/v1/shorts/sources", headers=admin_headers)).json()["data"]
+    assert video_id not in {item["video_project_id"] for item in listed}
+    assert not stored.exists()
+    async with app.state.database.session_factory() as session:
+        assert await session.get(VideoProject, uuid.UUID(video_id)) is None
+        assert await session.get(ShortClip, uuid.UUID(clips[1]["clip_id"])) is None
+    again = await client.delete(f"/api/v1/shorts/sources/{video_id}", headers=admin_headers)
+    assert again.status_code == 404
+
 
 # ------------------------------------------------------------- pasted script
 

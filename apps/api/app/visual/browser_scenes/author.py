@@ -218,6 +218,10 @@ async def write(provider: LLMProvider, *, sentence: str, label: str, seconds: fl
                 problems = [f"The scene did not load: {str(exc)[:200]}"]
             else:
                 problems = frame_problems(result, sentence=sentence, label=label)
+                if not problems and getattr(provider, "name", "") == "ollama":
+                    # A local text model cannot see frames; the checks above stand alone.
+                    return {**scene, "author": {"model": getattr(provider, "model_name", "ollama"),
+                                                "rounds": attempt + 1, "art_review": "no vision"}}
                 if not problems:
                     shots = tuple(Path(p).read_bytes() for p in result["frames"])
                     answer = await _ask(

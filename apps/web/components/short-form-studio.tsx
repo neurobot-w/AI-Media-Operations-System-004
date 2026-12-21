@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   clipFileUrl,
   deleteClip,
+  deleteClipSource,
   getClipResults,
   getShortsRun,
   listClipSources,
@@ -116,6 +117,23 @@ export default function ShortFormStudio() {
       await deleteClip(clip.clip_id);
       setMade((current) => current ? { ...current, clips: current.clips.filter((item) => item.clip_id !== clip.clip_id) } : current);
       setNotice("Clip deleted.");
+    } catch (reason) {
+      setError(message(reason));
+    } finally {
+      setDeletingId(null);
+    }
+  }
+
+  async function removeSource(source: ClipSource) {
+    if (!window.confirm(`Delete “${source.title}”? The uploaded file and every clip cut from it are removed. This cannot be undone.`)) return;
+    setDeletingId(source.video_project_id);
+    setError(null);
+    try {
+      await deleteClipSource(source.video_project_id);
+      setSources((current) => (current ?? []).filter((row) => row.video_project_id !== source.video_project_id));
+      setSelectedId((current) => (current === source.video_project_id ? "" : current));
+      setMade((current) => (current && current.videoId === source.video_project_id ? null : current));
+      setNotice("Video deleted.");
     } catch (reason) {
       setError(message(reason));
     } finally {
@@ -276,6 +294,19 @@ export default function ShortFormStudio() {
                 <Film size={14} />
                 <em>{source.origin === "upload" ? "Uploaded" : "Made here"}</em>
                 {source.duration_seconds ? <b>{clock(source.duration_seconds)}</b> : null}
+                {source.origin === "upload" ? (
+                  <button
+                    aria-label={`Delete ${source.title}`}
+                    className="clipper-source-delete"
+                    disabled={deletingId === source.video_project_id}
+                    onClick={(event) => { event.stopPropagation(); void removeSource(source); }}
+                    onKeyDown={(event) => event.stopPropagation()}
+                    title="Delete this uploaded video"
+                    type="button"
+                  >
+                    {deletingId === source.video_project_id ? <LoaderCircle className="spin" size={13} /> : <Trash2 size={13} />}
+                  </button>
+                ) : null}
               </span>
               <strong>{source.title}</strong>
               <span className="clipper-source-state">

@@ -328,6 +328,48 @@ def three_d_template(text: str, places: list[dict[str, Any]]) -> tuple[str, str]
     return None
 
 
+_MOTION = re.compile(
+    r"\b(erupt\w*|explo\w*|march\w*|riot\w*|flood\w*|burn\w*|collaps\w*|launch\w*|"
+    r"crash\w*|fled|chase\w*|storm\w*|protest\w*|fir(?:ed|ing)|speech|interview\w*|"
+    r"broadcast\w*|footage|filmed|on camera|live)\b",
+    re.I,
+)
+_DRAWN = re.compile(
+    r"(\d[\d,.]*\s*(%|percent|million|billion|thousand|people|dollars|shillings)|"
+    r"\b(1[5-9]\d\d|20\d\d)\b|[“\"][^”\"]{12,}[”\"])",
+    re.I,
+)
+
+
+def media_plan(
+    text: str, *, named: list[str], three_d: tuple[str, str] | None, wants_footage: bool
+) -> dict[str, Any]:
+    """Which kind of picture tells this sentence best, in order of preference, and why.
+
+    Real material comes first whenever it can exist: footage when something happens
+    on camera, a photograph when the sentence is about a named person or object. A 3D
+    render is for places and spaces no camera recorded; drawn motion graphics carry
+    numbers, dates and quotes. The renderer still falls back down the list when the
+    first choice was not found or not cleared.
+    """
+    if named:
+        order = ["footage", "picture", "graphic"] if wants_footage else ["picture", "footage", "graphic"]  # noqa: E501
+        why = f"About {named[0]}: only real pictures can show a real person."
+    elif three_d:
+        order = ["render", "picture", "graphic"]
+        why = three_d[1]
+    elif wants_footage and _MOTION.search(text):
+        order = ["footage", "picture", "graphic"]
+        why = "Something happens on screen here: moving archive shows it best."
+    elif _DRAWN.search(text):
+        order = ["graphic", "picture"]
+        why = "A number, date or quote: drawn on screen so the viewer can read it."
+    else:
+        order = ["picture", "footage", "graphic"] if not wants_footage else ["footage", "picture", "graphic"]  # noqa: E501
+        why = "Real archive of the subject, with a drawn shot when none is cleared."
+    return {"order": order, "reason": why}
+
+
 def requirements(
     segments: list[dict[str, Any]],
     *,
@@ -387,13 +429,18 @@ def requirements(
                 "Requested in the revision instructions.",
             )
             forced_3d = True
-        if choice:
-            three_d_used.add("globe" if choice[0] == "globe" else "scene")
         # Identity is a rule about people and bodies. A dam, a canyon or an ocean is a
         # subject the record should be about, which the subject match already checks.
         named = [
             n for n in found["people_or_organisations"] if not cinema.is_place_name(n)
         ]
+        # A render cannot show a real person: a sentence about someone named gets their
+        # picture or footage, and the 3D scene waits for a sentence about a place.
+        if choice and named and not forced_3d and choice[0] != "globe":
+            choice = None
+        if choice:
+            three_d_used.add("globe" if choice[0] == "globe" else "scene")
+        wants_footage = seconds >= 4.5 and directives.get("allow_footage", True)
         out.append(
             {
                 "segment": number,
@@ -413,7 +460,10 @@ def requirements(
                     if seconds >= 4.5
                     else ["archival_photograph"]
                 ),
-                "wants_footage": seconds >= 4.5 and directives.get("allow_footage", True),
+                "wants_footage": wants_footage,
+                "media_plan": media_plan(
+                    text, named=named, three_d=choice, wants_footage=bool(wants_footage)
+                ),
                 "pictures": 2 if seconds >= 7.0 else 1,
                 "three_d": (
                     {"template": choice[0], "reason": choice[1], "forced": forced_3d}
