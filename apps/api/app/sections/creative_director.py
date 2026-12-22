@@ -26,6 +26,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, ValidationError
 
 from app.core.config import Settings
+from app.reference import style_library
 from app.services.llm.base import LLMMessage, LLMProvider, LLMRequest
 from app.visual import cinema
 
@@ -54,6 +55,14 @@ STYLE = (
     "dip_black only at a new chapter; at most one whip, zoom or leak in six cuts. Put a "
     "riser on the shot before a reveal. Choose one music mood for the section."
 )
+
+
+def system_prompt() -> str:
+    """The director's brief: the camera rules above, then the house style guide written
+    from the reference films (the rules every film keeps, and the choices each film
+    makes for itself, so no two films are cut to one template)."""
+    guide = style_library.house_style()
+    return f"{STYLE}\n\n{guide}" if guide else STYLE
 
 
 class ShotDirection(BaseModel):
@@ -127,7 +136,7 @@ async def _ask(
 ) -> BaseModel | None:
     request = LLMRequest(
         messages=(
-            LLMMessage(role="system", content=STYLE),
+            LLMMessage(role="system", content=system_prompt()),
             LLMMessage(role="user", content=json.dumps(task, ensure_ascii=False)),
         ),
         purpose=purpose,
