@@ -242,3 +242,34 @@ worker is alive the Studio says "Waiting for a worker".
 - Scene kinds `evidence_board` and `collage` are drawn by `app/visual/scenes.py`; the storyboard picks them in `_compose_scene`.
 - The grade palette (`colour`, `mono`, `auto`) travels in the render spec's look; section memory carries `colour_votes`, `text_last_section`, `composed_count` and `composed_pictures`.
 - Music tracks are cached in `<production>/music/<mood>.f32` with a JSON credit beside each.
+
+## Real clips heard with their own sound
+
+A clip added under **Your own material** in which someone speaks (four or more recognised
+words) is played with its own sound right after the sentence it matches. The narrator
+finishes, 0.45 s of air, the clip cuts in full frame, its sound is levelled to the
+narrator and faded 0.12 s at each end, the music ducks as it does under speech, the
+clip's words are captioned, then 0.45 s and the narration continues. The passage is the
+longest unbroken run of speech, at most 14 s, ended on a finished sentence where one fits.
+
+- Write `mute` (or "silent", "no sound") in the description to keep a clip silent.
+- Write `play the real audio` to hear a clip with no speech (a launch, a crowd): 8 s from its middle.
+- A clip moves every later sentence, so this only happens in the newest section. A
+  section that already has later sections keeps its timing and shows the clip silently.
+- The mix has a fifth stem, `clip_sound`. Code: `materials.bite_span`, `materials.cut_bite`,
+  `NarrationTrack.extend(bites=)`, `narration.retime_for_bites`, `storyboard.window_segments`.
+
+## One design per film
+
+When a production starts, `app/visual/film_design.py` chooses the film's world (`navy`,
+`noir`, `paper`, `slate`, `ember`) and accent colour from the words of its own script and
+steers away from what the three films before it used. The choice is stored in the
+creative brief (`world`, `accent`, `ground`) and every section uses it: the story board,
+the drawn scenes and the frame renderer's ground (maps, globes, counts) share one world.
+`FILM_DESIGN_FROM_SCRIPT=false` returns to the genre's fixed look.
+
+Sentences shaped like a correction, a comparison of two amounts, a count of things or a
+list get a graphic of their own (`struck`, `compare`, `tally`, `checklist` in
+`visual/browser_scenes/house.py`). The script writer is asked to write such sentences
+(`WRITE_FOR_PICTURES` in `core/youtube_craft.py`) and no longer follows a fixed "house
+order" for openings and chapters.

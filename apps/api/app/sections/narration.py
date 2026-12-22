@@ -27,6 +27,9 @@ RATE = 48000
 SENTENCE_GAP = 0.32
 CHAPTER_GAP = 0.85
 LEAD_IN = 0.4
+# Around a clip heard with its own sound: the narrator stops, a beat of air, the clip.
+BITE_GAP = 0.45
+BITE_FADE = 0.12
 
 Synth = Callable[[str, dict[str, Any]], Awaitable[bytes]]
 _WHISPER: dict[str, Any] = {"model": None, "lock": threading.Lock(), "failed": False}
@@ -237,12 +240,31 @@ class NarrationTrack:
         *,
         until: float,
         progress: Callable[[float], None] | None = None,
+        bites: dict[int, dict[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
-        """Speak sentences in order until the timeline reaches ``until`` seconds."""
+        """Speak sentences in order until the timeline reaches ``until`` seconds.
+
+        ``bites`` maps a sentence to a real clip that is heard with its own sound right
+        after it (``{"material", "seconds", "audio", "video", ...}``). The narration
+        waits for the clip: the next sentence starts once it has finished."""
         import asyncio
 
+        bites = bites or {}
+
+        def after(entry: dict[str, Any]) -> float:
+            """Where the timeline stands once this sentence, and its clip, are over."""
+            bite = bites.get(int(entry["index"]))
+            if bite and not entry.get("bite"):
+                begin = round(float(entry["end"]) + BITE_GAP, 3)
+                entry["bite"] = {
+                    **bite, "start": begin, "end": round(begin + float(bite["seconds"]), 3)
+                }
+            if entry.get("bite"):
+                return float(entry["bite"]["end"]) + BITE_GAP - SENTENCE_GAP
+            return float(entry["end"])
+
         timeline = [dict(entry) for entry in timeline]
-        cursor = timeline[-1]["end"] if timeline else 0.0
+        cursor = after(timeline[-1]) if timeline else 0.0
         first = len(timeline)
         while len(timeline) < len(script) and cursor < until + 0.01:
             sentence = script[len(timeline)]
@@ -282,7 +304,7 @@ class NarrationTrack:
                     "word_timing": timing,
                 }
             )
-            cursor = end
+            cursor = after(timeline[-1])
             if progress is not None:
                 done = len(timeline) - first
                 progress(min(cursor / max(until, 0.001), 1.0) if done else 0.0)
@@ -303,8 +325,78 @@ class NarrationTrack:
         return out
 
 
+    def bite_stem(self, timeline: list[dict[str, Any]], start: float, end: float) -> np.ndarray:
+        """The real clips' own sound between ``start`` and ``end``, at the narrator's
+        level and faded at both ends so it arrives and leaves without a click."""
+        length = int(round((end - start) * RATE))
+        out = np.zeros(length, dtype=np.float32)
+        for entry in timeline:
+            bite = entry.get("bite")
+            if not bite or bite["end"] <= start or bite["start"] >= end:
+                continue
+            path = Path(str(bite.get("audio") or ""))
+            if not path.is_file():
+                continue
+            samples, rate = read_wav(path)
+            samples = level(resample(samples, rate))
+            samples = samples[: int(round((bite["end"] - bite["start"]) * RATE))].copy()
+            fade = min(int(BITE_FADE * RATE), len(samples) // 2)
+            if fade:
+                ramp = np.linspace(0.0, 1.0, fade, dtype=np.float32)
+                samples[:fade] *= ramp
+                samples[-fade:] *= ramp[::-1]
+            offset = int(round((bite["start"] - start) * RATE))
+            a, b = max(offset, 0), min(offset + len(samples), length)
+            if b > a:
+                out[a:b] += samples[a - offset : b - offset]
+        return out
+
+
+def spans(timeline: list[dict[str, Any]]) -> list[tuple[float, float]]:
+    """Every stretch in which someone is heard: the narrator, or a clip's own sound."""
+    out: list[tuple[float, float]] = []
+    for entry in timeline:
+        out.append((float(entry["start"]), float(entry["end"])))
+        if entry.get("bite"):
+            out.append((float(entry["bite"]["start"]), float(entry["bite"]["end"])))
+    return out
+
+
+def retime_for_bites(
+    timeline: list[dict[str, Any]],
+    bites: dict[int, dict[str, Any]],
+    *,
+    movable_from: float | None,
+) -> list[dict[str, Any]]:
+    """Forget the timings that a newly added (or withdrawn) clip has to move.
+
+    A clip heard with its own sound pushes every later sentence back. That is only
+    allowed where nothing is approved yet: for sentences ending at or after
+    ``movable_from`` seconds (the start of the section being made, when no later section
+    exists). ``None`` means nothing may move, and the timeline is returned as it is; the
+    clip is then shown as a silent picture under its sentence, as before."""
+    if movable_from is None:
+        return timeline
+    for number, entry in enumerate(timeline):
+        want, have = bites.get(int(entry["index"])), entry.get("bite")
+        if want is None and have is None:
+            continue
+        same = bool(
+            want and have and have.get("material") == want.get("material")
+            and abs((have["end"] - have["start"]) - float(want["seconds"])) < 0.02
+        )  # fmt: skip
+        if same or float(entry["end"]) < movable_from:
+            continue
+        kept = [dict(e) for e in timeline[: number + 1]]
+        kept[-1].pop("bite", None)
+        return kept
+    return timeline
+
+
 def total_seconds(timeline: list[dict[str, Any]], script: list[dict[str, Any]]) -> float | None:
     """The documentary's length once every sentence has been spoken, else ``None``."""
     if timeline and len(timeline) >= len(script):
-        return round(timeline[-1]["end"] + 1.2, 3)
+        last = timeline[-1]
+        ends = float((last.get("bite") or {}).get("end") or last["end"])
+        return round(max(ends, float(last["end"])) + 1.2, 3)
     return None

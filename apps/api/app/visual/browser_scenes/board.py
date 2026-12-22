@@ -53,6 +53,20 @@ THEMES: dict[str, dict[str, str]] = {
         "dim": "#6f675a", "paper": "#fffdf7", "paper_ink": "#16140f",
         "head": "'Fraunces'", "accent": "#d2452c", "shadow": "0 22px 44px rgba(60,40,10,.32)",
     },
+    "slate": {
+        "ground": "radial-gradient(ellipse at 42% 36%,#1b2a2b 0%,#101b1c 56%,#080f10 100%)",
+        "grid": "rgba(140,200,195,.065)",
+        "card": "#142223", "edge": "rgba(160,220,215,.2)", "ink": "#ecf3f1",
+        "dim": "#84999a", "paper": "#f1f2ec", "paper_ink": "#131817",
+        "head": "'Inter'", "accent": "#40c8e2", "shadow": "0 30px 70px rgba(0,0,0,.5)",
+    },
+    "ember": {
+        "ground": "radial-gradient(ellipse at 40% 38%,#2a1d16 0%,#17100c 56%,#0b0706 100%)",
+        "grid": "rgba(230,180,140,.055)",
+        "card": "#1f1611", "edge": "rgba(240,200,160,.2)", "ink": "#f5efe8",
+        "dim": "#a39386", "paper": "#f2ead9", "paper_ink": "#1a1410",
+        "head": "'Fraunces'", "accent": "#ff7a24", "shadow": "0 30px 80px rgba(0,0,0,.6)",
+    },
     "noir": {
         "ground": "radial-gradient(ellipse at 40% 40%,#17171b 0%,#0a0a0c 58%,#030304 100%)",
         "grid": "rgba(255,255,255,.035)",

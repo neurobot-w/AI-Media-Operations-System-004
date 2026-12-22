@@ -58,6 +58,24 @@ def set_accent(colour: Any = None) -> None:
     _ACCENT[0] = tuple(int(c) for c in colour)[:3] if colour else AMBER  # type: ignore[assignment]
 
 
+# The film's ground: every drawn frame sits on it, so a film's maps, counts and cards
+# share one world instead of each renderer bringing its own. Set once per render from
+# the film's design; ``light`` says whether a light plate (white globe) fits that world.
+_GROUND: list[Any] = [BG, True]
+
+
+def ground() -> tuple[int, int, int]:
+    return _GROUND[0]
+
+
+def set_ground(colour: Any = None, *, light: bool = True) -> None:
+    try:
+        chosen = tuple(max(0, min(int(c), 60)) for c in colour)[:3] if colour else BG
+    except (TypeError, ValueError):
+        chosen = BG
+    _GROUND[0], _GROUND[1] = (chosen if len(chosen) == 3 else BG), bool(light)
+
+
 TARGET_BEAT_SECONDS = 4.0
 MAX_BEAT_SECONDS = 5.5
 # The longest one picture, clip or moving graphic stays up under continuing narration.
@@ -156,8 +174,11 @@ def _ease_io(value: float) -> float:
     return value * value * (3 - 2 * value)
 
 
-def _mix(colour: tuple[int, int, int], alpha: float, base: tuple[int, int, int] = BG) -> Any:
+def _mix(
+    colour: tuple[int, int, int], alpha: float, base: tuple[int, int, int] | None = None
+) -> Any:
     alpha = _clamp(alpha)
+    base = base or ground()
     return tuple(int(base[i] + (colour[i] - base[i]) * alpha) for i in range(3))
 
 
@@ -183,25 +204,31 @@ def _spaced(text: str) -> str:
 # ------------------------------------------------------------------- frame finishing
 
 
-@lru_cache(maxsize=1)
 def _base_frame() -> Image.Image:
-    """Charcoal frame with a cool glow off-centre, so no area is ever flat black."""
+    return _base_frame_on(ground())
+
+
+@lru_cache(maxsize=4)
+def _base_frame_on(base: tuple[int, int, int]) -> Image.Image:
+    """The film's ground with a soft glow off-centre, so no area is ever flat."""
     small = (WIDTH // 8, HEIGHT // 8)
     glow = Image.new("L", small, 0)
     ImageDraw.Draw(glow).ellipse(
         (small[0] * 0.18, small[1] * 0.05, small[0] * 0.92, small[1] * 0.95), fill=30
     )
     glow = glow.filter(ImageFilter.GaussianBlur(small[1] // 5)).resize((WIDTH, HEIGHT))
-    frame = Image.new("RGB", (WIDTH, HEIGHT), BG)
-    frame.paste(Image.new("RGB", (WIDTH, HEIGHT), (34, 42, 56)), (0, 0), glow)
+    frame = Image.new("RGB", (WIDTH, HEIGHT), base)
+    lifted = (34, 42, 56) if base == BG else tuple(min(int(c * 2.6) + 10, 90) for c in base)
+    frame.paste(Image.new("RGB", (WIDTH, HEIGHT), lifted), (0, 0), glow)
     # A faint drafting grid gives the camera something to move against.
     draw = ImageDraw.Draw(frame)
+    line = (17, 20, 27) if base == BG else tuple(c + 7 + (c // 3) for c in base)
     for x in range(0, WIDTH, _px(80)):
-        draw.line((x, 0, x, HEIGHT), fill=(17, 20, 27), width=1)
+        draw.line((x, 0, x, HEIGHT), fill=line, width=1)
     for y in range(0, HEIGHT, _px(80)):
-        draw.line((0, y, WIDTH, y), fill=(17, 20, 27), width=1)
+        draw.line((0, y, WIDTH, y), fill=line, width=1)
     frame = Image.composite(
-        Image.new("RGB", (WIDTH, HEIGHT), BG), frame, glow.point(lambda v: 255 - min(v * 8, 255))
+        Image.new("RGB", (WIDTH, HEIGHT), base), frame, glow.point(lambda v: 255 - min(v * 8, 255))
     )
     return frame
 
@@ -473,7 +500,7 @@ def _draw_photo(scene: _Scene, frame: Image.Image, beat: dict[str, Any], t: floa
             shown = (
                 photo
                 if appear >= 1
-                else Image.blend(Image.new("RGB", photo.size, BG), photo, appear)
+                else Image.blend(Image.new("RGB", photo.size, ground()), photo, appear)
             )
             frame.paste(shown, (_px(left), _px(top)))
         else:
@@ -532,7 +559,7 @@ def _draw_parallax(scene: _Scene, frame: Image.Image, beat: dict[str, Any], t: f
     if photo is not None:
         shown = photo.resize((_px(w), _px(h)), Image.BILINEAR)
         if appear < 1:
-            shown = Image.blend(Image.new("RGB", shown.size, BG), shown, appear)
+            shown = Image.blend(Image.new("RGB", shown.size, ground()), shown, appear)
         frame.paste(shown, (_px(left), _px(top)))
     else:
         pen.rectangle((left, top, left + w, top + h), fill=(18, 20, 24))
@@ -605,7 +632,11 @@ def _draw_footage(scene: _Scene, frame: Image.Image, beat: dict[str, Any], t: fl
     if key not in scene.cache:
         scene.cache[key] = footage.ClipReader(path, WIDTH, HEIGHT) if path else None
     reader = scene.cache[key]
-    shot = reader.frame(int(t * FPS)) if reader is not None else None
+    shot = (
+        reader.frame(int((t + float(beat.get("clip_offset") or 0.0)) * FPS))
+        if reader is not None
+        else None
+    )
     if shot is not None:
         colour_key = ("clip_colour", path)
         if colour_key not in scene.cache:
@@ -695,7 +726,7 @@ def _draw_year(scene: _Scene, frame: Image.Image, beat: dict[str, Any], t: float
             fill=accent(),
             anchor="mm",
         )
-        pen.line((x, y + tile_h // 2, x + tile_w, y + tile_h // 2), fill=BG, width=2)
+        pen.line((x, y + tile_h // 2, x + tile_w, y + tile_h // 2), fill=ground(), width=2)
         x += tile_w + gap
     label = str(beat.get("label") or "")
     if label:
@@ -1401,7 +1432,7 @@ def render_frame(
     # A shot we rendered ourselves (the browser's motion graphics) is shown as made:
     # no light ground, corner tag or grade on top of its own look.
     own = kind == "footage" and bool(beat.get("own_look"))
-    if look.wants_light(number, kind) and not own:
+    if look.wants_light(number, kind) and not own and _GROUND[1]:
         from app.visual import motion
 
         frame = motion.to_light_ground(frame)
@@ -1441,7 +1472,7 @@ def _transition(
     energy = math.sin(math.pi * _clamp(progress))
     if kind in {"whip_left", "whip_right"}:
         direction = -1 if kind == "whip_left" else 1
-        canvas = Image.new("RGB", (WIDTH, HEIGHT), BG)
+        canvas = Image.new("RGB", (WIDTH, HEIGHT), ground())
         canvas.paste(previous, (int(direction * p * WIDTH), 0))
         canvas.paste(frame, (int(direction * (p - 1) * WIDTH), 0))
         radius = int(energy * WIDTH * 0.06)
@@ -1498,6 +1529,7 @@ class OriginsRenderer:
         scene = _Scene(str(spec.get("tag") or ""), look.palette if look else "auto")
         brief = dict(spec.get("brief") or {})
         set_accent(brief.get("accent") or (look.accent if look and not look.is_house else None))
+        set_ground(brief.get("ground"), light=bool(brief.get("light_plates", True)))
         command = [
             _ffmpeg(), "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
             "-s", f"{WIDTH}x{HEIGHT}", "-r", str(FPS), "-i", "-", "-an", "-c:v", "libx264",

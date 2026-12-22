@@ -87,7 +87,7 @@ function scriptSteps(status: string | null): StudioStep[] {
   };
   return [
     { title: "Pick an idea and its research", detail: "Only a dossier marked ready, with sourced claims, can be written from.", state: stateOf("pick") },
-    { title: "Approve the story shape", detail: "Check the question, the chapters and the hook before any narration is written.", state: stateOf("structure") },
+    { title: "The story is planned", detail: "The question, the chapters and the hook are worked out for you. Nothing to approve here.", state: stateOf("structure") },
     { title: "Narration is written", detail: "Every line is tied to a claim from the research.", state: stateOf("narration") },
     { title: "Final check and approve", detail: "Length, evidence links and integrity, then send it to the Production Studio.", state: stateOf("final") },
   ];
@@ -725,7 +725,7 @@ export default function ScriptStudio() {
                   {project.status === "failed" || project.status === "requires_correction" ? <button className="secondary-button" disabled={submitDisabled} onClick={() => void runAction("retry", () => retryScriptProject(project.id))} type="button"><RotateCcw size={14} /> Retry eligible stages</button> : null}
                   {processingStatuses.has(project.status) ? <button className="secondary-button" disabled={submitDisabled} onClick={() => void runAction("pause", () => pauseScriptProject(project.id))} type="button"><Pause size={14} /> Pause</button> : null}
                   {processingStatuses.has(project.status) || project.status === "paused" ? <button className="danger-quiet-button" disabled={submitDisabled} onClick={() => void runAction("cancel", () => cancelScriptProject(project.id))} type="button"><X size={14} /> Cancel</button> : null}
-                  {project.status === "awaiting_story_approval" ? <span className="script-checkpoint-hint"><LockKeyhole size={14} /> Human story-structure approval is required before narration.</span> : null}
+                  {project.status === "awaiting_story_approval" ? <span className="script-checkpoint-hint"><LockKeyhole size={14} /> This older project is paused on its story plan. Approve it once below to continue.</span> : null}
                 </div>
               </Panel>
 
@@ -756,7 +756,7 @@ export default function ScriptStudio() {
               ) : null}
 
               {project.status === "awaiting_story_approval" && activeVersion ? (
-                <Panel eyebrow="HUMAN CHECKPOINT 1 OF 2" title="Review the story architecture" description="Review the central question, thesis, chapter sequence, and retention plan. Narration generation will remain paused until a human records approval.">
+                <Panel eyebrow="STORY PLAN (OLDER PROJECT)" title="Review the story architecture" description="Review the central question, thesis, chapter sequence, and retention plan. Narration generation will remain paused until a human records approval.">
                   <Notice>Approval authorizes bounded chapter-level narration drafting only. It does not authorize media generation or imply that the underlying claims are verified.</Notice>
                   <label className="script-field script-approval-note">Approval note <textarea maxLength={3000} onChange={(event) => setApprovalNote(event.target.value)} placeholder="Record what was reviewed or what limits apply." rows={2} value={approvalNote} /></label>
                   <div className="script-control-row">
@@ -801,7 +801,7 @@ export default function ScriptStudio() {
               ) : null}
 
               {canFinalApprove ? (
-                <Panel eyebrow="HUMAN CHECKPOINT 2 OF 2" title="Final editorial approval" description="Review narration, claim links, qualifications, scene concepts, integrity findings, and any open research requests before locking the version.">
+                <Panel eyebrow="YOUR ONE APPROVAL" title="Final editorial approval" description="Review narration, claim links, qualifications, scene concepts, integrity findings, and any open research requests before locking the version.">
                   {checksClear ? <Notice tone="success">Integrity checks and editorial blockers are clear for the final human decision. This process result is not a certification of historical truth.</Notice> : (
                     <div data-testid="approval-concerns">
                       <Notice tone="error">The system flagged these issues. You decide: approve to move to the next phase anyway, retry, or request changes.</Notice>
@@ -948,7 +948,7 @@ export default function ScriptStudio() {
           </Panel>
 
           <Panel eyebrow="SCOPE BOUNDARY" title="Writing, not production">
-            <div className="script-boundary-list"><p><BookOpen size={14} /> Evidence-linked research brief and documentary outline.</p><p><FileCheck2 size={14} /> Human story approval before chapter narration.</p><p><ShieldAlert size={14} /> Integrity, qualifications, and claim-reference checks.</p><p><Sparkles size={14} /> Scene ideas only—no generated assets or video.</p></div>
+            <div className="script-boundary-list"><p><BookOpen size={14} /> Evidence-linked research brief and documentary outline.</p><p><FileCheck2 size={14} /> One approval: the finished script, which sends it to production.</p><p><ShieldAlert size={14} /> Integrity, qualifications, and claim-reference checks.</p><p><Sparkles size={14} /> Scene ideas only—no generated assets or video.</p></div>
             <p className="script-truth-notice">Automated agents provide bounded editorial support. A human editor remains accountable for source authenticity, disputed interpretations, and final approval.</p>
           </Panel>
         </aside>

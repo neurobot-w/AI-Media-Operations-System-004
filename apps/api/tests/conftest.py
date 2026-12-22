@@ -58,6 +58,9 @@ async def app(database: Database) -> AsyncIterator[Any]:
         admin_api_token=SecretStr("unit-test-admin-token-0123456789"),
         llm_max_retries=0,
         llm_retry_backoff_seconds=0,
+        # Most tests walk the older two-checkpoint flow; the default is covered by
+        # test_single_script_approval.py.
+        script_story_approval_required=True,
     )
     application = create_app(
         settings,

@@ -298,6 +298,12 @@ export function YourMaterial({
         Add a picture or a clip you would rather see. You do not say where it goes: the system looks at it and
         uses it only with narration it matches. If nothing in the script matches, it is not used and you are told why.
       </p>
+      <p className="audio-muted">
+        A clip in which someone speaks is heard with its own sound: the narrator stops, the clip plays, the music
+        steps back, then the narration carries on. Write “mute” in the description to keep it silent, or “play the
+        real audio” to hear a clip that has no speech (a launch, a crowd). This applies to the newest section; a
+        section that already has later sections keeps its timing and shows the clip silently.
+      </p>
       <div className="prod-material-form">
         <label className="audio-field">
           <span>Picture or clip (JPEG, PNG, WebP, MP4, MOV, WebM — up to 300 MB)</span>

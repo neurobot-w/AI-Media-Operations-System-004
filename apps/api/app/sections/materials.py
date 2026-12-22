@@ -81,6 +81,8 @@ def understand(path: Path, media_kind: str, *, note: str, filename: str, folder:
     info: dict[str, Any] = {"width": None, "height": None, "duration_seconds": None}
     frames: list[Path] = []
     speech = ""
+    speech_words: list[dict[str, Any]] = []
+    has_audio = False
     folder.mkdir(parents=True, exist_ok=True)
     if media_kind == "image":
         from PIL import Image
@@ -105,6 +107,7 @@ def understand(path: Path, media_kind: str, *, note: str, filename: str, folder:
                 frames.append(frame)
         if not frames:
             missing.append("No frame of the clip could be decoded.")
+        has_audio = bool(probe.get("audio"))
         if probe.get("audio") and 0 < duration <= 900:
             try:
                 heard = analyzer.transcribe(path, 0.0, duration)
@@ -112,6 +115,12 @@ def understand(path: Path, media_kind: str, *, note: str, filename: str, folder:
                 heard = {"status": "failed", "reason": type(exc).__name__}
             if heard.get("status") == "ok":
                 speech = " ".join(str(w.get("word", "")).strip() for w in heard.get("words", []))
+                speech_words = [
+                    {"word": str(w.get("word", "")).strip(), "start": float(w.get("start") or 0.0),
+                     "end": float(w.get("end") or 0.0)}
+                    for w in heard.get("words", [])[:600]
+                    if str(w.get("word", "")).strip()
+                ]  # fmt: skip
                 methods.append("speech recognition")
             else:
                 missing.append(
@@ -170,6 +179,8 @@ def understand(path: Path, media_kind: str, *, note: str, filename: str, folder:
         "kind_scores": kind_scores,
         "text_on_screen": text_on_screen,
         "speech": speech[:1500],
+        "speech_words": speech_words,
+        "has_audio": has_audio,
         "described_as": note.strip(),
         "record": record,
         "frames": [str(f) for f in frames],
@@ -250,6 +261,101 @@ def match(understanding: dict[str, Any], sentences: list[dict[str, Any]]) -> dic
     }
 
 
+# A clip heard with its own sound ("sound bite"): the narrator stops, the clip speaks,
+# the narrator picks up again. Long enough to finish a thought, short enough to stay a
+# quotation inside our film rather than someone else's film inside ours.
+BITE_MOST = 14.0
+BITE_LEAST = 1.5
+BITE_PAUSE = 1.1  # a gap between words longer than this ends the passage
+_SOUND_ON = re.compile(
+    r"\b(with (its|the|own|original|real) (own )?(sound|audio)|(play|use|keep|hear)\b[^.]{0,30}"
+    r"\b(sound|audio|voice)|real audio|original audio|sound ?bite|let (him|her|them|it) speak)\b",
+    re.I,
+)
+_SOUND_OFF = re.compile(
+    r"\b(mute|muted|silent|no (sound|audio)|without (its |the )?(sound|audio)|b-?roll only)\b", re.I
+)
+
+
+def sound_wish(note: str) -> str:
+    """What the person asked for in their description: ``play``, ``mute`` or ``auto``."""
+    if _SOUND_OFF.search(note or ""):
+        return "mute"
+    if _SOUND_ON.search(note or ""):
+        return "play"
+    return "auto"
+
+
+def bite_span(understanding: dict[str, Any], note: str = "") -> tuple[float, float] | None:
+    """The part of a person's clip to play with its own sound, in seconds of the clip.
+
+    A clip in which someone speaks is heard, unless the person asked for it muted: the
+    passage starts just before a spoken word and ends at the end of a sentence or at a
+    pause. A clip with sound but no speech (a launch, a crowd) is heard only when the
+    person asks for its sound. Returns ``None`` when the clip stays a silent picture.
+    """
+    wish = sound_wish(note or str(understanding.get("described_as") or ""))
+    duration = float(understanding.get("duration_seconds") or 0.0)
+    if wish == "mute" or not understanding.get("has_audio") or duration < BITE_LEAST:
+        return None
+    words = [
+        w for w in understanding.get("speech_words") or [] if w.get("end", 0) > w.get("start", 0)
+    ]
+    if len(words) < 4:
+        if wish != "play":
+            return None
+        take = min(duration, 8.0)
+        start = max((duration - take) / 2, 0.0)
+        return round(start, 3), round(start + take, 3)
+    # The longest unbroken passage of speech is the one worth hearing.
+    runs: list[list[dict[str, Any]]] = [[words[0]]]
+    for word in words[1:]:
+        if word["start"] - runs[-1][-1]["end"] > BITE_PAUSE:
+            runs.append([])
+        runs[-1].append(word)
+    run = max(runs, key=lambda r: (len(r) >= 4, r[-1]["end"] - r[0]["start"]))
+    start = max(run[0]["start"] - 0.25, 0.0)
+    kept = [w for w in run if w["end"] - start <= BITE_MOST] or run[:1]
+    # End on a finished sentence when one closes in the last part of what fits.
+    stops = [n for n, w in enumerate(kept) if w["word"].rstrip('"”’\')')[-1:] in ".?!"]
+    if len(kept) < len(run) and stops and kept[stops[-1]]["end"] - start >= BITE_MOST * 0.4:
+        kept = kept[: stops[-1] + 1]
+    end = min(kept[-1]["end"] + 0.35, duration)
+    if end - start < BITE_LEAST:
+        return None
+    return round(start, 3), round(end, 3)
+
+
+def cut_bite(
+    source: Path, video: Path, audio: Path, start: float, seconds: float,
+    width: int, height: int, fps: int,
+) -> None:  # fmt: skip
+    """The passage as a picture fitted to the frame, and its sound as mono 48 kHz PCM."""
+    from app.reference import analyzer
+
+    video.parent.mkdir(parents=True, exist_ok=True)
+    # A blurred copy fills the frame behind an upright or 4:3 clip instead of black bars.
+    fit = (
+        f"split[a][b];[a]scale={width}:{height}:force_original_aspect_ratio=increase,"
+        f"crop={width}:{height},boxblur=24:2,eq=brightness=-0.18[bg];"
+        f"[b]scale={width}:{height}:force_original_aspect_ratio=decrease[fg];"
+        f"[bg][fg]overlay=(W-w)/2:(H-h)/2,fps={fps},format=yuv420p"
+    )
+    common = [
+        analyzer._bin("ffmpeg"), "-v", "error", "-y",
+        "-ss", f"{start:.3f}", "-i", str(source), "-t", f"{seconds:.3f}",
+    ]  # fmt: skip
+    subprocess.run(  # noqa: S603
+        [*common, "-an", "-vf", fit, "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+         str(video)],
+        check=True, timeout=300,
+    )  # fmt: skip
+    subprocess.run(  # noqa: S603
+        [*common, "-vn", "-ac", "1", "-ar", "48000", "-c:a", "pcm_s16le", str(audio)],
+        check=True, timeout=300,
+    )  # fmt: skip
+
+
 def cut_clip(source: Path, target: Path, seconds: float, width: int, height: int, fps: int) -> None:
     """A silent excerpt from the middle of the person's clip, fitted to the frame."""
     from app.reference import analyzer
@@ -273,7 +379,10 @@ def cut_clip(source: Path, target: Path, seconds: float, width: int, height: int
     )  # fmt: skip
 
 
-def as_asset(material: Any, path: Path, *, need: dict[str, Any], folder: Path, fps: int) -> dict:
+def as_asset(
+    material: Any, path: Path, *, need: dict[str, Any], folder: Path, fps: int,
+    bite: dict[str, Any] | None = None,
+) -> dict:  # fmt: skip
     """The material as a selected asset for the storyboard, with its rights record."""
     from app.visual import origins
 
@@ -325,7 +434,19 @@ def as_asset(material: Any, path: Path, *, need: dict[str, Any], folder: Path, f
         "record": understanding.get("record") or "",
         "path": str(path),
     }
-    if material.media_kind == "video":
+    if material.media_kind == "video" and bite:
+        # Heard with its own sound: the passage was already cut (picture and sound).
+        clip = Path(str(bite["video"]))
+        asset.update(
+            path=str(clip),
+            content_type="video/mp4",
+            sha256=hashlib.sha256(clip.read_bytes()).hexdigest(),
+            width=origins.WIDTH,
+            height=origins.HEIGHT,
+            metadata={"material_id": str(material.id), "sound": "own",
+                      "clip_from": bite.get("clip_from"), "seconds": bite.get("seconds")},
+        )  # fmt: skip
+    elif material.media_kind == "video":
         seconds = float(need.get("seconds") or 5.0)
         clip = folder / f"material-{material.id}-{int(seconds * 10)}.mp4"
         if not clip.is_file():

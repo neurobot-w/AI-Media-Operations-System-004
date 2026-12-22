@@ -190,11 +190,12 @@ CHAPTER_ROLES = {
         "the whole video answers. Then one sentence of promise: what the viewer will "
         "understand by the end. Only after that give the minimum context needed, and end "
         "the chapter on a turn ('but', 'until', 'except') that pulls into the next one. "
-        "House order for the opening: (1) cold open on a real, sourced quote from the "
-        "subject, then who said it and when; if no sourced quote exists, open on the single "
-        "most striking dated fact instead; (2) the stakes in two or three concrete numbers; "
-        "(3) why this matters this year; (4) the central question in one plain sentence, "
-        "in your own words; then the first dated scene."
+        "There is no fixed running order: follow the story shape chosen for THIS film (its "
+        "hook, arc and ending are given with the brief) and let the material decide how it "
+        "opens. A sourced quote, a dated moment, a number, a place or a contradiction can "
+        "each open a film; use the one this story is strongest in, and do not open the "
+        "way a previous film opened. Plant one concrete image or object in the opening "
+        "(a room, a document, a machine, a map line) that the film can return to."
     ),
     "middle": (
         "BODY CHAPTER. Open by answering or sharpening the question the previous chapter "
@@ -203,8 +204,10 @@ CHAPTER_ROLES = {
         "expectation; cut any beat that only adds detail. Use one concrete example, name, "
         "date or figure per beat. Put a pattern interrupt mid-chapter: a short direct "
         "question to the viewer, a contrast, or a one-line reversal. End on a new open "
-        "question, not a summary. House order for a body chapter: dated scenes in "
-        "chronological order, each opening with its date, told in the present tense."
+        "question, not a summary. Order the scenes the way the story shape asks (forward in "
+        "time, backwards from the outcome, or side by side for a comparison); say the date "
+        "when the date matters, and do not open every scene with one. Return once to the "
+        "image planted in the opening, changed by what the viewer now knows."
     ),
     "closing": (
         "CLOSING CHAPTER. Pay off the opening hook explicitly: return to its fact or moment "
@@ -213,9 +216,26 @@ CHAPTER_ROLES = {
         "carry away, tied to their own life or the present day. Finish with a single short "
         "ask that follows from the story (what to watch or consider next). No 'in "
         "conclusion', no moral, no thanks-for-watching. Name what is established and what "
-        "is still open, once each, without a stock phrase."
+        "is still open, once each, without a stock phrase. Call back to the opening image "
+        "and to the two or three key facts of the film in one line each, so the ending is "
+        "built from what the viewer has already seen."
     ),
 }
+
+# The edit draws what the sentence gives it. A sentence shaped like one of these becomes
+# a moving graphic of its own; a film written only in flat statements becomes text cards.
+WRITE_FOR_PICTURES = (
+    "Write for pictures. In every chapter give the edit at least three sentences it can "
+    "draw, each short and complete on its own: a comparison of two amounts of the same "
+    "kind in one sentence ('$400 billion to America and $30 billion to Europe'); a count "
+    "of things ('9 of the 27 members'); a list of three to five named things ('steel, "
+    "aluminium and cars'); a correction ('This was not a trade dispute. It was a "
+    "divorce.'); a span between two years; a named place; a dated document; a word-for-"
+    "word quote. Name the person, place or object in the sentence that is about it, "
+    "never only 'he', 'it' or 'there', so the right picture can be found. Vary which of "
+    "these you use from chapter to chapter, and never use the same device twice in a row."
+)
+SCRIPT_RULES = SCRIPT_RULES + " " + WRITE_FOR_PICTURES
 
 SPOKEN_STYLE = (
     "Write for the ear. Second person where natural. Vary rhythm: two or three short "
