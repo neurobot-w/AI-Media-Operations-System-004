@@ -301,12 +301,14 @@ def bite_span(understanding: dict[str, Any], note: str = "") -> tuple[float, flo
     words = [
         w for w in understanding.get("speech_words") or [] if w.get("end", 0) > w.get("start", 0)
     ]
-    if len(words) < 4:
-        if wish != "play":
-            return None
-        take = min(duration, 8.0)
+    if wish == "play":
+        # The person chose this passage and asked to hear it: the clip as it was cut, up
+        # to the longest a clip may hold the screen (from its middle when longer).
+        take = min(duration, BITE_MOST)
         start = max((duration - take) / 2, 0.0)
         return round(start, 3), round(start + take, 3)
+    if len(words) < 4:
+        return None
     # The longest unbroken passage of speech is the one worth hearing.
     runs: list[list[dict[str, Any]]] = [[words[0]]]
     for word in words[1:]:
