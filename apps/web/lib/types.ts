@@ -543,6 +543,7 @@ export interface ProposalList {
 export type ResearchConnectorName =
   | "wikipedia"
   | "existing_search"
+  | "youtube"
   | "openalex"
   | "library_of_congress"
   | "smithsonian";

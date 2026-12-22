@@ -33,6 +33,7 @@ import {
   pauseResearchDossier,
   resumeResearchDossier,
   retryResearchDossier,
+  deepenResearchDossier,
   reviewResearchDossier,
   updateResearchClaim,
   updateResearchSource,
@@ -50,7 +51,8 @@ import type {
 
 const connectorNames: Record<ResearchConnectorName, string> = {
   wikipedia: "Wikipedia (full text, always on)",
-  existing_search: "Configured web search",
+  existing_search: "Web search (news sites and your source sites, full page text)",
+  youtube: "YouTube (video titles and descriptions)",
   openalex: "OpenAlex scholarly catalog",
   library_of_congress: "Library of Congress",
   smithsonian: "Smithsonian Open Access",
@@ -180,8 +182,11 @@ export default function ResearchStudio() {
     error?: string;
   } | null>(null);
   const [detailRevision, setDetailRevision] = useState(0);
-  const [selectedConnectors, setSelectedConnectors] = useState<ResearchConnectorName[]>([]);
-  const [allowModelProcessing, setAllowModelProcessing] = useState(false);
+  // null = automatic: every source that is set up is read. A list is the reader's own choice.
+  const [sourceChoice, setSourceChoice] = useState<ResearchConnectorName[] | null>(null);
+  const [allowModelProcessing, setAllowModelProcessing] = useState(true);
+  const readySources = (connectors.data?.items ?? []).filter((item) => item.configured).map((item) => item.name);
+  const selectedConnectors = sourceChoice ?? readySources;
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ tone: "success" | "error"; message: string } | null>(null);
   const [draftSource, setDraftSource] = useState({
@@ -262,7 +267,7 @@ export default function ResearchStudio() {
     try {
       const dossier = await createResearchDossier({
         proposal_id: proposal.id,
-        connectors: selectedConnectors,
+        ...(sourceChoice ? { connectors: sourceChoice } : {}),
         allow_model_processing: allowModelProcessing,
       });
       setSelectedDossierId(dossier.id);
@@ -276,7 +281,7 @@ export default function ResearchStudio() {
     }
   }
 
-  async function runControl(action: "pause" | "resume" | "retry" | "cancel") {
+  async function runControl(action: "pause" | "resume" | "retry" | "cancel" | "deepen") {
     if (!selectedDossierId) return;
     setBusyAction(action);
     setFeedback(null);
@@ -285,6 +290,7 @@ export default function ResearchStudio() {
         pause: pauseResearchDossier,
         resume: resumeResearchDossier,
         retry: retryResearchDossier,
+        deepen: deepenResearchDossier,
         cancel: cancelResearchDossier,
       }[action];
       const result = await operation(selectedDossierId);
@@ -299,9 +305,10 @@ export default function ResearchStudio() {
   }
 
   function toggleConnector(name: ResearchConnectorName) {
-    setSelectedConnectors((current) =>
-      current.includes(name) ? current.filter((item) => item !== name) : [...current, name],
-    );
+    setSourceChoice((current) => {
+      const now = current ?? readySources;
+      return now.includes(name) ? now.filter((item) => item !== name) : [...now, name];
+    });
   }
 
   async function submitSource(event: FormEvent<HTMLFormElement>) {
@@ -492,7 +499,7 @@ export default function ResearchStudio() {
       <Panel
         eyebrow="STEP 1 · PICK AN IDEA"
         title="Start research"
-        description="Wikipedia is always read. Add other sources if you like, then start research on an approved idea."
+        description="Every source that is set up is read automatically, and the model sorts the evidence. Press Start research on an approved idea."
         action={<span className="activity-count">{approvedProposals.length} approved</span>}
       >
         <ErrorOrLoading error={proposals.error} loading={proposals.loading} />
@@ -502,7 +509,7 @@ export default function ResearchStudio() {
             <details className="research-provider-selection research-sources-disclosure">
               <summary>
                 <span className="intel-kicker">SOURCES</span>
-                <strong>Wikipedia + {selectedConnectors.filter((name) => name !== "wikipedia").length} more</strong>
+                <strong>{sourceChoice ? "Your choice" : "Automatic"}: Wikipedia + {selectedConnectors.filter((name) => name !== "wikipedia").length} more</strong>
                 <span className="intel-muted">Request cap: {connectors.data.limits.max_external_requests ?? "not reported"}</span>
               </summary>
               <div className="research-connector-grid">
@@ -521,7 +528,7 @@ export default function ResearchStudio() {
               </div>
               <label className="research-model-consent">
                 <input checked={allowModelProcessing} onChange={(event) => setAllowModelProcessing(event.target.checked)} type="checkbox" />
-                <span><strong>Allow model processing</strong><small>May send the approved proposal and bounded excerpts to the configured LLM provider. No content is sent unless this is selected; model calls and token caps still apply.</small></span>
+                <span><strong>Allow model processing</strong><small>On by default. Sends the approved idea and bounded excerpts to the configured model so it can pick out and cross-check claims. Turn it off to collect sources with rules only.</small></span>
               </label>
               <p className="intel-muted">Reads: {["wikipedia" as ResearchConnectorName, ...selectedConnectors.filter((name) => name !== "wikipedia")].map((name) => connectorNames[name]).join(", ")}. {connectors.data.notice}</p>
             </details>
@@ -605,6 +612,7 @@ export default function ResearchStudio() {
                 ) : null}
                 {detail.dossier.status === "paused" ? <button className="intel-approve-button" disabled={Boolean(busyAction)} onClick={() => void runControl("resume")} type="button"><Play size={13} /> Resume</button> : null}
                 {detail.dossier.status === "failed" ? <button className="intel-approve-button" disabled={Boolean(busyAction)} onClick={() => void runControl("retry")} type="button"><RefreshCw size={13} /> Retry</button> : null}
+                {!activeStatuses.includes(detail.dossier.status) && !["paused", "cancelled", "rejected"].includes(detail.dossier.status) ? <button className="intel-secondary-button" disabled={Boolean(busyAction)} onClick={() => void runControl("deepen")} title="Read every source again in full, stay on one case and look for a second source for each claim" type="button"><RefreshCw size={13} /> Research again</button> : null}
                 <button className="intel-secondary-button" disabled={Boolean(busyAction)} onClick={() => void downloadExport()} type="button"><ArrowDownToLine size={13} /> Export</button>
               </div>
             </div>
@@ -644,7 +652,7 @@ export default function ResearchStudio() {
                       <article className="research-record-card" key={source.id}>
                         <div className="research-record-header"><div><h5>{source.title}</h5><p>{source.publisher}{source.author ? ` · ${source.author}` : ""} · {source.provider} · {label(source.access_level)}</p></div><StatusBadge value={source.source_type} /></div>
                         {source.url ? <a className="research-source-url" href={source.url} rel="noreferrer" target="_blank">{source.url}</a> : null}
-                        <div className="research-record-meta"><span>Published: {displayDate(source.published_at)}</span><span>Event date: {displayDate(source.event_date)}</span><span>Evaluation: {Math.round(source.evaluation_score)}/100</span><span>License: {source.license_name || "Not recorded; check the item-level terms"}</span></div>
+                        <div className="research-record-meta"><span>Published: {displayDate(source.published_at)}</span><span>Event date: {displayDate(source.event_date)}</span><span>Evaluation: {Math.round(source.evaluation_score)}/100</span>{source.evaluation?.off_case ? <span title="This source does not name the case the dossier is about. It stays on file and is not written from.">Another case — set aside</span> : null}<span>License: {source.license_name || "Not recorded; check the item-level terms"}</span></div>
                         {source.excerpt ? <blockquote>{source.excerpt}</blockquote> : <p className="intel-muted">No excerpt stored. Catalog metadata alone is a lead, not a quotation.</p>}
                         <details className="research-independence-edit"><summary>Review source independence grouping</summary>
                           <div className="research-inline-form"><label>Human-set group<input maxLength={300} onChange={(event) => setSourceDrafts((current) => ({ ...current, [source.id]: { ...draft, group: event.target.value } }))} value={draft.group} /></label><label>Reason / lineage note<input maxLength={600} onChange={(event) => setSourceDrafts((current) => ({ ...current, [source.id]: { ...draft, rationale: event.target.value } }))} value={draft.rationale} /></label><button className="intel-secondary-button" disabled={editingLocked || busyAction === `source:${source.id}`} onClick={() => void saveSourceIndependence(source)} type="button">Save grouping</button></div>

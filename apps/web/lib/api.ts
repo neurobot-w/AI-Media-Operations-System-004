@@ -416,7 +416,7 @@ export function listResearchDossiers(options: {
 
 export function createResearchDossier(payload: {
   proposal_id: string;
-  connectors: string[];
+  connectors?: string[];
   allow_model_processing: boolean;
 }): Promise<ResearchDossier> {
   return mutate("/api/v1/research/dossiers", "POST", payload);
@@ -432,6 +432,10 @@ export function pauseResearchDossier(dossierId: string): Promise<ResearchActionR
 
 export function resumeResearchDossier(dossierId: string): Promise<ResearchActionResult> {
   return mutate(`/api/v1/research/dossiers/${encodeURIComponent(dossierId)}/resume`, "POST");
+}
+
+export function deepenResearchDossier(dossierId: string): Promise<ResearchActionResult> {
+  return mutate(`/api/v1/research/dossiers/${encodeURIComponent(dossierId)}/deepen`, "POST");
 }
 
 export function retryResearchDossier(dossierId: string): Promise<ResearchActionResult> {

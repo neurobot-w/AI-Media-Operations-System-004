@@ -626,6 +626,92 @@ class ResearchToNarrativeSynthesisAgent:
         )
 
 
+def established_facts(already_said: str, limit: int = 60) -> list[str]:
+    """The names, dates and figures earlier chapters have already given the viewer, most
+    repeated first. The writer saw only the last few paragraphs before, so a firm
+    introduced in chapter one was introduced again in every chapter after it."""
+    from app.storytelling.editorial_engine import fact_keys
+
+    counts: dict[str, int] = {}
+    for sentence in editorial_checks.sentences(already_said):
+        for key in fact_keys(sentence):
+            counts[key[1:]] = counts.get(key[1:], 0) + 1
+    return [k for k, _ in sorted(counts.items(), key=lambda item: -item[1])][:limit]
+
+
+def research_text(
+    dossier_claims: list[dict[str, Any]], brief: Any, config: dict[str, Any] | None
+) -> str:
+    """Everything the narration may take a figure or a name from: every claim in the
+    dossier with its quoted passages, and the subject as the proposal states it."""
+    parts: list[str] = []
+    for claim in dossier_claims:
+        parts.append(str(claim.get("text") or ""))
+        for evidence in claim.get("evidence") or []:
+            if isinstance(evidence, dict):
+                parts.append(str(evidence.get("quote") or ""))
+                parts.append(str(evidence.get("source_title") or ""))
+                parts.append(str(evidence.get("publisher") or ""))
+    parts += [
+        str(getattr(brief, "subject", "") or ""),
+        str(getattr(brief, "central_question", "") or ""),
+        str((config or {}).get("title") or "") if isinstance(config, dict) else "",
+    ]
+    return " ".join(p for p in parts if p)
+
+
+# Narrated words one researched claim can carry: the fact, its setting, what it meant
+# and the turn to the next. Past this the writer has nothing new to say and repeats.
+WORDS_PER_CLAIM = (45, 95)
+
+
+def evidence_capacity_words(claims: list[dict[str, Any]]) -> int:
+    """How many words of narration the research can support without repeating itself."""
+    seen: list[set[str]] = []
+    total = 0
+    for claim in claims:
+        text = str(claim.get("text") or "")
+        bag = editorial_checks.words(text)
+        if len(bag) < 4 or any(len(bag & other) >= 0.8 * min(len(bag), len(other)) for other in seen):
+            continue  # the same fact from a second source is support, not more story
+        seen.append(bag)
+        low, high = WORDS_PER_CLAIM
+        total += max(low, min(high, int(len(text.split()) * 2.4) + 20))
+    return total
+
+
+def fit_runtime_to_evidence(config: dict[str, Any], claims: list[dict[str, Any]]) -> dict[str, Any]:
+    """The configuration with its runtime brought down to what the research can fill.
+
+    Twelve minutes asked of a dossier that holds seven minutes of facts produced a
+    script that said each fact ten times and still came in short. The film is written
+    to the length the evidence supports, the length that was asked for is kept beside
+    it, and the gap is reported so more research can close it.
+    """
+    config = dict(config)
+    if config.get("script_source") == "upload" or not claims:
+        return config
+    asked = int(config.get("requested_runtime_minutes") or config.get("target_runtime_minutes") or 0)
+    if asked <= 0:
+        return config
+    wpm = max(80, int(config.get("words_per_minute", 170)))
+    supported = evidence_capacity_words(claims) // wpm
+    config["requested_runtime_minutes"] = asked
+    config["evidence_runtime_minutes"] = supported
+    if supported >= asked:
+        config["target_runtime_minutes"] = asked
+        config.pop("runtime_note", None)
+        return config
+    fitted = max(3, min(asked, supported))
+    config["target_runtime_minutes"] = fitted
+    config["runtime_note"] = (
+        f"{asked} minutes were asked for. The research holds enough distinct facts for "
+        f"about {supported}, so the script is written to {fitted} rather than padded. "
+        "Use Research again on the dossier to add material."
+    )
+    return config
+
+
 def target_word_total(config: dict[str, Any]) -> int:
     """Words the finished script must contain to fill the requested runtime."""
     runtime = max(1, int(config.get("target_runtime_minutes", 15)))
@@ -1134,6 +1220,10 @@ class DocumentaryScriptwriterAgent:
         "rephrase a sentence from already_said, never use a phrase from banned_phrases, "
         "never read the title or central_question aloud word for word, and never put a "
         "writer's note, a plan or a claim ID inside the narration text. "
+        "Every person, firm, place, date and figure in already_established has been "
+        "introduced to the viewer: never introduce, describe or explain one again, and "
+        "name it only in a sentence that says something new about it. A fact is told "
+        "once, in the chapter where it belongs. "
         + SPOKEN_STYLE
         + " "
         + SCRIPT_RULES
@@ -1209,17 +1299,27 @@ class DocumentaryScriptwriterAgent:
         ]
         # Added length must stand on a researched claim; a block tied to none is padding.
         unsupported = [b for b in blocks if not b.claim_ids]
-        blocks = [
-            b.model_copy(update={"text": scrub_narration(b.text)}) for b in blocks if b.claim_ids
-        ]
-        blocks = [b for b in blocks if b.text]
+        research = research_text(dossier_claims, brief, config)
+        outside = 0
+        grounded = []
+        for b in blocks:
+            if not b.claim_ids:
+                continue
+            text, removed = editorial_checks.ground(scrub_narration(b.text), research)
+            outside += len(removed)
+            if len(text.split()) >= 6:
+                grounded.append(b.model_copy(update={"text": text}))
+        blocks = grounded
         return AgentResult(
             output.model_copy(update={"chapter_key": chapter.chapter_key, "narration": blocks}),
             "llm",
             (
-                (f"continuation_blocks_without_research_dropped:{len(unsupported)}",)
-                if unsupported
-                else ()
+                *(
+                    (f"continuation_blocks_without_research_dropped:{len(unsupported)}",)
+                    if unsupported
+                    else ()
+                ),
+                *((f"sentences_outside_research_removed:{outside}",) if outside else ()),
             ),
             response.provider if response else None,
             response.model if response else None,
@@ -1267,6 +1367,7 @@ class DocumentaryScriptwriterAgent:
             if isinstance(shape, dict)
             else {},
             "already_said": already_said[-5000:],
+            "already_established": established_facts(already_said),
             "banned_phrases": list(BANNED_PHRASES),
             "chapter_number": f"{position[0] + 1} of {position[1]}",
             "previous_chapter_ending": previous_ending[-600:],
@@ -1327,11 +1428,18 @@ class DocumentaryScriptwriterAgent:
         blocks: list[NarrationBlockDraft] = []
         unlinked = 0
         scrubbed = 0
+        # A figure, a count or a name the research does not hold is taken out with its
+        # sentence before anything else reads the draft. The reviewer used to find
+        # these afterwards, when the only cure left was to fail the script.
+        research = research_text(dossier_claims, brief, config)
+        outside: list[str] = []
         for block in output.narration:
             clean = scrub_narration(block.text)
             if clean != " ".join(block.text.split()):
                 scrubbed += 1
-            if not clean:
+            clean, removed = editorial_checks.ground(clean, research)
+            outside += removed
+            if len(clean.split()) < 4:
                 continue
             block = block.model_copy(update={"text": clean})
             index = len(blocks) + 1
@@ -1361,8 +1469,22 @@ class DocumentaryScriptwriterAgent:
                     trimmed.append(block.model_copy(update={"text": kept}))
                     context = f"{context} {kept}"
             blocks = [b.model_copy(update={"paragraph_order": i}) for i, b in enumerate(trimmed)]
-        if blocks:
-            output = output.model_copy(update={"narration": blocks})
+        if not blocks:
+            # Nothing the model wrote stood on the research: write the chapter from
+            # the claims themselves rather than keep an invented one.
+            return AgentResult(
+                _fallback_chapter(
+                    chapter,
+                    brief,
+                    retention,
+                    position=position,
+                    shape=shape,
+                    used_claim_ids=used_claim_ids,
+                ),
+                "rules",
+                ("model_chapter_outside_research", "draft_written_without_model"),
+            )
+        output = output.model_copy(update={"narration": blocks})
         craft_notes = script_craft_warnings(" ".join(block.text for block in blocks))
         loaded = editorial_checks.loaded_terms(
             " ".join(block.text for block in blocks),
@@ -1396,6 +1518,11 @@ class DocumentaryScriptwriterAgent:
                 ),
                 *((f"narration_blocks_without_claim_links:{unlinked}",) if unlinked else ()),
                 *((f"stock_or_template_lines_removed:{scrubbed}",) if scrubbed else ()),
+                *(
+                    (f"sentences_outside_research_removed:{len(outside)}:{'; '.join(outside[:6])}"[:300],)
+                    if outside
+                    else ()
+                ),
                 *(f"craft:{note}"[:200] for note in craft_notes[:5]),
             ),
             response.provider if response else None,

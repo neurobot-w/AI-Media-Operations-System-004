@@ -980,8 +980,15 @@ def runtime(chapters: list[dict[str, Any]], config: dict[str, Any]) -> dict[str,
     requested = float(config.get("target_runtime_minutes") or 0)
     estimated = words / wpm
     target = round(requested * wpm)
-    low, high = round(target * 0.9), round(target * 1.15)
+    # A film may come in a little under: a script cut clean of repetition that runs
+    # ten and a half minutes of twelve is a better film than one padded to the mark.
+    low, high = round(target * 0.85), round(target * 1.15)
+    asked = float(config.get("requested_runtime_minutes") or requested)
     return {
+        "asked_minutes": asked,
+        "evidence_minutes": config.get("evidence_runtime_minutes"),
+        "fitted_to_evidence": bool(asked and requested and requested < asked),
+        "note": str(config.get("runtime_note") or ""),
         "narration_words": words,
         "words_per_minute": wpm,
         "estimated_minutes": round(estimated, 2),
@@ -1223,6 +1230,13 @@ def assess(
             harm="The film will not run to the length requested.",
             fix="Add a real development; do not pad." if short else "Cut the weakest material; do not rush.",
         ))  # fmt: skip
+    if time["fitted_to_evidence"]:
+        findings.append(Finding(
+            code="runtime_fitted_to_evidence", category="research", severity="minor",
+            location="script", problem=time["note"],
+            harm="The film is shorter than the length asked for.",
+            fix="Research the dossier again to add material, or accept the shorter film.",
+        ))  # fmt: skip
     # ---- research
     research_score = 10.0
     material = max(1, record["material"])
@@ -1259,7 +1273,7 @@ def assess(
             ))  # fmt: skip
     # ---- scores
     scores: dict[str, float] = {
-        "research": research_score - _deduct([f for f in findings if f.code not in {"claims_without_source", "thin_corroboration", "no_research_record"}], "research"),
+        "research": research_score - _deduct([f for f in findings if f.code not in {"claims_without_source", "thin_corroboration", "no_research_record", "runtime_fitted_to_evidence"}], "research"),
         "factual": 10 - _deduct(findings, "factual", major=1.5, critical=6.0),
         "hook": float(hook_points),
         "architecture": 10 - _deduct(findings, "architecture", minor=0.5, major=1.2, critical=4.0),

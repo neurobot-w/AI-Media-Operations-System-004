@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlsplit
@@ -71,7 +72,7 @@ class TavilySearchProvider:
             "search_depth": request.search_depth,
             "max_results": request.max_results,
             "include_answer": False,
-            "include_raw_content": False,
+            "include_raw_content": bool(request.include_raw_content),
             "include_images": False,
         }
         if request.include_domains:
@@ -153,6 +154,10 @@ class TavilySearchProvider:
                     excerpt = item.get("content")
                     if not isinstance(excerpt, str):
                         excerpt = ""
+                    page_text = item.get("raw_content")
+                    full_text = isinstance(page_text, str) and len(page_text.split()) >= 80
+                    if full_text:
+                        excerpt = page_passage(page_text, excerpt)
                     results.append(
                         SearchResult(
                             title=raw_title.strip()[:1000],
@@ -167,6 +172,7 @@ class TavilySearchProvider:
                                 if isinstance(item.get("score"), (int, float))
                                 else None,
                                 "published_date_available": published_at is not None,
+                                "full_text": full_text,
                             },
                         )
                     )
@@ -247,3 +253,44 @@ class TavilySearchProvider:
     async def close(self) -> None:
         if self._owns_client:
             await self._client.aclose()
+
+
+_PAGE_NOISE = re.compile(
+    r"^(?:\W*(?:subscribe|sign up|sign in|log in|advertisement|share this|read more|"
+    r"related|cookie|newsletter|follow us|skip to|menu|search|privacy|terms)\b.*|"
+    r"!?\[.*?\]\(.*?\)|https?://\S+|[#*|>\-=_ ]*)$",
+    re.I,
+)
+
+
+def page_passage(page_text: str, snippet: str, *, limit: int = 5000) -> str:
+    """The readable prose of a fetched page, starting near what the search matched.
+
+    Menus, link lists and sign-up prompts are dropped; what is left is cut to ``limit``
+    characters at a sentence end, beginning with the paragraph that holds the snippet
+    so the part of a long article that is about the subject is the part that is kept.
+    """
+    lines = []
+    for raw in page_text.splitlines():
+        line = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", raw)
+        line = " ".join(re.sub(r"[#*_`>|]+", " ", line).split())
+        if len(line.split()) < 8 or _PAGE_NOISE.match(line):
+            continue
+        lines.append(line)
+    if not lines:
+        return snippet
+    start = 0
+    probe = " ".join(snippet.split()[:6]).casefold()
+    if probe:
+        for index, line in enumerate(lines):
+            if probe in line.casefold():
+                start = max(0, index - 2)
+                break
+    text = " ".join(lines[start:])
+    if len(text) < 600 and start:
+        text = " ".join(lines)
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    end = max(cut.rfind(". "), cut.rfind("? "), cut.rfind("! "))
+    return cut[: end + 1] if end > limit * 0.6 else cut

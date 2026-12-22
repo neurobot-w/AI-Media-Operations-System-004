@@ -222,3 +222,77 @@ def editorial_notes(chapters: list[str], research: str = "") -> list[str]:
         if loaded:
             notes.append("loaded words no source uses: " + ", ".join(loaded))
     return notes
+
+
+# ------------------------------------------------------------------- grounding
+# The job-site script of 2026-12-22 put the shooting on "the 37th floor", gave it a
+# time of day and counted "three intermediate firms". None of it was in the research.
+# A sentence may only carry a figure, a counted thing or a name the research carries.
+_FIGURE = re.compile(r"\d[\d,]*(?:\.\d+)?")
+_NUMBER_WORDS = {
+    "two": "2", "three": "3", "four": "4", "five": "5", "six": "6", "seven": "7",
+    "eight": "8", "nine": "9", "ten": "10", "eleven": "11", "twelve": "12",
+    "thirteen": "13", "fourteen": "14", "fifteen": "15", "sixteen": "16",
+    "seventeen": "17", "eighteen": "18", "nineteen": "19", "twenty": "20",
+    "thirty": "30", "forty": "40", "fifty": "50", "sixty": "60", "seventy": "70",
+    "eighty": "80", "ninety": "90", "hundred": "100", "thousand": "1000",
+    "dozen": "12", "second": "", "third": "3", "fourth": "4", "fifth": "5",
+}  # fmt: skip
+_COUNT_WORD = re.compile(r"\b(" + "|".join(w for w in _NUMBER_WORDS if w != "second") + r")\b", re.I)
+# "the two men", "four shots": a counted noun. "one of the two things we know" is not
+# a claim about the world, so a count is only checked when a noun follows it.
+_COUNTED = re.compile(
+    r"\b(" + "|".join(w for w, d in _NUMBER_WORDS.items() if d) + r")\s+(?:[a-z]+\s+)?[a-z]{3,}",
+    re.I,
+)
+
+
+_DAY_OF_MONTH = re.compile(
+    r"\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?\b",
+    re.I,
+)
+
+
+def _figures(text: str) -> set[str]:
+    return {m.group(0).replace(",", "").rstrip(".") for m in _FIGURE.finditer(text)}
+
+
+def ungrounded(sentence: str, research: str, known_words: set[str] | None = None) -> list[str]:
+    """Figures, counts and names in ``sentence`` that ``research`` never gives."""
+    from app.sections.subject import clean_names
+
+    low = research.casefold()
+    known = known_words if known_words is not None else set(re.findall(r"[a-z]+", low))
+    research_figures = _figures(research) | {
+        _NUMBER_WORDS[m.group(1).casefold()] for m in _COUNT_WORD.finditer(research)
+    }
+    missing = [f for f in _figures(sentence) if f not in research_figures]
+    # "March 3" does not make "three firms" a researched count.
+    counts = _figures(_DAY_OF_MONTH.sub(" ", research))
+    for match in _COUNTED.finditer(sentence):
+        word = match.group(1).casefold()
+        if word not in known and _NUMBER_WORDS[word] not in counts:
+            missing.append(word)
+    for name in clean_names(sentence):
+        parts = [w for w in re.findall(r"[a-z]+", name.casefold()) if len(w) > 2]
+        if parts and parts[-1] not in known:
+            missing.append(name)
+    return list(dict.fromkeys(missing))
+
+
+def ground(text: str, research: str) -> tuple[str, list[str]]:
+    """``text`` without the sentences that state something the research does not hold,
+    and what was taken out of each. Without research there is nothing to check against
+    and the text comes back whole."""
+    if not research.strip():
+        return text, []
+    known = set(re.findall(r"[a-z]+", research.casefold()))
+    kept: list[str] = []
+    removed: list[str] = []
+    for sentence in sentences(text):
+        missing = ungrounded(sentence, research, known)
+        if missing:
+            removed.append(", ".join(missing[:4]))
+        else:
+            kept.append(sentence)
+    return " ".join(kept), removed

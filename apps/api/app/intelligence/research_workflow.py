@@ -15,6 +15,14 @@ from sqlalchemy import delete, func, select
 from app.connectors.base import ConnectorError
 from app.connectors.research import ResearchDocument, canonical_public_url, sha256_text
 from app.core.subject_terms import on_subject, search_queries, subject_terms
+from app.intelligence.case_focus import (
+    CaseFocus,
+    FocusSource,
+    case_focus,
+    corroborations,
+    follow_up_queries,
+    is_single_case,
+)
 from app.intelligence.research_agents import (
     MIN_SCRIPT_CLAIMS,
     CitationFinding,
@@ -86,6 +94,7 @@ class ResearchState(TypedDict, total=False):
     current_node: str
     external_query_status: dict[str, str]
     external_query_results: list[dict[str, Any]]
+    case_focus: dict[str, Any]
 
 
 class ResearchWorkflow:
@@ -306,100 +315,187 @@ class ResearchWorkflow:
         }
 
     async def _collect_operation(self, state: ResearchState) -> ResearchState:
+        """Two passes. The first searches the subject on every selected source, a
+        query at a time across all of them so no source uses up the budget alone. A
+        film about one incident then gets a second pass that names the case the first
+        pass found, which is where the detail and the second source for a claim come
+        from."""
         dossier_id = uuid.UUID(state["dossier_id"])
         selected = list(state.get("connector_selection", []))
-        if not selected:
-            return {"source_ids": await self._read_source_ids(dossier_id)}
         query_plan = list(state.get("planned_queries", []))
-        if not query_plan:
+        if not selected or not query_plan:
             return {"source_ids": await self._read_source_ids(dossier_id)}
         settings = self.service.settings
-        per_provider_queries = max(
-            1,
-            min(
-                len(query_plan),
-                settings.research_max_external_requests // max(len(selected), 1),
+        snapshot = state.get("proposal_snapshot", {})
+        single_case = is_single_case(
+            str(snapshot.get("working_title") or ""),
+            str(snapshot.get("main_subject") or ""),
+            str(snapshot.get("central_question") or ""),
+        )
+        cap = settings.research_max_external_requests
+        first_pass = cap - (max(2, cap // 4) if single_case and cap >= 8 else 0)
+        per_provider = max(1, min(len(query_plan), first_pass // max(len(selected), 1)))
+        terms = list(state.get("subject_terms", []))
+        pairs = [
+            (provider_name, query)
+            for index, query in enumerate(query_plan[:per_provider])
+            for provider_name in selected
+            # A video search costs a hundredth of the day's quota: the first few only.
+            if provider_name != "youtube" or index < 3
+        ]
+        collected = await self._run_searches(
+            dossier_id,
+            state,
+            pairs,
+            keep=lambda document: on_subject(f"{document.title} {document.excerpt or ''}", terms),
+        )
+        if collected.get("cancelled") or collected.get("paused") or not single_case:
+            return collected
+        focus = await self._focus(dossier_id, snapshot)
+        if not focus.found:
+            collected["warnings"] = list(
+                dict.fromkeys([*collected.get("warnings", []), "case_not_identified"])
+            )[-30:]
+            return collected
+        names = list(focus.names)
+        readers = [name for name in ("existing_search", "wikipedia") if name in selected]
+        follow_ups = [
+            (provider_name, query)
+            for query in follow_up_queries(focus, terms)
+            for provider_name in (readers or selected[:1])
+        ]
+        if "youtube" in selected:
+            follow_ups.insert(0, ("youtube", f"{names[0]} {' '.join(terms[:2])}".strip()))
+        deeper = await self._run_searches(
+            dossier_id,
+            {**state, "warnings": collected.get("warnings", [])},
+            follow_ups,
+            keep=lambda document: any(
+                name in f"{document.title} {document.excerpt or ''}".casefold() for name in names
             ),
         )
-        query_plan = query_plan[:per_provider_queries]
+        focus = await self._focus(dossier_id, snapshot)
+        deeper["case_focus"] = {
+            "names": list(focus.names),
+            "basis": focus.basis,
+            "sources_on_case": len(focus.on_case),
+            "sources_set_aside": len(focus.off_case),
+        }
+        return deeper
+
+    async def _run_searches(
+        self,
+        dossier_id: uuid.UUID,
+        state: ResearchState,
+        pairs: list[tuple[str, str]],
+        *,
+        keep: Callable[[ResearchDocument], bool],
+    ) -> ResearchState:
+        settings = self.service.settings
         budget_state = await self._read_budget(dossier_id)
         warnings = list(state.get("warnings", []))
         source_ids = set(await self._read_source_ids(dossier_id))
         external_request_count = budget_state["external_request_count"]
         attempted_queries = budget_state["query_status"]
-        for provider_name in selected:
+        unavailable: set[str] = set()
+        for provider_name, query in pairs:
+            if len(source_ids) >= settings.research_max_sources:
+                warnings.append("source_limit_reached")
+                break
+            if provider_name in unavailable:
+                continue
             provider = self.service.connectors.get(provider_name)
             if provider is None:
                 warnings.append(f"connector_unavailable:{provider_name}")
+                unavailable.add(provider_name)
                 continue
-            for query in query_plan:
-                if await self._stopped(dossier_id):
-                    return {
-                        "source_ids": list(source_ids),
-                        "warnings": warnings[-30:],
-                        "external_request_count": external_request_count,
-                        **await self._control_flags(dossier_id),
-                    }
-                query_key = sha256_text(f"{provider_name}|{query}")
-                prior_status = attempted_queries.get(query_key)
-                if prior_status == "completed" or prior_status == "failed":
-                    continue
-                if prior_status == "started":
-                    warnings.append("query_result_unknown_after_worker_restart")
-                    continue
-                budget_state = await self._read_budget(dossier_id)
-                if (
-                    budget_state["external_request_count"]
-                    >= settings.research_max_external_requests
-                ):
-                    warnings.append("external_request_budget_exhausted")
-                    break
-                await self._increment_external_request(dossier_id, query, provider_name)
-                external_request_count += 1
-                attempted_queries[query_key] = "started"
-                try:
-                    documents = await provider.search(
-                        query,
-                        max_results=settings.research_results_per_query,
-                    )
-                except ConnectorError as exc:
-                    warnings.append(f"connector_error:{provider_name}:{exc.category[:40]}")
-                    await self._record_query_complete(
-                        dossier_id, provider_name, query, 0, outcome="failed"
-                    )
-                    attempted_queries[query_key] = "failed"
-                    continue
-                except Exception as exc:
-                    warnings.append(f"connector_error:{provider_name}:{type(exc).__name__[:40]}")
-                    await self._record_query_complete(
-                        dossier_id, provider_name, query, 0, outcome="failed"
-                    )
-                    attempted_queries[query_key] = "failed"
-                    continue
-                terms = list(state.get("subject_terms", []))
-                for document in documents[: settings.research_results_per_query]:
-                    if not on_subject(f"{document.title} {document.excerpt or ''}", terms):
-                        # A source that never names the subject is a namesake or a
-                        # search engine matching incidental words. Keep it out.
-                        warnings.append("off_subject_source_skipped")
-                        continue
-                    if len(source_ids) >= settings.research_max_sources:
-                        warnings.append("source_limit_reached")
-                        break
-                    source_id = await self._persist_document(dossier_id, document)
-                    if source_id:
-                        source_ids.add(source_id)
-                await self._record_query_complete(dossier_id, provider_name, query, len(documents))
-                attempted_queries[query_key] = "completed"
-                if len(source_ids) >= settings.research_max_sources:
-                    break
-            if len(source_ids) >= settings.research_max_sources:
+            if await self._stopped(dossier_id):
+                return {
+                    "source_ids": list(source_ids),
+                    "warnings": warnings[-30:],
+                    "external_request_count": external_request_count,
+                    **await self._control_flags(dossier_id),
+                }
+            query_key = sha256_text(f"{provider_name}|{query}")
+            prior_status = attempted_queries.get(query_key)
+            if prior_status == "completed" or prior_status == "failed":
+                continue
+            if prior_status == "started":
+                warnings.append("query_result_unknown_after_worker_restart")
+                continue
+            budget_state = await self._read_budget(dossier_id)
+            if budget_state["external_request_count"] >= settings.research_max_external_requests:
+                warnings.append("external_request_budget_exhausted")
                 break
+            await self._increment_external_request(dossier_id, query, provider_name)
+            external_request_count += 1
+            attempted_queries[query_key] = "started"
+            try:
+                documents = await provider.search(
+                    query,
+                    max_results=settings.research_results_per_query,
+                )
+            except ConnectorError as exc:
+                warnings.append(f"connector_error:{provider_name}:{exc.category[:40]}")
+                await self._record_query_complete(
+                    dossier_id, provider_name, query, 0, outcome="failed"
+                )
+                attempted_queries[query_key] = "failed"
+                if exc.category in {"authentication", "not_configured", "quota_exceeded"}:
+                    unavailable.add(provider_name)  # asking again spends budget for nothing
+                continue
+            except Exception as exc:
+                warnings.append(f"connector_error:{provider_name}:{type(exc).__name__[:40]}")
+                await self._record_query_complete(
+                    dossier_id, provider_name, query, 0, outcome="failed"
+                )
+                attempted_queries[query_key] = "failed"
+                continue
+            for document in documents[: settings.research_results_per_query]:
+                if not keep(document):
+                    # A source that never names the subject is a namesake or a
+                    # search engine matching incidental words. Keep it out.
+                    warnings.append("off_subject_source_skipped")
+                    continue
+                if len(source_ids) >= settings.research_max_sources:
+                    warnings.append("source_limit_reached")
+                    break
+                source_id = await self._persist_document(dossier_id, document)
+                if source_id:
+                    source_ids.add(source_id)
+            await self._record_query_complete(dossier_id, provider_name, query, len(documents))
+            attempted_queries[query_key] = "completed"
         return {
             "source_ids": sorted(source_ids),
             "warnings": list(dict.fromkeys(warnings))[-30:],
             "external_request_count": external_request_count,
         }
+
+    async def _focus(self, dossier_id: uuid.UUID, snapshot: Mapping[str, Any]) -> CaseFocus:
+        """The case this dossier is about, from the sources read so far. Nothing is
+        decided for a list or a broad subject: those keep every source."""
+        title = str(snapshot.get("working_title") or "")
+        subject = str(snapshot.get("main_subject") or "")
+        question = str(snapshot.get("central_question") or "")
+        if not is_single_case(title, subject, question):
+            return CaseFocus()
+        async with self.database.session_factory() as session:
+            rows = list(
+                (
+                    await session.scalars(
+                        select(ResearchSource)
+                        .where(ResearchSource.dossier_id == dossier_id)
+                        .order_by(ResearchSource.created_at)
+                    )
+                ).all()
+            )
+        return case_focus(
+            [title, subject, question, str(snapshot.get("recommended_angle") or "")],
+            [
+                FocusSource(str(row.id), row.title, row.excerpt or "", row.independence_group)
+                for row in rows
+            ],
+        )
 
     async def _evaluate_operation(self, state: ResearchState) -> ResearchState:
         dossier_id = uuid.UUID(state["dossier_id"])
@@ -420,15 +516,87 @@ class ResearchWorkflow:
                 row.evaluation_score = score
                 row.evaluation = evaluation
                 row.updated_at = datetime.now(UTC)
+            snapshot = state.get("proposal_snapshot", {})
+            focus = CaseFocus()
+            if is_single_case(
+                str(snapshot.get("working_title") or ""),
+                str(snapshot.get("main_subject") or ""),
+                str(snapshot.get("central_question") or ""),
+            ):
+                focus = case_focus(
+                    [
+                        str(snapshot.get(key) or "")
+                        for key in ("working_title", "main_subject", "central_question",
+                                    "recommended_angle")
+                    ],
+                    [
+                        FocusSource(str(r.id), r.title, r.excerpt or "", r.independence_group)
+                        for r in rows
+                    ],
+                )  # fmt: skip
+            for row in rows:
+                if focus.found and str(row.id) in focus.off_case:
+                    # About another case: kept on file, never written from. Its score
+                    # drops so the agents read the sources on this case first.
+                    row.evaluation = {
+                        **dict(row.evaluation or {}),
+                        "off_case": True,
+                        "case": focus.label(),
+                        "limitations": [
+                            f"Does not name {focus.label()}; set aside as another case.",
+                            *list((row.evaluation or {}).get("limitations", [])),
+                        ],
+                    }
+                    row.evaluation_score = round(float(row.evaluation_score) * 0.2, 1)
+                elif focus.found:
+                    row.evaluation = {**dict(row.evaluation or {}), "case": focus.label()}
+            if focus.found:
+                # Claims lifted earlier from a source about another case stop counting.
+                links = (
+                    await session.execute(
+                        select(ResearchClaimEvidence.claim_id, ResearchClaimEvidence.source_id)
+                        .join(ResearchClaim, ResearchClaim.id == ResearchClaimEvidence.claim_id)
+                        .where(ResearchClaim.dossier_id == dossier_id)
+                    )
+                ).all()
+                cited: dict[uuid.UUID, set[str]] = {}
+                for claim_id, source_id in links:
+                    cited.setdefault(claim_id, set()).add(str(source_id))
+                stray = [cid for cid, ids in cited.items() if ids and ids <= focus.off_case]
+                if stray:
+                    for claim in (
+                        await session.scalars(
+                            select(ResearchClaim).where(
+                                ResearchClaim.id.in_(stray),
+                                ResearchClaim.created_by == "agent",
+                                ResearchClaim.is_material.is_(True),
+                            )
+                        )
+                    ).all():
+                        claim.is_material = False
+                        claim.scope_note = (
+                            f"Set aside: its only source does not name {focus.label()}. "
+                            + claim.scope_note
+                        )[:900]
             await session.commit()
-        return {"source_ids": [str(row.id) for row in rows]}
+        updates: ResearchState = {"source_ids": [str(row.id) for row in rows]}
+        if focus.found:
+            updates["case_focus"] = {
+                "names": list(focus.names),
+                "basis": focus.basis,
+                "sources_on_case": len(focus.on_case),
+                "sources_set_aside": len(focus.off_case),
+            }
+        return updates
 
     async def _agent_operation(self, state: ResearchState, agent_name: str) -> ResearchState:
         run_id = uuid.UUID(state["run_id"])
         dossier_id = uuid.UUID(state["dossier_id"])
         context = await self._agent_context(dossier_id)
         current_model_calls = int(state.get("model_call_count", 0))
-        current_tokens = int(state.get("input_tokens", 0)) + int(state.get("output_tokens", 0))
+        # The budget is what the agents may write. Counting what they read as well
+        # let the first agent spend all of it, and the other five ran on rules.
+        current_tokens = int(state.get("output_tokens", 0))
         allowed = bool(state.get("allow_model_processing"))
         if current_model_calls >= self.service.settings.research_max_model_calls:
             allowed = False
@@ -496,6 +664,10 @@ class ResearchWorkflow:
             if lifted:
                 accepted += lifted
                 warnings.append("claims_extracted_by_rules")
+        if agent_name in {"investigative_reporting", "adversarial_fact_check"}:
+            confirmed = await self._corroborate(dossier_id)
+            if confirmed:
+                warnings.append(f"claims_given_a_second_source:{confirmed}")
         output_data = output.model_dump(mode="json")
         output_data["findings"] = min(accepted, len(findings))
         output_data["filtered_findings"] = rejected
@@ -644,10 +816,11 @@ class ResearchWorkflow:
                         select(ResearchSource)
                         .where(ResearchSource.dossier_id == dossier_id)
                         .order_by(ResearchSource.evaluation_score.desc(), ResearchSource.created_at)
-                        .limit(30)
+                        .limit(120)
                     )
                 ).all()
             )
+            sources = [s for s in sources if not (s.evaluation or {}).get("off_case")][:40]
             claims = list(
                 (
                     await session.scalars(
@@ -672,7 +845,7 @@ class ResearchWorkflow:
                         publisher=source.publisher[:160],
                         source_type=source.source_type[:48],
                         url=source.url,
-                        excerpt=source.excerpt[:900],
+                        excerpt=source.excerpt[:2400],
                         published_at=source.published_at.isoformat()
                         if source.published_at
                         else None,
@@ -725,7 +898,11 @@ class ResearchWorkflow:
             [context.title, context.central_question, *context.research_questions[:6]]
         )
         findings = rule_findings(
-            [(str(row.id), row.title, row.excerpt or "") for row in rows if row.excerpt],
+            [
+                (str(row.id), row.title, row.excerpt or "")
+                for row in rows
+                if row.excerpt and not (row.evaluation or {}).get("off_case")
+            ],
             topic,
             limit=self.service.settings.research_max_sources,
         )
@@ -734,6 +911,76 @@ class ResearchWorkflow:
                 continue
             await self._persist_finding(dossier_id, finding)
         return len(findings)
+
+    async def _corroborate(self, dossier_id: uuid.UUID) -> int:
+        """Give each material claim a second, independent source when one of the
+        sources already read states the same fact. Returns how many claims gained one."""
+        async with self.database.session_factory() as session:
+            sources = [
+                row
+                for row in (
+                    await session.scalars(
+                        select(ResearchSource).where(ResearchSource.dossier_id == dossier_id)
+                    )
+                ).all()
+                if row.excerpt and not (row.evaluation or {}).get("off_case")
+            ]
+            claims = list(
+                (
+                    await session.scalars(
+                        select(ResearchClaim).where(
+                            ResearchClaim.dossier_id == dossier_id,
+                            ResearchClaim.is_material.is_(True),
+                        )
+                    )
+                ).all()
+            )
+            links = (
+                (
+                    await session.execute(
+                        select(ResearchClaimEvidence.claim_id, ResearchClaimEvidence.source_id)
+                        .where(ResearchClaimEvidence.claim_id.in_([c.id for c in claims]))
+                    )
+                ).all()
+                if claims
+                else []
+            )
+            group_of = {
+                row.id: row.independence_group
+                for row in (
+                    await session.scalars(
+                        select(ResearchSource).where(ResearchSource.dossier_id == dossier_id)
+                    )
+                ).all()
+            }
+        cited: dict[uuid.UUID, set[str]] = {claim.id: set() for claim in claims}
+        for claim_id, source_id in links:
+            cited[claim_id].add(group_of.get(source_id, str(source_id)))
+        matches = corroborations(
+            [(str(c.id), c.text, cited[c.id]) for c in claims if len(cited[c.id]) < 2],
+            [FocusSource(str(r.id), r.title, r.excerpt, r.independence_group) for r in sources],
+        )
+        gained: set[str] = set()
+        for match in matches:
+            claim = next(c for c in claims if str(c.id) == match.claim_id)
+            await self._persist_finding(
+                dossier_id,
+                CitationFinding(
+                    claim_text=claim.text[:800],
+                    claim_id=match.claim_id,
+                    source_id=match.source_id,
+                    quote=match.quote,
+                    locator="Passage stating the same fact",
+                    relationship="supports",
+                    confidence="medium",
+                    rationale=(
+                        "A second publisher states the same fact; matched on "
+                        + ", ".join(match.shared[:6])
+                    )[:800],
+                ),
+            )
+            gained.add(match.claim_id)
+        return len(gained)
 
     async def _persist_finding(self, dossier_id: uuid.UUID, finding: CitationFinding) -> None:
         fingerprint = sha256_text(" ".join(finding.claim_text.casefold().split()))
@@ -843,7 +1090,7 @@ class ResearchWorkflow:
             # One encyclopedia article gives several sections; each is its own passage.
             key = f"{key}#{section.casefold()}"
         source_hash = sha256_text(key)
-        excerpt = " ".join(doc.excerpt.split())[:1600]
+        excerpt = " ".join(doc.excerpt.split())[:5000]
         if _looks_like_instruction_or_private_data(excerpt):
             excerpt = "[Excerpt withheld: automated safety filter detected possible instructions or sensitive personal data.]"  # noqa: E501
         independence, reason = independence_group(url, doc.publisher)
@@ -878,7 +1125,8 @@ class ResearchWorkflow:
                 )
             )
             if existing is not None:
-                if not existing.excerpt and excerpt:
+                if excerpt and len(excerpt) > len(existing.excerpt or "") * 1.5:
+                    # The page text replaces a snippet of the same page.
                     existing.excerpt = excerpt
                     existing.content_sha256 = sha256_text(excerpt)
                     existing.access_level = doc.access_level[:40]
@@ -1141,6 +1389,7 @@ class ResearchWorkflow:
                 "agent_outputs",
                 "external_query_status",
                 "external_query_results",
+                "case_focus",
                 "warnings",
                 "external_request_count",
                 "model_call_count",
@@ -1186,6 +1435,8 @@ def evaluate_source(source: ResearchSource) -> tuple[float, dict[str, Any]]:
         "publication_date": 8 if source.published_at else 0,
         "stable_public_url": 8 if source.url else 0,
         "source_excerpt_available": 6 if source.excerpt else 0,
+        # A page that was read gives sentences to quote; a snippet gives two lines.
+        "full_text_read": 24 if source.access_level == "public_page_text" else 0,
         "open_or_stated_license": 4 if source.license_name else 0,
     }
     score = min(100.0, float(sum(dimensions.values())))

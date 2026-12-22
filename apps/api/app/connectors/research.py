@@ -582,6 +582,7 @@ class ExistingSearchResearchConnector:
                         query=query[:500],
                         max_results=max(1, min(max_results, 5)),
                         include_domains=self.preferred,
+                        include_raw_content=True,
                     )
                 )
             except ConnectorError as exc:
@@ -592,7 +593,11 @@ class ExistingSearchResearchConnector:
         results += [
             result
             for result in await self.provider.search(
-                SearchRequest(query=query[:500], max_results=max(1, min(max_results, 20)))
+                SearchRequest(
+                    query=query[:500],
+                    max_results=max(1, min(max_results, 20)),
+                    include_raw_content=True,
+                )
             )
             if str(result.url) not in seen
         ]
@@ -605,12 +610,63 @@ class ExistingSearchResearchConnector:
                 published_at=result.published_at,
                 source_type=result.source_type,
                 provider=self.name,
-                access_level="search_snippet_only",
-                excerpt=result.excerpt[:1600],
+                # A page whose text came back is read in full; the rest stay snippets.
+                access_level="public_page_text"
+                if result.metadata.get("full_text")
+                else "search_snippet_only",
+                excerpt=result.excerpt[:5000],
                 metadata={"upstream_provider": result.provider},
             )
             for result in results
         ]
+
+
+class YouTubeResearchConnector:
+    """Videos about the subject, through the official YouTube Data API.
+
+    What comes back is what the uploader wrote: the title, the channel and the full
+    description, which on news and documentary channels names the people, dates and
+    places of the story and links the reporting behind it. It is not a transcript, so
+    nothing said in the video is quoted from here. One search costs 100 quota units of
+    the daily 10,000, which is why a dossier makes at most ``max_searches`` of them.
+    """
+
+    name = "youtube"
+
+    def __init__(self, api: Any | None, *, max_searches: int = 3) -> None:
+        self.api = api
+        self.max_searches = max_searches
+        self._searches: dict[str, int] = {}
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.api is not None and self.api.configured)
+
+    async def search(self, query: str, *, max_results: int) -> list[ResearchDocument]:
+        if not self.configured:
+            return []
+        videos = await self.api.search_videos(
+            query[:200], max_results=max(1, min(max_results, 8)), order="relevance"
+        )
+        documents = []
+        for video in videos:
+            description = " ".join(str(video.description or "").split())
+            if len(description.split()) < 25:
+                continue  # a bare title is a lead for a person, not evidence to quote
+            documents.append(
+                ResearchDocument(
+                    title=video.title[:1000],
+                    url=str(video.video_url),
+                    publisher=str(video.metadata.get("channel_title") or "YouTube")[:300],
+                    published_at=video.published_at,
+                    source_type="platform_metadata",
+                    provider=self.name,
+                    access_level="public_video_description",
+                    excerpt=description[:5000],
+                    metadata={"video_id": video.video_id, "channel_id": video.channel_id},
+                )
+            )
+        return documents
 
 
 class ResearchConnectorRegistry:
@@ -619,6 +675,7 @@ class ResearchConnectorRegistry:
         settings: Settings,
         *,
         existing_search: SearchProvider | None,
+        youtube: Any | None = None,
         usage_recorder: UsageRecorder,
         transport_factory: Callable[[], httpx.AsyncBaseTransport | None] | None = None,
     ) -> None:
@@ -658,9 +715,27 @@ class ResearchConnectorRegistry:
             else [],
         )
 
-    def get(self, name: str) -> ExistingSearchResearchConnector | ResearchSearchProvider | None:
+        self.youtube = YouTubeResearchConnector(youtube)
+
+    def automatic(self) -> list[str]:
+        """Every source that is ready to use, in the order research reads them: the
+        open web first (it holds the reporting), then the encyclopedia, video
+        descriptions and the catalogs. This is what a dossier uses unless told
+        otherwise, so nobody has to tick boxes before each search."""
+        order = ["existing_search", "wikipedia", "youtube", "openalex",
+                 "library_of_congress", "smithsonian"]  # fmt: skip
+        ready = {item["name"] for item in self.status() if item["configured"]}
+        return [name for name in order if name in ready]
+
+    def get(
+        self, name: str
+    ) -> (
+        ExistingSearchResearchConnector | ResearchSearchProvider | YouTubeResearchConnector | None
+    ):
         if name == "existing_search":
             return self.search_provider
+        if name == "youtube":
+            return self.youtube
         if name == "openalex":
             return self.openalex
         if name == "library_of_congress":
@@ -680,9 +755,22 @@ class ResearchConnectorRegistry:
                 if self.search_provider.configured
                 else "not_configured",
                 "description": (
-                    "Existing Phase 2 search provider; returns snippets, not verified facts."
+                    "The open web: news sites, court reporting, magazines and your source "
+                    "sites. Reads the text of each page it finds, not only the snippet."
                 ),
-                "data_types": ["titles", "URLs", "publisher labels", "short search snippets"],
+                "data_types": ["titles", "URLs", "publisher labels", "page text"],
+            },
+            {
+                "name": "youtube",
+                "configured": self.youtube.configured,
+                "status": "configured_not_live_tested"
+                if self.youtube.configured
+                else "requires_api_key",
+                "description": (
+                    "YouTube videos about the subject, through the official Data API: "
+                    "title, channel and the full description. Not a transcript."
+                ),
+                "data_types": ["video titles", "channels", "descriptions", "upload dates"],
             },
             {
                 "name": "openalex",
