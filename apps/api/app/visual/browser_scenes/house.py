@@ -23,7 +23,10 @@ from typing import Any
 
 SAFE_BOTTOM = 860
 CAMERAS = ("push", "drift_left", "pull", "rise", "drift_right")
-KINDS = ("quote", "document", "figure", "calendar", "timeline", "network")
+KINDS = (
+    "quote", "document", "figure", "calendar", "timeline", "network",
+    "struck", "compare", "tally", "checklist",
+)  # fmt: skip
 
 MONTHS = (
     "january", "february", "march", "april", "may", "june", "july", "august",
@@ -416,6 +419,285 @@ def document(*, text: str, kind: str, dated: str, label: str, ghost: str, accent
     return scene
 
 
+# ---- scenes a sentence's own shape asks for: a correction, two sizes, a count, a list
+
+_STRUCK = re.compile(
+    r"\b(?:not|never|no longer)\s+(?P<old>[^,.;:!?]{3,44})[,.;:]\s*"
+    r"(?:but\s+(?:(?:it|he|she|they)\s+(?:was|were|is|are)\s+)?|(?:it|this|that|he|she)\s+(?:was|is|had become|became)\s+|"
+    r"(?:they|these|those)\s+(?:were|are)\s+|it[’']s\s+)(?P<new>[^,.;:!?]{3,52})",
+    re.I,
+)
+_SCALE = {"thousand": 1e3, "million": 1e6, "billion": 1e9, "trillion": 1e12}
+_COUNT_WORDS = {
+    "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+    "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15, "twenty": 20,
+    "thirty": 30, "forty": 40, "fifty": 50,
+}  # fmt: skip
+_TALLY = re.compile(
+    r"(?:\b(?P<part>\d{1,3}|" + "|".join(_COUNT_WORDS) + r")\s+(?:out\s+)?of\s+(?:the\s+|its\s+)?)?"
+    r"(?<![$£€.,\d])\b(?P<n>\d{1,3}|" + "|".join(_COUNT_WORDS) + r")\s+"
+    r"(?P<what>(?:[a-z][a-z-]+\s+){0,2}?(?:[a-z][a-z-]*[a-rt-z]s|people|men|women|children))\b",
+    re.I,
+)
+_NOT_COUNTED = re.compile(
+    r"^(?:years?|months?|weeks?|days?|hours?|minutes?|seconds?|times|percent|dollars|pounds|"
+    r"euros|shillings|miles|kilometres|kilometers|metres|meters|feet|degrees|tons|tonnes|"
+    r"million|billion|thousand|hundred)s?$",
+    re.I,
+)
+_OPENERS = frozenset(
+    ["in", "on", "at", "after", "before", "by", "for", "with", "when", "while", "but", "and", "so", "then", "still", "yet", "now", "however", "instead", "later", "until", "since", "during", "within"]
+)
+_LIST = re.compile(
+    r"(?P<head>(?:[\w’'-]+\s){0,3}[\w’'-]+),\s+(?P<mid>(?:(?:[\w’'-]+\s){0,3}[\w’'-]+,\s+)*)"
+    r"(?P<pen>(?:[\w’'-]+\s){0,3}?[\w’'-]+),?\s+(?:and|or)\s+(?P<tail>(?:[\w’'-]+\s){0,3}[\w’'-]+)"
+)
+
+
+def split_struck(text: str) -> dict[str, str] | None:
+    """“Not X. It was Y.”: the phrase the sentence takes back, and what replaces it."""
+    match = _STRUCK.search(text)
+    if not match:
+        return None
+    old, new = match.group("old").strip(), match.group("new").strip()
+    if not 1 <= len(old.split()) <= 6 or not 1 <= len(new.split()) <= 8:
+        return None
+    return {"old": old, "new": new}
+
+
+def split_compare(text: str) -> list[dict[str, Any]] | None:
+    """Two amounts of the same kind in one sentence (both money, both per cent, or both
+    the same unit), smaller first, each as the sentence wrote it."""
+    found: list[dict[str, Any]] = []
+    for match in _FIGURE.finditer(text):
+        raw = match.group("num")
+        pre, suf, unit = match.group("pre"), match.group("suf"), match.group("unit")
+        if not (pre or suf or unit):
+            continue
+        suffix = (suf or "").lower()
+        family = (
+            "money" if pre or (unit or "").lower() in {"dollars", "pounds", "euros", "shillings"}
+            else "share" if suffix in {"%", "percent"}
+            else (unit or suffix).lower()
+        )  # fmt: skip
+        value = float(raw.replace(",", "")) * _SCALE.get(suffix, 1)
+        if value > 0:
+            found.append({"family": family, "value": value, "shown": match.group(0).strip()})
+    for first in found:
+        pair = [f for f in found if f["family"] == first["family"]]
+        values = {f["value"] for f in pair}
+        if len(values) >= 2:
+            low = min(pair, key=lambda f: f["value"])
+            high = max(pair, key=lambda f: f["value"])
+            if high["value"] / low["value"] >= 1.15:
+                return [low, high]
+    return None
+
+
+def split_tally(text: str) -> dict[str, Any] | None:
+    """A number of things that can be counted on screen (“27 countries”, “9 of 13 judges”)."""
+    for match in _TALLY.finditer(text):
+        what = match.group("what").strip()
+        if _NOT_COUNTED.match(what.split()[-1]) or _NOT_COUNTED.match(what.split()[0]):
+            continue
+
+        def number(raw: str | None) -> int:
+            if not raw:
+                return 0
+            return int(raw) if raw.isdigit() else _COUNT_WORDS.get(raw.lower(), 0)
+
+        total, part = number(match.group("n")), number(match.group("part"))
+        if not 3 <= total <= 120 or part > total:
+            continue
+        return {"total": total, "part": part, "what": what, "shown": match.group(0).strip()}
+    return None
+
+
+def split_list(text: str) -> list[str] | None:
+    """Three or more things the sentence lists (“steel, aluminium and cars”)."""
+    match = _LIST.search(text)
+    if not match:
+        return None
+    middle = [m.strip() for m in match.group("mid").split(",") if m.strip()]
+    middle.append(match.group("pen").strip())
+    # The list's own items set the length: the words before the first comma and after the
+    # “and” belong to the list only as far as its items are long.
+    most = max((len(m.split()) for m in middle), default=0) or 2
+    head = " ".join(match.group("head").split()[-most:])
+    rest = re.split(r"[,.;:!?]", text[match.start("tail") :], maxsplit=1)[0].split()
+    tail = " ".join(rest if len(rest) <= most + 1 else match.group("tail").split()[:most])
+    # “In the end, Canada and Europe signed” opens with a clause, not a list.
+    lead = text[: match.end("head")].split()
+    lead = lead[: max(len(lead) - len(head.split()), 0)]
+    if match.start("head") == 0 and len(lead) <= 3 and (lead[:1] or [""])[0].lower() in _OPENERS:
+        return None
+    items = [head, *middle, tail]
+    if not 3 <= len(items) <= 6 or any(len(i) > 34 or len(i) < 2 for i in items):
+        return None
+    if len({i.casefold() for i in items}) < len(items):
+        return None
+    return items
+
+
+def struck(*, text: str, old: str, new: str, label: str, ghost: str, accent: Any = None,
+           camera: str = "push") -> dict[str, Any]:  # fmt: skip
+    """The phrase the sentence takes back is written, struck through, and answered."""
+    size = 92 if max(len(old), len(new)) <= 22 else 70 if max(len(old), len(new)) <= 34 else 56
+    body = (
+        _frame(label, ghost)
+        + f"<div class='old' style='font-size:{size}px'><span>{esc(old)}</span><i></i></div>"
+        + f"<div class='new' style='font-size:{size}px'>{_words(new)}</div>"
+        + f"<div class='line'>{_words(text)}</div>"
+    )
+    css = (
+        ".old{position:absolute;left:120px;top:330px;font-family:'Inter';font-weight:500;"
+        "line-height:1.1;letter-spacing:-2px;color:#f4f4f2;white-space:nowrap}"
+        ".old span{display:inline-block}"
+        ".old i{position:absolute;left:-10px;right:-10px;top:54%;height:6px;background:var(--accent);"
+        "transform-origin:0 50%;transform:scaleX(0)}"
+        f".new{{position:absolute;left:120px;top:{330 + int(size * 1.45)}px;width:1560px;"
+        "font-family:'Inter';font-weight:600;line-height:1.1;letter-spacing:-2px;color:var(--accent)}"
+        ".line{position:absolute;left:120px;top:700px;width:1320px;font:400 32px/1.38 'Inter';"
+        "color:#8f8f97;max-height:134px;overflow:hidden}"
+    )
+    js = (
+        "const ns=gsap.utils.toArray('.new .w');gsap.set(ns,{opacity:0,y:18});"
+        "const ls=gsap.utils.toArray('.line .w');gsap.set(ls,{opacity:0});"
+        "tl.fromTo('.old span',{opacity:0,y:20},{opacity:1,y:0,duration:.5,ease:'power3.out'},.4);"
+        "const cut=Math.min(1.9,Math.max(1.1,DURATION*.3));"
+        "tl.to('.old i',{scaleX:1,duration:.38,ease:'power4.inOut'},cut);"
+        "tl.to('.old span',{color:'#6a6a72',duration:.3},cut+.2);"
+        "ns.forEach((w,i)=>tl.to(w,{opacity:1,y:0,duration:.36,ease:'back.out(1.6)'},cut+.5+i*.11));"
+        "ls.forEach((w,i)=>tl.to(w,{opacity:1,duration:.22},cut+.9+i*.04));"
+    )
+    return _scene("struck", body, css, js, accent, camera)
+
+
+def compare(*, text: str, pair: list[dict[str, Any]], label: str, ghost: str, accent: Any = None,
+            camera: str = "pull") -> dict[str, Any]:  # fmt: skip
+    """Two amounts as two circles whose areas are in proportion: the eye gets the gap."""
+    low, high = pair
+    big = 400
+    small = max(26, round(big * (low["value"] / high["value"]) ** 0.5))
+    body = (
+        _frame(label, ghost)
+        + f"<div class='c big' style='width:{big}px;height:{big}px'></div>"
+        + f"<div class='c small' style='width:{small}px;height:{small}px;"
+        f"top:{310 + big - small}px'></div>"
+        + f"<div class='tag tb'>{esc(high['shown'])}</div>"
+        + f"<div class='tag ts'>{esc(low['shown'])}</div>"
+        + f"<div class='line'>{_words(text)}</div>"
+    )
+    css = (
+        ".c{position:absolute;border-radius:50%}"
+        ".big{left:1250px;top:310px;background:var(--accent)}"
+        ".small{left:960px;background:#0a0a0c;border:3px solid #f2f2f0;box-sizing:border-box}"
+        ".tag{position:absolute;font:500 30px/1 'JetBrains Mono';letter-spacing:2px;white-space:nowrap}"
+        ".tb{left:1250px;top:740px;color:var(--accent)}.ts{left:960px;top:740px;color:#f2f2f0;"
+        "transform:translateX(-30%)}"
+        ".line{position:absolute;left:120px;top:330px;width:740px;font:400 44px/1.36 'Inter';"
+        "letter-spacing:-.3px;color:#f4f4f2;max-height:480px;overflow:hidden}"
+    )
+    js = (
+        "const ws=gsap.utils.toArray('.line .w');gsap.set(ws,{opacity:0,y:10});"
+        "gsap.set('.tag',{opacity:0,y:10});"
+        "const each=Math.min(.08,Math.max(.03,(DURATION*.5)/ws.length));"
+        "ws.forEach((w,i)=>tl.to(w,{opacity:1,y:0,duration:.26},.45+i*each));"
+        "tl.fromTo('.small',{scale:0},{scale:1,duration:.6,ease:'back.out(1.8)'},.7);"
+        "tl.to('.ts',{opacity:1,y:0,duration:.4},1.1);"
+        "const at=Math.min(2.6,Math.max(1.6,DURATION*.38));"
+        "tl.fromTo('.big',{scale:0},{scale:1,duration:1.1,ease:'expo.out'},at);"
+        "tl.to('.tb',{opacity:1,y:0,duration:.4},at+.6);"
+    )
+    return _scene("compare", body, css, js, accent, camera)
+
+
+def tally(*, text: str, count: dict[str, Any], label: str, ghost: str, accent: Any = None,
+          camera: str = "push") -> dict[str, Any]:  # fmt: skip
+    """Every one of the things counted gets a cell; the ones the sentence singles out are
+    lit in the accent colour."""
+    total, part = int(count["total"]), int(count["part"])
+    columns = 6 if total <= 18 else 9 if total <= 45 else 12 if total <= 84 else 15
+    rows = -(-total // columns)
+    cell = min(74, 660 // columns, 400 // rows)
+    cells = "".join(
+        f"<i class='{'on' if (n < part if part else True) else 'off'}'></i>" for n in range(total)
+    )
+    body = (
+        _frame(label, ghost)
+        + f"<div class='grid' style='grid-template-columns:repeat({columns},{cell}px);"
+        f"grid-auto-rows:{cell}px'>{cells}</div>"
+        + "<div class='n'><span class='val'>0</span>"
+        + (f"<span class='of'> / {total}</span>" if part else "")
+        + f"</div><div class='what'>{esc(str(count['what']).upper())}</div>"
+        + f"<div class='line'>{_words(text)}</div>"
+    )
+    css = (
+        ".grid{position:absolute;left:1040px;top:320px;display:grid;gap:10px}"
+        ".grid i{background:#1d1d22;border:1px solid #3a3a42;box-sizing:border-box}"
+        ".n{position:absolute;left:112px;top:316px;font:600 190px/1 'Inter';letter-spacing:-6px;"
+        "color:#f6f6f4;font-variant-numeric:tabular-nums;white-space:nowrap}"
+        ".n .of{font-size:.36em;letter-spacing:0;color:#8a8a92;font-weight:500}"
+        ".what{position:absolute;left:124px;top:528px;font:500 19px/1 'JetBrains Mono';"
+        "letter-spacing:6px;color:var(--accent);white-space:nowrap}"
+        ".line{position:absolute;left:120px;top:596px;width:800px;font:400 34px/1.38 'Inter';"
+        "color:#9c9ca4;max-height:236px;overflow:hidden}"
+    )
+    js = (
+        f"const PART={part or total};"
+        "const cs=gsap.utils.toArray('.grid i'),val=document.querySelector('.val');"
+        "const ws=gsap.utils.toArray('.line .w');gsap.set(ws,{opacity:0,y:8});"
+        "gsap.set(cs,{opacity:0,scale:.6});gsap.set('.what',{opacity:0});"
+        "const run=Math.min(3.2,Math.max(1.2,DURATION*.42));"
+        "cs.forEach((c,i)=>tl.to(c,{opacity:1,scale:1,duration:.22,ease:'back.out(2)'},"
+        ".45+.5*(i/cs.length)));"
+        "const lit=cs.filter(c=>c.classList.contains('on'));"
+        "lit.forEach((c,i)=>{const at=1.05+run*(i/Math.max(1,lit.length));"
+        "tl.to(c,{backgroundColor:getComputedStyle(document.querySelector('#stage'))"
+        ".getPropertyValue('--accent').trim(),borderColor:'transparent',duration:.16},at);"
+        "tl.call(()=>{val.textContent=String(i+1);},null,at);});"
+        "tl.call(()=>{val.textContent=String(PART);},null,1.1+run);"
+        "tl.to('.what',{opacity:1,duration:.4},.9);"
+        "ws.forEach((w,i)=>tl.to(w,{opacity:1,y:0,duration:.25},1.1+i*.05));"
+    )
+    return _scene("tally", body, css, js, accent, camera)
+
+
+def checklist(*, text: str, items: list[str], label: str, ghost: str, accent: Any = None,
+              camera: str = "rise") -> dict[str, Any]:  # fmt: skip
+    """The things a sentence lists, set as rows that are ticked off as they are said."""
+    step = min(96, 500 // len(items))
+    rows = "".join(
+        f"<div class='row' style='top:{310 + n * step}px'><b><s></s></b>"
+        f"<span>{esc(item[:1].upper() + item[1:])}</span><u>{n + 1:02d}</u></div>"
+        for n, item in enumerate(items)
+    )
+    body = _frame(label, ghost) + rows + f"<div class='line'>{_words(text)}</div>"
+    css = (
+        f".row{{position:absolute;left:120px;width:900px;height:{step - 14}px;display:flex;"
+        "align-items:center;gap:28px;border-bottom:1px solid #2c2c33}"
+        ".row b{width:38px;height:38px;border:2px solid #6a6a72;box-sizing:border-box;"
+        "position:relative;flex:none}"
+        ".row s{position:absolute;inset:5px;background:var(--accent);transform:scale(0)}"
+        f".row span{{font:500 {min(50, step - 40)}px/1 'Inter';letter-spacing:-1px;color:#f4f4f2;"
+        "white-space:nowrap}"
+        ".row u{margin-left:auto;text-decoration:none;font:500 16px/1 'JetBrains Mono';"
+        "letter-spacing:4px;color:#6a6a72}"
+        ".line{position:absolute;left:1120px;top:322px;width:660px;font:400 34px/1.4 'Inter';"
+        "color:#9c9ca4;max-height:500px;overflow:hidden}"
+    )
+    js = (
+        "const rs=gsap.utils.toArray('.row');gsap.set(rs,{opacity:0,x:-26});"
+        "const ws=gsap.utils.toArray('.line .w');gsap.set(ws,{opacity:0});"
+        "const room=Math.max(1.2,DURATION*.6);"
+        "rs.forEach((r,i)=>{const at=.5+room*(i/rs.length);"
+        "tl.to(r,{opacity:1,x:0,duration:.42,ease:'power3.out'},at);"
+        "tl.to(r.querySelector('s'),{scale:1,duration:.26,ease:'back.out(2.4)'},at+.34);});"
+        "ws.forEach((w,i)=>tl.to(w,{opacity:1,duration:.24},.6+i*.05));"
+    )
+    return _scene("checklist", body, css, js, accent, camera)
+
+
 def plan(text: str, *, names: list[str] | None = None, subject: str = "",
          avoid: str = "") -> tuple[str, dict[str, Any]] | None:  # fmt: skip
     """Which house scene explains this sentence, with what it shows; None when the
@@ -433,7 +715,16 @@ def plan(text: str, *, names: list[str] | None = None, subject: str = "",
     if paper and len(text) <= 230:
         options.append(("document", {"text": text, "kind": paper.group(1),
                                      "dated": date["shown"] if date else ""}))  # fmt: skip
+    taken = split_struck(text)
+    if taken and len(text) <= 220:
+        options.append(("struck", {"text": text, **taken}))
+    pair = split_compare(text)
+    if pair and len(text) <= 240:
+        options.append(("compare", {"text": text, "pair": pair}))
     number = split_figure(text)
+    count = split_tally(text)
+    if count and not number and len(text) <= 230:
+        options.append(("tally", {"text": text, "count": count}))
     if number and len(text) <= 240:
         options.append(("figure", {"text": text, "number": number}))
     if date and len(text) <= 230:
@@ -447,6 +738,9 @@ def plan(text: str, *, names: list[str] | None = None, subject: str = "",
         )
         options.append(("network", {"centre": centre, "text": text,
                                     "others": [n for n in names if n != centre]}))  # fmt: skip
+    listed = split_list(text)
+    if listed and len(text) <= 230 and not (date or number):
+        options.append(("checklist", {"text": text, "items": listed}))
     for kind, params in options:
         if kind != avoid:
             return kind, params
@@ -455,7 +749,8 @@ def plan(text: str, *, names: list[str] | None = None, subject: str = "",
 
 BUILDERS = {
     "quote": quote, "document": document, "figure": figure, "calendar": calendar,
-    "timeline": timeline, "network": network,
+    "timeline": timeline, "network": network, "struck": struck, "compare": compare,
+    "tally": tally, "checklist": checklist,
 }  # fmt: skip
 
 

@@ -373,6 +373,10 @@ class ScriptDevelopmentWorkflow:
     async def _story_approval_checkpoint(self, state: ScriptState) -> ScriptState:
         if state.get("story_approved"):
             return {}
+        if not self.service.settings.script_story_approval_required:
+            # The structure is the writer's plan, not a second decision for a person:
+            # narration follows straight on and the finished script is what gets approved.
+            return {"story_approved": True}
         await self.service._set_project_status(
             uuid.UUID(state["project_id"]),
             "awaiting_story_approval",

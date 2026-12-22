@@ -143,6 +143,10 @@ def test_every_house_scene_draws_inside_the_frame_and_above_the_captions(tmp_pat
         ("The first festival in 2021 was small, but by 2024 it had tripled.", []),
         ("PayPal, Visa and Mastercard cut off WikiLeaks.",
          ["WikiLeaks", "PayPal", "Visa", "Mastercard"]),
+        ("This was not a trade dispute. It was a divorce.", []),
+        ("Canada sells $400 billion to America and only $30 billion to Europe.", []),
+        ("Only 9 of the 27 members signed the first draft that winter.", []),
+        ("Tariffs landed on lumber, dairy, steel, and energy within a week.", []),
     ]  # fmt: skip
     seen = set()
     for number, (text, names) in enumerate(samples):

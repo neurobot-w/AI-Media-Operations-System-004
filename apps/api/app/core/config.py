@@ -150,6 +150,11 @@ class Settings(BaseSettings):
 
     # Phase 4 script generation is bounded by project configuration and run limits.
     script_default_runtime_minutes: int = Field(default=15, ge=1, le=120)
+    # One approval per script: the finished script. Set to true to bring back the pause
+    # on the story structure before narration is written.
+    script_story_approval_required: bool = False
+    # Each film gets its own world and accent from its script (off: the genre's look).
+    film_design_from_script: bool = True
     # The pace the built-in narrator actually speaks at (George measures about 178
     # words a minute before pauses). At the old 150 a twelve-minute script ran ten.
     script_words_per_minute: int = Field(default=170, ge=80, le=220)

@@ -51,7 +51,16 @@ from app.sections import (
     storyboard,
 )
 from app.sections import script as scripts
-from app.sections.narration import RATE, NarrationTrack, Synth, read_wav, total_seconds, write_wav
+from app.sections.narration import (
+    RATE,
+    NarrationTrack,
+    Synth,
+    read_wav,
+    retime_for_bites,
+    total_seconds,
+    write_wav,
+)
+from app.sections.narration import spans as heard_spans
 from app.sections.sourcing import DEFAULT_POLICY, Sourcing
 from app.sections.sourcing import period_year as sourcing_period
 from app.sections.subject import film_subject
@@ -533,6 +542,21 @@ class SectionService:
                 }
             )
             brief.update(genre_look(shape))
+            if self.settings.film_design_from_script:
+                # One world and one accent for this film, from its own script, and not
+                # the ones the films just before it used: a genre is not a uniform.
+                from app.visual import film_design
+
+                earlier = (
+                    await session.scalars(
+                        select(SectionProduction.creative_brief)
+                        .order_by(SectionProduction.created_at.desc())
+                        .limit(3)
+                    )
+                ).all()
+                brief.update(
+                    film_design.design(title, text, [dict(b or {}) for b in reversed(earlier)])
+                )
             brief.update(creative_brief or {})
             # Who and what the film is about: every picture search starts from these.
             brief["film_subject"] = film_subject(
@@ -1493,11 +1517,26 @@ class SectionService:
             ).all()
         placed: dict[int, list[dict[str, Any]]] = {}
         failures: list[dict[str, Any]] = []
+        # A clip that is heard with its own sound is shown there, not under its sentence too.
+        heard = {str(need["bite"].get("material")) for need in needs if need.get("bite")}
         for number, need in enumerate(needs):
             if need.get("sentence") is None:
                 continue
             for row in rows:
                 where = row.placement or {}
+                if need.get("bite"):
+                    if str(row.id) != str(need["bite"].get("material")):
+                        continue
+                    asset = materials.as_asset(
+                        row, self.path(row.storage_key), need=need,
+                        folder=self.folder(production_id) / "assets", fps=fps,
+                        bite=need["bite"],
+                    )  # fmt: skip
+                    asset["segment"] = number
+                    placed.setdefault(number, []).append(asset)
+                    continue
+                if str(row.id) in heard:
+                    continue
                 if where.get("decision") != "placed" or where.get("sentence") != need["sentence"]:
                     continue
                 if any(a["external_id"] == str(row.id) for found in placed.values() for a in found):
@@ -1520,6 +1559,72 @@ class SectionService:
                 asset["segment"] = number
                 placed.setdefault(number, []).append(asset)
         return placed, failures
+
+    async def _bites_for(
+        self, production_id: uuid.UUID, fps: int
+    ) -> tuple[dict[int, dict[str, Any]], list[dict[str, Any]]]:
+        """Clips a person added that are heard with their own sound, by the sentence each
+        follows. The passage is cut once (picture and sound) and reused on every render."""
+        async with self.database.session_factory() as session:
+            rows = (
+                await session.scalars(
+                    select(ProductionMaterial)
+                    .where(
+                        ProductionMaterial.production_id == production_id,
+                        ProductionMaterial.status == "ready",
+                        ProductionMaterial.media_kind == "video",
+                    )
+                    .order_by(ProductionMaterial.created_at)
+                )
+            ).all()
+        out: dict[int, dict[str, Any]] = {}
+        failures: list[dict[str, Any]] = []
+        folder = self.folder(production_id) / "assets"
+        for row in rows:
+            where, understanding = row.placement or {}, dict(row.understanding or {})
+            sentence = where.get("sentence")
+            if where.get("decision") != "placed" or sentence is None or int(sentence) in out:
+                continue
+            understanding.setdefault("duration_seconds", row.duration_seconds)
+            span = materials.bite_span(understanding, row.note or "")
+            if span is None:
+                continue
+            a, b = span
+            video = folder / f"bite-{row.id}-{int(a * 100)}-{int(b * 100)}.mp4"
+            audio = video.with_suffix(".wav")
+            try:
+                if not (video.is_file() and audio.is_file()):  # noqa: ASYNC240
+                    from app.visual import origins
+
+                    await asyncio.to_thread(
+                        materials.cut_bite, self.path(row.storage_key), video, audio, a, b - a,
+                        origins.WIDTH, origins.HEIGHT, fps,
+                    )  # fmt: skip
+            except Exception as exc:  # noqa: BLE001
+                failures.append(
+                    {
+                        "code": "material_sound_unusable", "severity": "warn", "area": "audio",
+                        "message": f"The sound of your clip “{row.filename}” could not be "
+                        f"prepared ({type(exc).__name__}), so it is shown without its sound.",
+                        "fix": "Add it again as an MP4 with AAC sound.",
+                    }
+                )  # fmt: skip
+                continue
+            out[int(sentence)] = {
+                "material": str(row.id),
+                "seconds": round(b - a, 3),
+                "clip_from": a,
+                "video": str(video),
+                "audio": str(audio),
+                "credit": row.credit or "",
+                "words": [
+                    {"word": w["word"], "start": round(w["start"] - a, 3),
+                     "end": round(w["end"] - a, 3)}
+                    for w in understanding.get("speech_words") or []
+                    if a <= w["start"] and w["end"] <= b + 0.05
+                ],
+            }  # fmt: skip
+        return out, failures
 
     # --------------------------------------------------------------------- jobs
 
@@ -1725,6 +1830,18 @@ class SectionService:
                 prior_assets = {a["asset_id"] for a in last_version.assets if a.get("selected")}
             instructions = section.pending_instructions
             overrides = dict(production.memory.get("overrides", {}).get(str(section.index)) or {})
+            # A clip heard with its own sound moves every later sentence, which is only
+            # allowed while no later section has been made.
+            has_later = (
+                await session.scalar(
+                    select(ProductionSection.id)
+                    .where(
+                        ProductionSection.production_id == production.id,
+                        ProductionSection.index > section.index,
+                    )
+                    .limit(1)
+                )
+            ) is not None
             index, start_frame, end_frame = section.index, section.start_frame, section.end_frame
             version = section.current_version + 1
             fps, title, pid = production.fps, production.title, production.id
@@ -1737,6 +1854,8 @@ class SectionService:
         directives.setdefault("allow_3d", bool(brief.get("allow_3d", True)))
         directives.setdefault("allow_footage", bool(brief.get("allow_footage", True)))
         look = Look.from_profile(profile)
+        # The film's own accent (from its script) colours every drawn shot.
+        film_accent = tuple(int(c) for c in (brief.get("accent") or look.accent))[:3]
         memory: dict[str, Any] = {
             "shown": dict((previous or {}).get("shown") or {}),
             "used_assets": list((previous or {}).get("used_assets") or []),
@@ -1750,6 +1869,7 @@ class SectionService:
             "colour_votes": list((previous or {}).get("colour_votes") or [0, 0]),
             "composed_count": int((previous or {}).get("composed_count") or 0),
             "composed_pictures": list((previous or {}).get("composed_pictures") or []),
+            "board_theme": str((previous or {}).get("board_theme") or ""),
         }
         subject = dict(brief.get("film_subject") or {})
         if not subject:
@@ -1774,10 +1894,16 @@ class SectionService:
         # ---- researching: the narration decides what this window contains
         report("researching", 0.02)
         track = NarrationTrack(self.folder(pid) / "narration", self.speak, align=self.align)
+        bites: dict[int, dict[str, Any]] = {}
+        if not has_later:
+            bites, bite_failures = await self._bites_for(pid, fps)
+            failures += bite_failures
+            timeline = retime_for_bites(timeline, bites, movable_from=start)
         try:
             timeline = await track.extend(
                 script, timeline, voice, until=end + TAIL_FRAMES / fps + 0.5,
                 progress=lambda f: report("researching", 0.05 + 0.85 * f),
+                bites=bites,
             )  # fmt: skip
         except StageFailed:
             raise
@@ -1945,7 +2071,7 @@ class SectionService:
                     height=origins.HEIGHT,
                     fps=fps,
                     params={"places": need["places"]},
-                    accent=tuple(look.accent),
+                    accent=film_accent,
                     seed=index * 31 + number,
                     samples=self.settings.sections_blender_samples,
                     scale=self.settings.sections_blender_scale,
@@ -2066,7 +2192,7 @@ class SectionService:
                 record = await browser_shots.make(
                     text=sentence, planned=choice,
                     label=str(segments[number]["chapter"] or title)[:40],
-                    number=shot_number, seconds=min(seconds, 12.0), accent=tuple(look.accent),
+                    number=shot_number, seconds=min(seconds, 12.0), accent=film_accent,
                     folder=folder / f"scene-{number + 1:02d}", output=target, fps=fps,
                     provider=scene_provider, rounds=self.settings.authored_scene_rounds,
                     context=title,
@@ -2160,14 +2286,21 @@ class SectionService:
         ):
             # The story board: consecutive drawn beats share one travelling camera, and
             # its moves are planned now so the sound design hears every flight and reveal.
-            board_theme = str(memory.get("board_theme") or "") or browser_board.theme_for(
-                " ".join([title, *(str(s.get("text") or "") for s in segments)])
+            # The film's world was chosen from the whole script when the production
+            # started. A film started before that takes it from the whole script now,
+            # never from one section's words (sections of one film must share a world).
+            board_theme = (
+                str(brief.get("world") or "")
+                or str(memory.get("board_theme") or "")
+                or browser_board.theme_for(
+                    " ".join([title, *(str(row.get("text") or "") for row in script)])
+                )
             )
             memory["board_theme"] = board_theme
             try:
                 browser_film.plan_board(
                     [shot["beat"] for shot in board["shots"]], theme=board_theme,
-                    accent=tuple(look.accent), label=title[:40],
+                    accent=film_accent, label=title[:40],
                     labels=[str((shot.get("script_context") or {}).get("chapter") or "")[:40]
                             for shot in board["shots"]],
                 )  # fmt: skip
@@ -2194,11 +2327,15 @@ class SectionService:
                 "audio_failed", "narration_stem_failed",
                 f"The narration could not be cut to the section ({type(exc).__name__}).",
             ) from exc  # fmt: skip
-        speech_abs = [
-            (e["start"], e["end"])
-            for e in timeline
-            if e["end"] > start - 2 and e["start"] < end + 2
-        ]
+        try:
+            clip_sound = await asyncio.to_thread(track.bite_stem, timeline, start, end)
+        except Exception as exc:  # noqa: BLE001
+            raise StageFailed(
+                "audio_failed", "clip_sound_failed",
+                f"A clip's own sound could not be laid in ({type(exc).__name__}).",
+            ) from exc  # fmt: skip
+        # The music steps back under anyone who is heard: the narrator or a real clip.
+        speech_abs = [(a, b) for a, b in heard_spans(timeline) if b > start - 2 and a < end + 2]
         speech_rel = [(max(s - start, 0.0), min(e - start, end - start)) for s, e in speech_abs]
         report("generating_narration", 1.0)
         check()
@@ -2235,6 +2372,7 @@ class SectionService:
             length = int(round(frames / fps * RATE))
             stems = {
                 "narration": _fit(narration, length),
+                "clip_sound": _fit(clip_sound, length),
                 "music": _fit(music, length),
                 "sfx": _fit(effects, length),
                 "ambience": _fit(ambience, length),
@@ -2270,7 +2408,7 @@ class SectionService:
                 drawn = await asyncio.to_thread(
                     browser_film.restyle_sync,
                     [shot["beat"] for shot in shots_to_draw], folder=folder / "film",
-                    label=title[:40], accent=tuple(look.accent), fps=fps, cancel=cancel,
+                    label=title[:40], accent=film_accent, fps=fps, cancel=cancel,
                     start_number=int(memory.get("film_shot_count") or 0),
                     labels=[str((shot.get("script_context") or {}).get("chapter") or "")[:40]
                             for shot in shots_to_draw],
@@ -2340,7 +2478,7 @@ class SectionService:
                 "music_bed_gain": sound.sfx.BED_GAIN,
                 "duck_to": sound.sfx.BED_DUCKED,
                 "limiter": "sample-wise soft limiter, ceiling -1 dBFS",
-                "stems": ["narration", "music", "sfx", "ambience"],
+                "stems": ["narration", "clip_sound", "music", "sfx", "ambience"],
             },
         }  # fmt: skip
         targets = {

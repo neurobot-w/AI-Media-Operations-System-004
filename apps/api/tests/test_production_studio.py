@@ -227,3 +227,61 @@ def _png() -> bytes:
     buffer = io.BytesIO()
     Image.new("RGB", (640, 360), (200, 120, 40)).save(buffer, "PNG")
     return buffer.getvalue()
+
+
+async def test_an_added_clip_is_heard_with_its_own_sound(
+    database: Database,  # noqa: F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess
+
+    monkeypatch.setenv("VISUAL_CLIP_CHECK", "false")
+    service = studio(database, tmp_path)
+    production = await service.create_production(
+        title="The Suez Canal", script_text=SCRIPT, creative_brief={"allow_3d": False},
+        section_seconds=30.0,
+    )  # fmt: skip
+    pid = production["id"]
+    clip = tmp_path / "dredger.mp4"
+    subprocess.run(  # noqa: S603, ASYNC221
+        [shutil.which("ffmpeg") or "ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+         "testsrc=size=640x360:rate=30:duration=12", "-f", "lavfi", "-i",
+         "sine=frequency=330:duration=12", "-shortest", "-pix_fmt", "yuv420p", str(clip)],
+        check=True,
+    )  # fmt: skip
+    added = await service.add_material(
+        pid, filename="dredger.mp4", content_type="video/mp4",
+        chunks=body(clip.read_bytes()),  # noqa: ASYNC240
+        note="Steam dredgers in the channel with labourers, play the real audio",
+        rights_statement="I filmed this.", section_index=0,
+    )  # fmt: skip
+    await work(service, 1)
+    placed = (await service.list_materials(pid))[0]
+    assert placed["placement"]["decision"] == "placed", placed["placement"]
+    assert placed["understanding"]["has_audio"] is True
+    sentence = placed["placement"]["sentence"]
+
+    await work(service)
+    section = await service.get_section(production["sections"][0]["id"])
+    assert section["status"] == "awaiting_human_review", section
+    current = section["current"]
+    shots = current["storyboard"]["shots"]
+    heard = [s for s in shots if s.get("sound") == "clip"]
+    assert len(heard) == 1, [s.get("sound") for s in shots]
+    shot = heard[0]
+    assert shot["transition_in"] == "cut" and shot["narration"] == ""
+    assert any(a["asset_id"] == f"your_material:{added['id']}" for a in shot["assets"])
+    # The narrator is silent for the whole clip: no sentence overlaps it.
+    a, b = shot["start_seconds"], shot["end_seconds"]
+    assert 7.0 <= b - a <= 10.5
+    spoken = current["audio_cues"]["narration"]["sentences"]
+    before = next(s for s in spoken if s["index"] == sentence)
+    assert before["end"] <= a + 0.01
+    for line in spoken:
+        assert line["end"] <= a + 0.01 or line["start"] >= a + 8.0
+    assert "clip_sound" in current["audio_cues"]["mix"]["stems"]
+    # The clip is not also shown, silently, under its sentence.
+    key = "your_material:"
+    mine = [s for s in shots if any(x["asset_id"].startswith(key) for x in s["assets"])]
+    assert mine == heard

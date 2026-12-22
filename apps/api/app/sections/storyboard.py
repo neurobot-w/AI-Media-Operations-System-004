@@ -241,39 +241,71 @@ def window_segments(
     by_index = {s["index"]: s for s in script}
     raw: list[dict[str, Any]] = []
     for entry in timeline:
-        if entry["end"] <= start or entry["start"] >= end:
-            continue
-        words = [w for w in entry.get("words") or [] if start <= w["start"] < end]
-        if not words and entry.get("words"):
-            continue
         sentence = by_index.get(entry["index"], {})
-        text = " ".join(w["word"] for w in words) if words else entry["text"]
-        raw.append(
-            {
-                "sentence": entry["index"],
-                "text": text,
-                "full_text": entry["text"],
-                "spoken_from": round(max(entry["start"], start) - start, 3),
-                "spoken_to": round(min(entry["end"], end) - start, 3),
-                "continues_from_previous": entry["start"] < start - 0.02,
-                "continues_into_next": entry["end"] > end + 0.02,
-                "chapter": sentence.get("chapter", ""),
-                "chapter_index": sentence.get("chapter_index", 0),
-                "scene": sentence.get("scene", ""),
-                "scene_purpose": sentence.get("scene_purpose", ""),
-                "visual_intention": sentence.get("visual_intention", ""),
-                "claims": sentence.get("claims", []),
-                "words": [
-                    {
-                        "word": w["word"],
-                        "start": round(w["start"] - start, 3),
-                        "end": round(min(w["end"], end) - start, 3),
-                    }
-                    for w in words
-                ],
-                "word_timing": entry.get("word_timing", "estimated"),
-            }
-        )
+        context = {
+            "chapter": sentence.get("chapter", ""),
+            "chapter_index": sentence.get("chapter_index", 0),
+            "scene": sentence.get("scene", ""),
+            "scene_purpose": sentence.get("scene_purpose", ""),
+            "visual_intention": sentence.get("visual_intention", ""),
+        }
+        words = [w for w in entry.get("words") or [] if start <= w["start"] < end]
+        spoken_here = entry["end"] > start and entry["start"] < end
+        if spoken_here and (words or not entry.get("words")):
+            text = " ".join(w["word"] for w in words) if words else entry["text"]
+            raw.append(
+                {
+                    "sentence": entry["index"],
+                    "text": text,
+                    "full_text": entry["text"],
+                    "spoken_from": round(max(entry["start"], start) - start, 3),
+                    "spoken_to": round(min(entry["end"], end) - start, 3),
+                    "continues_from_previous": entry["start"] < start - 0.02,
+                    "continues_into_next": entry["end"] > end + 0.02,
+                    **context,
+                    "claims": sentence.get("claims", []),
+                    "words": [
+                        {
+                            "word": w["word"],
+                            "start": round(w["start"] - start, 3),
+                            "end": round(min(w["end"], end) - start, 3),
+                        }
+                        for w in words
+                    ],
+                    "word_timing": entry.get("word_timing", "estimated"),
+                }
+            )
+        bite = entry.get("bite")
+        if bite and bite["end"] > start and bite["start"] < end:
+            # A real clip heard with its own sound: its own segment, with no narration.
+            raw.append(
+                {
+                    "sentence": entry["index"],
+                    "text": "",
+                    "full_text": "",
+                    "spoken_from": round(max(bite["start"], start) - start, 3),
+                    "spoken_to": round(min(bite["end"], end) - start, 3),
+                    "continues_from_previous": bite["start"] < start - 0.02,
+                    "continues_into_next": bite["end"] > end + 0.02,
+                    **context,
+                    "claims": [],
+                    # What is said in the clip, so it is captioned like the narration.
+                    "words": [
+                        {
+                            "word": str(w["word"]),
+                            "start": round(bite["start"] + float(w["start"]) - start, 3),
+                            "end": round(min(bite["start"] + float(w["end"]), end) - start, 3),
+                        }
+                        for w in bite.get("words") or []
+                        if start <= bite["start"] + float(w["start"]) < end
+                    ],
+                    "word_timing": "aligned" if bite.get("words") else "none",
+                    "bite": {
+                        **{k: v for k, v in bite.items() if k != "words"},
+                        "offset": round(max(start - bite["start"], 0.0), 3),
+                    },
+                }
+            )
     length = end - start
     if not raw:
         return [
@@ -295,8 +327,23 @@ def window_segments(
     merged: list[dict[str, Any]] = []
     for segment in raw:
         short = segment["end"] - segment["start"] < MIN_SEGMENT_SECONDS
-        if merged and (short or merged[-1]["end"] - merged[-1]["start"] < MIN_SEGMENT_SECONDS):
+        # A clip with its own sound keeps its picture to itself: narration is never laid
+        # over it, and it is never folded into the sentence before. Only a sliver of one
+        # left at a section edge goes with its neighbour (its sound still plays).
+        apart = bool(merged) and (
+            (bool(segment.get("bite")) and not short)
+            or (
+                bool(merged[-1].get("bite"))
+                and merged[-1]["end"] - merged[-1]["start"] >= MIN_SEGMENT_SECONDS
+            )
+        )
+        if (
+            merged
+            and not apart
+            and (short or merged[-1]["end"] - merged[-1]["start"] < MIN_SEGMENT_SECONDS)
+        ):
             last = merged[-1]
+            last.pop("bite", None)
             last["end"] = segment["end"]
             last["text"] = f"{last['text']} {segment['text']}".strip()
             last["full_text"] = f"{last['full_text']} {segment['full_text']}".strip()
@@ -394,6 +441,21 @@ def requirements(
     three_d_used: set[str] = set()
     last_template = str(memory.get("last_3d_template") or "")
     for number, segment in enumerate(segments):
+        if segment.get("bite"):
+            # The clip is the picture: nothing to search for, draw or build.
+            out.append(
+                {
+                    "segment": number, "sentence": segment["sentence"], "need": "",
+                    "subject": [], "film_subject": subject,
+                    "seconds": round(segment["end"] - segment["start"], 3),
+                    "entities": entities(""), "places": [],
+                    "identity_required": [], "queries": [], "asked": [], "strict_match": False,
+                    "wanted": ["user_supplied_footage"], "wants_footage": True,
+                    "media_plan": ["footage"], "pictures": 0, "three_d": None,
+                    "bite": dict(segment["bite"]),
+                }
+            )  # fmt: skip
+            continue
         text = segment["full_text"] or segment["text"]
         found = entities(text)
         places = origins.find_places(text)
@@ -722,6 +784,24 @@ def build(
         if span <= 0:
             continue
         chosen = assets.get(number, [])
+        if segment.get("bite"):
+            bite = segment["bite"]
+            record = next((a for a in chosen if a["media_kind"] == "video"), None)
+            beats.append(
+                {
+                    "kind": "footage", "natural_sound": True, "own_look": False,
+                    "url": str(bite["video"]), "clip": str(bite["video"]),
+                    "clip_offset": float(bite.get("offset") or 0.0),
+                    "label": "", "credit": str(bite.get("credit") or "")[:90],
+                    "speaker": str(bite.get("speaker") or "")[:60],
+                    "heard": str(bite.get("heard") or "")[:400],
+                    "seconds": span / fps, "_frames": span, "_segment": number,
+                    "_assets": [record] if record else [],
+                    # Straight in and straight out: a real recording is not dressed up.
+                    "transition": "cut", "camera": None,
+                }
+            )  # fmt: skip
+            continue
         pictures = [a for a in chosen if a["media_kind"] == "image"]
         clips = [a for a in chosen if a["media_kind"] == "video"]
         planned = origins.plan_beats(
@@ -843,6 +923,12 @@ def build(
         for beat in beats:
             beat["transition"] = "cut"
             beat.pop("transition_seconds", None)
+    for beat in beats:
+        if beat.get("natural_sound"):
+            # A real recording plays as it was shot: cut in, no added camera move.
+            beat["transition"] = "cut"
+            beat.pop("transition_seconds", None)
+            beat.pop("camera", None)
     memory["shot_count"] = int(memory.get("shot_count") or 0) + len(beats)
 
     shots: list[dict[str, Any]] = []
@@ -931,6 +1017,7 @@ def build(
                     "provider": voice.get("provider"),
                     "text": " ".join(w["word"] for w in words) or segment["text"],
                 },
+                "sound": "clip" if beat.get("natural_sound") else "narration",
                 "transition_in": beat.get("transition", "cut"),
                 "transition_out": nxt.get("transition", "cut") if nxt else "to_next_section",
                 "evidence": {"claims": segment["claims"]},
