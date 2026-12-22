@@ -7,10 +7,9 @@ import json
 from pathlib import Path
 
 import pytest
-from PIL import Image
-
 from app.services.llm.base import LLMRequest, LLMResponse
 from app.visual.browser_scenes import author, browser, house, shots
+from PIL import Image
 
 needs_browser = pytest.mark.skipif(
     browser.find_browser() is None, reason="Chromium is not installed here"

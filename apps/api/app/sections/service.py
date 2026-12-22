@@ -1611,6 +1611,14 @@ class SectionService:
                     }
                 )  # fmt: skip
                 continue
+            # Captions only for speech the clip was chosen for: words recognised in a
+            # clip the person simply asked to hear (crackly archive sound) may be wrong.
+            heard_words = [] if materials.sound_wish(row.note or "") == "play" else [
+                {"word": w["word"], "start": round(w["start"] - a, 3),
+                 "end": round(w["end"] - a, 3)}
+                for w in understanding.get("speech_words") or []
+                if a <= w["start"] and w["end"] <= b + 0.05
+            ]  # fmt: skip
             out[int(sentence)] = {
                 "material": str(row.id),
                 "seconds": round(b - a, 3),
@@ -1618,12 +1626,7 @@ class SectionService:
                 "video": str(video),
                 "audio": str(audio),
                 "credit": row.credit or "",
-                "words": [
-                    {"word": w["word"], "start": round(w["start"] - a, 3),
-                     "end": round(w["end"] - a, 3)}
-                    for w in understanding.get("speech_words") or []
-                    if a <= w["start"] and w["end"] <= b + 0.05
-                ],
+                "words": heard_words,
             }  # fmt: skip
         return out, failures
 
@@ -2173,8 +2176,14 @@ class SectionService:
             names = list((need.get("entities") or {}).get("people_or_organisations") or [])
             choice, at = None, 0
             # “It was not a plan. It was a dare.” is one correction told in two sentences.
-            joined = " ".join(spoken)
-            taken = house_scenes.split_struck(joined) if len(spoken) > 1 else None
+            # It is drawn where the take-back is said, not at the start of the segment.
+            taken, joined = None, ""
+            for start_at in range(len(spoken) - 1, -1, -1):
+                pair = " ".join(spoken[start_at : start_at + 2])
+                found = house_scenes.split_struck(pair) if len(spoken) > 1 else None
+                if found:
+                    taken, joined, at = found, pair, start_at
+                    break
             if taken and last_scene_kind != "struck":
                 choice, sentence = ("struck", {"text": joined, **taken}), joined
             else:
