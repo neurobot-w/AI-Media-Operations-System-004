@@ -68,6 +68,8 @@ def test_a_sentences_shape_picks_its_graphic() -> None:
     # Not everything with a comma is a list, and durations are not counted in cells.
     assert house.plan("In the end, Canada and Europe signed.") is None
     assert house.plan("For 40 years nothing changed.")[0] == "figure"
+    # The 11 of “Apollo 11” is a name: the tally counts the three men, not 11 “lifts”.
+    assert house.split_tally("On July 16th, Apollo 11 lifts off with three men on board.")["total"] == 3
     assert house.plan("The street was quiet and the lights were off.") is None
     for kind in ("struck", "compare", "tally", "checklist"):
         assert kind in house.KINDS and kind in house.BUILDERS

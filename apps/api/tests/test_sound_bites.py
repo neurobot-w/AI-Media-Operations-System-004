@@ -64,7 +64,9 @@ def test_a_clip_with_speech_is_heard_and_a_muted_one_is_not() -> None:
     assert materials.bite_span(spoken, "the statement, mute it") is None
     crowd = {"has_audio": True, "duration_seconds": 30.0, "speech_words": []}
     assert materials.bite_span(crowd, "the launch") is None
-    assert materials.bite_span(crowd, "the launch, play the real audio") == (11.0, 19.0)
+    assert materials.bite_span(crowd, "the launch, play the real audio") == (8.0, 22.0)
+    # Asked to play it, the clip is heard as it was cut, not only its longest speech run.
+    assert materials.bite_span(spoken, "play the real audio") == (3.0, 17.0)
     assert materials.bite_span({**spoken, "has_audio": False}, "") is None
 
 

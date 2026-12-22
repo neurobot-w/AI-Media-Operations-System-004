@@ -253,7 +253,7 @@ clip's words are captioned, then 0.45 s and the narration continues. The passage
 longest unbroken run of speech, at most 14 s, ended on a finished sentence where one fits.
 
 - Write `mute` (or "silent", "no sound") in the description to keep a clip silent.
-- Write `play the real audio` to hear a clip with no speech (a launch, a crowd): 8 s from its middle.
+- Write `play the real audio` to hear the clip as it was cut (also one with no speech, a launch, a crowd), up to 14 s from its middle.
 - A clip moves every later sentence, so this only happens in the newest section. A
   section that already has later sections keeps its timing and shows the clip silently.
 - The mix has a fifth stem, `clip_sound`. Code: `materials.bite_span`, `materials.cut_bite`,
