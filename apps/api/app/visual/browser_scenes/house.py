@@ -498,6 +498,13 @@ def split_tally(text: str) -> dict[str, Any] | None:
     """A number of things that can be counted on screen (“27 countries”, “9 of 13 judges”)."""
     for match in _TALLY.finditer(text):
         what = match.group("what").strip()
+        # “Apollo 11 lifts off”: a number that is part of a name counts nothing.
+        # A capitalised word that starts the sentence (“Only 9 of…”, “All 27…”) is not a name.
+        words_before = text[: match.start()].split()
+        before = words_before[-1] if words_before else ""
+        starts = len(words_before) < 2 or words_before[-2][-1:] in ".!?:"
+        if before[:1].isupper() and not starts and not match.group("part"):
+            continue
         if _NOT_COUNTED.match(what.split()[-1]) or _NOT_COUNTED.match(what.split()[0]):
             continue
 
