@@ -186,6 +186,7 @@ class ResearchService:
         self.connectors = ResearchConnectorRegistry(
             self.settings,
             existing_search=intelligence.connectors.search,
+            youtube=getattr(intelligence.connectors, "youtube", None),
             usage_recorder=intelligence.record_usage,
         )
         self.fetcher = ResearchDocumentFetcher(
@@ -209,7 +210,7 @@ class ResearchService:
                 "max_agent_output_tokens": self.settings.research_max_agent_output_tokens,
             },
             notice=(
-                "External connectors and model processing run only when selected for a dossier. "
+                "A dossier reads every configured source and uses the model unless told otherwise. "
                 "Provider billing/quota is separate; configured request/token caps apply. "
                 "Retrieved text is untrusted, excerpts are bounded, and automated checks do not establish historical truth."  # noqa: E501
             ),
@@ -218,7 +219,7 @@ class ResearchService:
     async def create_dossier(self, payload: ResearchDossierCreate) -> ResearchDossierOut:
         await self.intelligence.bootstrap()
         status_by_name = {item["name"]: item for item in self.connectors.status()}
-        for connector_name in payload.connectors:
+        for connector_name in payload.connectors or []:
             connector = status_by_name.get(connector_name)
             if connector is None or not connector["configured"]:
                 raise ResearchConflict(
@@ -249,7 +250,10 @@ class ResearchService:
             }
             # Wikipedia is always read: it is free, keyless and gives full sentences that
             # claims can quote, where search engines give only snippets.
-            connectors = list(dict.fromkeys(["wikipedia", *payload.connectors]))
+            chosen = (
+                self.connectors.automatic() if payload.connectors is None else payload.connectors
+            )
+            connectors = list(dict.fromkeys(["wikipedia", *chosen]))
             dossier = ResearchDossier(
                 proposal_id=proposal.id,
                 title=proposal.working_title[:500],
@@ -561,6 +565,13 @@ class ResearchService:
     async def retry(self, dossier_id: uuid.UUID) -> ResearchActionOut:
         return await self._enqueue_existing(dossier_id, action="retry")
 
+    async def deepen(self, dossier_id: uuid.UUID) -> ResearchActionOut:
+        """Research a finished dossier again with everything now available: every
+        configured source, page text instead of snippets, the model, the second pass
+        on the case and the search for a second source. What is already on file stays;
+        a page that was only a snippet is replaced by its text."""
+        return await self._enqueue_existing(dossier_id, action="deepen")
+
     async def _enqueue_existing(self, dossier_id: uuid.UUID, *, action: str) -> ResearchActionOut:
         now = datetime.now(UTC)
         async with self.database.session_factory() as session:
@@ -568,6 +579,10 @@ class ResearchService:
             if dossier is None:
                 raise ResearchNotFound("The research dossier was not found.")
             allowed = {"paused"} if action == "resume" else {"failed"}
+            if action == "deepen":
+                allowed = {dossier.status} - {
+                    "queued", "running", "retrying", "cancelled", "rejected"
+                }  # fmt: skip
             if dossier.status not in allowed:
                 raise ResearchConflict(
                     f"A dossier in '{dossier.status}' status cannot be {action}d."
@@ -586,9 +601,28 @@ class ResearchService:
                         stage_status.pop(key)
                 run.error_summary = {}
                 run.completed_at = None
+            state = dict(run.state_json or {})
+            if action == "deepen":
+                stage_status = {}
+                run.error_summary = {}
+                run.external_request_count = 0
+                run.model_call_count = 0
+                run.input_tokens = 0
+                run.output_tokens = 0
+                for key in ("external_query_status", "external_query_results",
+                            "agent_outputs", "planned_queries", "case_focus", "warnings"):  # fmt: skip
+                    state.pop(key, None)
+                dossier.connector_selection = list(
+                    dict.fromkeys(
+                        ["wikipedia", *self.connectors.automatic(),
+                         *list(dossier.connector_selection or [])]
+                    )
+                )  # fmt: skip
+                dossier.allow_model_processing = True
+                dossier.review_outcome = None
+                dossier.progress = 0.0
             run.stage_status = stage_status
             run.status = "queued"
-            state = dict(run.state_json or {})
             state["stage_status"] = stage_status
             state["cancelled"] = False
             state["paused"] = False
@@ -599,6 +633,8 @@ class ResearchService:
             dossier.current_node = None
             dossier.updated_at = now
             key = f"research:{dossier.id}:{action}:{run.attempt_count + 1}"
+            if action == "deepen":
+                key = f"research:{dossier.id}:deepen:{int(now.timestamp())}"
             session.add(
                 IntelligenceJob(
                     job_type="research_dossier",
@@ -613,7 +649,10 @@ class ResearchService:
             await session.commit()
             return ResearchActionOut(
                 dossier=await self._dossier_out(dossier, session, run=run),
-                message=f"Research {action} has been queued from its last durable checkpoint.",
+                message="Researching again with every source, full page text and the model. "
+                "What is on file is kept."
+                if action == "deepen"
+                else f"Research {action} has been queued from its last durable checkpoint.",
             )
 
     async def _cancel_unclaimed_jobs(self, session: Any, dossier_id: uuid.UUID) -> None:

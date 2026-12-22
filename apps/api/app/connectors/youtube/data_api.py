@@ -266,11 +266,12 @@ class YouTubeDataAPI:
         *,
         max_results: int = 5,
         published_after: datetime | None = None,
+        order: str = "date",
     ) -> list[VideoMetadata]:
         params: dict[str, str | int] = {
             "part": "snippet",
             "type": "video",
-            "order": "date",
+            "order": order if order in {"date", "relevance", "viewCount"} else "date",
             "maxResults": max(1, min(max_results, 50)),
             "q": query[:500],
             "fields": (

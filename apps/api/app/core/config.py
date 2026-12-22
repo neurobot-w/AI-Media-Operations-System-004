@@ -142,11 +142,14 @@ class Settings(BaseSettings):
     research_connector_timeout_seconds: float = Field(default=12, gt=0, le=60)
     research_results_per_query: int = Field(default=5, ge=1, le=10)
     research_max_queries: int = Field(default=12, ge=1, le=30)
-    research_max_sources: int = Field(default=40, ge=1, le=100)
-    research_max_external_requests: int = Field(default=24, ge=1, le=100)
+    research_max_sources: int = Field(default=60, ge=1, le=100)
+    research_max_external_requests: int = Field(default=40, ge=1, le=100)
     research_max_model_calls: int = Field(default=6, ge=0, le=6)
-    research_model_token_budget: int = Field(default=6000, ge=0, le=30000)
-    research_max_agent_output_tokens: int = Field(default=1000, ge=128, le=2000)
+    # Words the six research agents may write between them. It used to be 6,000 and
+    # counted what they read as well, so the first agent spent it all and the other
+    # five never reached a model.
+    research_model_token_budget: int = Field(default=16000, ge=0, le=60000)
+    research_max_agent_output_tokens: int = Field(default=3000, ge=128, le=8000)
 
     # Phase 4 script generation is bounded by project configuration and run limits.
     script_default_runtime_minutes: int = Field(default=15, ge=1, le=120)

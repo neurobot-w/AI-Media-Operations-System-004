@@ -7,7 +7,7 @@ from uuid import UUID
 from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, field_validator
 
 ResearchConnectorName = Literal[
-    "existing_search", "wikipedia", "openalex", "library_of_congress", "smithsonian"
+    "existing_search", "wikipedia", "youtube", "openalex", "library_of_congress", "smithsonian"
 ]
 
 
@@ -15,13 +15,17 @@ class ResearchDossierCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     proposal_id: UUID
-    connectors: list[ResearchConnectorName] = Field(default_factory=list, max_length=5)
-    allow_model_processing: bool = False
+    # Left out, the dossier reads every source that is configured. A list (even an
+    # empty one) is taken as the reader's own choice; Wikipedia is read either way.
+    connectors: list[ResearchConnectorName] | None = Field(default=None, max_length=6)
+    allow_model_processing: bool = True
 
     @field_validator("connectors")
     @classmethod
-    def unique_connectors(cls, values: list[ResearchConnectorName]) -> list[ResearchConnectorName]:
-        return list(dict.fromkeys(values))
+    def unique_connectors(
+        cls, values: list[ResearchConnectorName] | None
+    ) -> list[ResearchConnectorName] | None:
+        return None if values is None else list(dict.fromkeys(values))
 
 
 class ResearchRunOut(BaseModel):

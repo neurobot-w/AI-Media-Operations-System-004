@@ -444,3 +444,53 @@ async def test_a_couple_of_model_claims_still_get_rule_claims_topped_up(
     )
     # The rules lift up to four sentences per source on top of the two model claims.
     assert await workflow._material_claim_count(dossier_id) > 2
+
+
+@pytest.mark.asyncio
+async def test_a_dossier_starts_with_every_source_and_can_be_researched_again(
+    client: AsyncClient,
+    admin_headers: dict[str, str],
+    app,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 2026-12-22: sources and the model had to be ticked by hand for every dossier, so
+    # research ran on Wikipedia alone. Starting one now takes only the proposal.
+    class Offline:
+        configured = True
+
+        async def search(self, query: str, *, max_results: int) -> list:
+            return []
+
+    registry = app.state.intelligence_service.research.connectors
+    monkeypatch.setattr(registry, "get", lambda name: Offline())
+    proposal_id = await seed_proposal(app)
+    created = await client.post(
+        "/api/v1/research/dossiers",
+        headers={**admin_headers, "Idempotency-Key": "phase3-automatic"},
+        json={"proposal_id": str(proposal_id)},
+    )
+    assert created.status_code in {200, 201, 202}, created.text
+    dossier_id = uuid.UUID(created.json()["id"])
+    async with app.state.database.session_factory() as session:
+        dossier = await session.get(ResearchDossier, dossier_id)
+        chosen = list(dossier.connector_selection)
+        model = dossier.allow_model_processing
+    assert chosen == list(dict.fromkeys(["wikipedia", *registry.automatic()]))
+    assert chosen[0] == "wikipedia"
+    assert model is True
+
+    # While it is queued there is nothing to research again.
+    early = await client.post(
+        f"/api/v1/research/dossiers/{dossier_id}/deepen",
+        headers={**admin_headers, "Idempotency-Key": "phase3-deepen-early"},
+    )
+    assert early.status_code == 409, early.text
+
+    worker = IntelligenceWorker(app.state.intelligence_service, worker_id="phase3-auto-worker")
+    assert await worker.run_once() is True
+    again = await client.post(
+        f"/api/v1/research/dossiers/{dossier_id}/deepen",
+        headers={**admin_headers, "Idempotency-Key": "phase3-deepen"},
+    )
+    assert again.status_code in {200, 202}, again.text
+    assert again.json()["dossier"]["status"] == "queued"

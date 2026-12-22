@@ -34,6 +34,9 @@ class SearchRequest(BaseModel):
     days: int | None = Field(default=None, ge=1, le=30)
     # Only these sites ("newyorker.com"); a provider without the filter ignores it.
     include_domains: list[str] | None = Field(default=None, max_length=300)
+    # Ask for the text of each page, not only the search engine's snippet. Research
+    # needs sentences it can quote; a snippet is two lines chosen by the engine.
+    include_raw_content: bool = False
 
 
 class SearchResult(BaseModel):

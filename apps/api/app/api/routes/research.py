@@ -124,6 +124,20 @@ async def resume_research_dossier(dossier_id: uuid.UUID, request: Request) -> Re
 
 
 @router.post(
+    "/dossiers/{dossier_id}/deepen",
+    response_model=ResearchActionOut,
+    status_code=http_status.HTTP_202_ACCEPTED,
+)
+async def deepen_research_dossier(dossier_id: uuid.UUID, request: Request) -> ResearchActionOut:
+    claim_operation(request, "phase3_research_deepen")
+    try:
+        return await _service(request).deepen(dossier_id)
+    except (ResearchNotFound, ResearchConflict, ValueError) as exc:
+        _raise_service_error(exc)
+    raise RuntimeError("Unreachable deepen state.")
+
+
+@router.post(
     "/dossiers/{dossier_id}/retry",
     response_model=ResearchActionOut,
     status_code=http_status.HTTP_202_ACCEPTED,

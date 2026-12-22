@@ -61,7 +61,7 @@ Copy `.env.example` to `.env` at the repository root for local Compose. `.env` i
 | `RESEARCH_CONNECTOR_TIMEOUT_SECONDS` | Per-request connector timeout, bounded to 1–60 seconds (default 12). |
 | `RESEARCH_RESULTS_PER_QUERY` | Per-query provider result limit, 1–10 (default 5). |
 | `RESEARCH_MAX_QUERIES`, `RESEARCH_MAX_SOURCES`, `RESEARCH_MAX_EXTERNAL_REQUESTS` | Per-run caps for planned queries, collected sources, and external requests. |
-| `RESEARCH_MAX_MODEL_CALLS`, `RESEARCH_MODEL_TOKEN_BUDGET`, `RESEARCH_MAX_AGENT_OUTPUT_TOKENS` | Per-dossier model call and reported token budgets. Model processing is opt-in per dossier and defaults off. |
+| `RESEARCH_MAX_MODEL_CALLS`, `RESEARCH_MODEL_TOKEN_BUDGET`, `RESEARCH_MAX_AGENT_OUTPUT_TOKENS` | Per-dossier model call and reported token budgets. A dossier reads every configured source and uses the model unless it is started with an explicit choice. |
 
 Phase 3 connector use is opt-in per dossier. Connector credentials stay server-side; provider billing and quotas are separate from these application limits. See [`PHASE_3_IMPLEMENTATION.md`](PHASE_3_IMPLEMENTATION.md) for collection boundaries, readiness gates, quote/provenance handling, and non-production scope.
 

@@ -51,11 +51,11 @@ The default application limits are:
 | `RESEARCH_CONNECTOR_TIMEOUT_SECONDS` | 12 | 1–60 seconds |
 | `RESEARCH_RESULTS_PER_QUERY` | 5 | 1–10 per provider query |
 | `RESEARCH_MAX_QUERIES` | 12 | 1–30 |
-| `RESEARCH_MAX_SOURCES` | 40 | 1–100 |
-| `RESEARCH_MAX_EXTERNAL_REQUESTS` | 24 | 1–100 |
+| `RESEARCH_MAX_SOURCES` | 60 | 1–100 |
+| `RESEARCH_MAX_EXTERNAL_REQUESTS` | 40 | 1–100 |
 | `RESEARCH_MAX_MODEL_CALLS` | 6 | 0–6 |
-| `RESEARCH_MODEL_TOKEN_BUDGET` | 6,000 | 0–30,000 reported input/output tokens |
-| `RESEARCH_MAX_AGENT_OUTPUT_TOKENS` | 1,000 | 128–2,000 per agent |
+| `RESEARCH_MODEL_TOKEN_BUDGET` | 16,000 | 0–60,000 reported output tokens across the six agents |
+| `RESEARCH_MAX_AGENT_OUTPUT_TOKENS` | 3,000 | 128–8,000 per agent |
 
 The model-processing checkbox is off by default. With it off, specialist outputs use cautious deterministic rules and the run performs no research-agent LLM call. If enabled, only the approved proposal and bounded source/claim context are sent through the configured LLM router. The app hard-caps calls and per-call output tokens, then uses provider-reported input/output usage to reduce output limits and suppress later calls as the run progresses. This is **not a strict provider-billing cap**: a single request's input size and cost depend on the configured model/provider, and missing provider usage cannot be measured exactly. Keep model processing opt-in and check provider pricing/limits. Provider credentials and content are not returned by connector-status APIs.
 

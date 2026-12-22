@@ -164,7 +164,7 @@ afterEach(() => {
 });
 
 describe("Phase 3 Research Studio", () => {
-  it("only queues a bounded dossier from an approved proposal after choosing a connector", async () => {
+  it("starts research on an approved proposal with one click, sources and model automatic", async () => {
     const fetchMock = setupFetch();
     render(<ResearchStudio />);
 
@@ -174,8 +174,7 @@ describe("Phase 3 Research Studio", () => {
     // Wikipedia is always read, so research can start without ticking another source.
     expect(queueButton).toBeEnabled();
 
-    fireEvent.click(screen.getByRole("checkbox", { name: /OpenAlex scholarly catalog/i }));
-    expect(queueButton).toBeEnabled();
+    // Nothing is ticked: every ready source and the model are used automatically.
     fireEvent.click(queueButton);
 
     expect(await screen.findByText(/Research started for the opportunity you approved/i)).toBeInTheDocument();
@@ -186,8 +185,7 @@ describe("Phase 3 Research Studio", () => {
       expect(createCall).toBeDefined();
       expect(JSON.parse(String(createCall?.[1]?.body))).toEqual({
         proposal_id: approvedProposal.id,
-        connectors: ["openalex"],
-        allow_model_processing: false,
+        allow_model_processing: true,
       });
     });
     expect(await screen.findByText(/Linked proposal · approved/)).toBeInTheDocument();

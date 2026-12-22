@@ -21,7 +21,7 @@ class ResearchAgentSource(BaseModel):
     publisher: str = Field(max_length=160)
     source_type: str = Field(max_length=48)
     url: str | None = None
-    excerpt: str = Field(default="", max_length=900)
+    excerpt: str = Field(default="", max_length=2400)
     published_at: str | None = None
     event_date: str | None = None
     independence_group: str = Field(max_length=160)
@@ -44,7 +44,7 @@ class ResearchAgentContext(BaseModel):
     research_questions: list[str] = Field(default_factory=list, max_length=15)
     disputed_points: list[str] = Field(default_factory=list, max_length=15)
     caution_claims: list[str] = Field(default_factory=list, max_length=15)
-    sources: list[ResearchAgentSource] = Field(default_factory=list, max_length=30)
+    sources: list[ResearchAgentSource] = Field(default_factory=list, max_length=40)
     claims: list[ResearchAgentClaim] = Field(default_factory=list, max_length=40)
     sensitive_subject: bool = False
 
@@ -371,7 +371,7 @@ async def run_research_agent(
             ),
         ),
         purpose=f"phase3_{name}",
-        max_output_tokens=min(max_output_tokens, 1000),
+        max_output_tokens=max_output_tokens,
         response_schema=spec.schema,
     )
     try:

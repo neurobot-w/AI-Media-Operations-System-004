@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings
 from app.core.spoken_text import spoken_text
 from app.database.engine import Database
+from app.intelligence.case_focus import FocusSource, case_focus, is_single_case
 from app.models import (
     AudioAsset,
     AudioNarration,
@@ -72,6 +73,7 @@ from app.storytelling.agents import (
     SceneAndSequencePlannerAgent,
     _fallback_chapter,
     estimated_runtime_minutes,
+    fit_runtime_to_evidence,
     word_count,
 )
 from app.storytelling.story_shape import choose_shape
@@ -1999,6 +2001,46 @@ class DocumentaryScriptService:
                 }
                 for row in claim_rows
             ]
+            # One film, one case. A dossier collected before sources were sorted by
+            # case can hold claims about a different incident that shares a word with
+            # the title; a script written from them tells three stories as one.
+            content = dict(proposal.content or {})
+            set_aside = 0
+            if is_single_case(
+                proposal.working_title, str(content.get("main_subject", "")), question
+            ):
+                every_source = list(
+                    (
+                        await session.scalars(
+                            select(ResearchSource).where(ResearchSource.dossier_id == dossier.id)
+                        )
+                    ).all()
+                )
+                focus = case_focus(
+                    [proposal.working_title, str(content.get("main_subject", "")), question,
+                     str(content.get("recommended_angle", ""))],
+                    [FocusSource(str(r.id), r.title, r.excerpt or "", r.independence_group)
+                     for r in every_source],
+                )  # fmt: skip
+                if focus.found:
+                    on_case_claims = [
+                        claim
+                        for claim in claim_data
+                        if not claim["evidence"]
+                        or any(e["source_id"] not in focus.off_case for e in claim["evidence"])
+                    ]
+                    if len(on_case_claims) >= 8:
+                        set_aside = len(claim_data) - len(on_case_claims)
+                        claim_data = on_case_claims
+                        for claim in claim_data:
+                            claim["evidence"] = [
+                                e for e in claim["evidence"]
+                                if e["source_id"] not in focus.off_case
+                            ]  # fmt: skip
+                        source_map = {
+                            key: row for key, row in source_map.items()
+                            if str(key) not in focus.off_case
+                        }  # fmt: skip
             source_rows = list(
                 (
                     await session.scalars(
@@ -2116,12 +2158,16 @@ class DocumentaryScriptService:
                     "readiness": dict(dossier.readiness or {}),
                     "gaps": list(dossier.gaps or [])[:50],
                     "limitations": list((dossier.readiness or {}).get("limitations", []))[:30],
+                    "claims_set_aside_as_another_case": set_aside,
                 },
                 "claims": claim_data,
                 "sources": source_data,
                 "chronology": chronology,
             }
             context = self._bound_context(context)
+            context["config"] = fit_runtime_to_evidence(
+                context["config"], list(context.get("claims") or [])
+            )
             return context, readiness
 
     def _bound_context(self, context: dict[str, Any]) -> dict[str, Any]:
