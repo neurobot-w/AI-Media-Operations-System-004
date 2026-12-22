@@ -68,6 +68,7 @@ from app.storytelling.story_shape import choose_shape, genre_look
 from app.visual import blender3d, origins, web_sources
 from app.visual.browser_scenes import board as browser_board
 from app.visual.browser_scenes import film as browser_film
+from app.visual.browser_scenes import house as house_scenes
 from app.visual.browser_scenes import shots as browser_shots
 from app.visual.look import Look
 
@@ -1610,6 +1611,14 @@ class SectionService:
                     }
                 )  # fmt: skip
                 continue
+            # Captions only for speech the clip was chosen for: words recognised in a
+            # clip the person simply asked to hear (crackly archive sound) may be wrong.
+            heard_words = [] if materials.sound_wish(row.note or "") == "play" else [
+                {"word": w["word"], "start": round(w["start"] - a, 3),
+                 "end": round(w["end"] - a, 3)}
+                for w in understanding.get("speech_words") or []
+                if a <= w["start"] and w["end"] <= b + 0.05
+            ]  # fmt: skip
             out[int(sentence)] = {
                 "material": str(row.id),
                 "seconds": round(b - a, 3),
@@ -1617,12 +1626,7 @@ class SectionService:
                 "video": str(video),
                 "audio": str(audio),
                 "credit": row.credit or "",
-                "words": [
-                    {"word": w["word"], "start": round(w["start"] - a, 3),
-                     "end": round(w["end"] - a, 3)}
-                    for w in understanding.get("speech_words") or []
-                    if a <= w["start"] and w["end"] <= b + 0.05
-                ],
+                "words": heard_words,
             }  # fmt: skip
         return out, failures
 
@@ -2171,16 +2175,28 @@ class SectionService:
             total_words = max(1, sum(len(s.split()) for s in spoken))
             names = list((need.get("entities") or {}).get("people_or_organisations") or [])
             choice, at = None, 0
-            for at, sentence in enumerate(spoken):  # noqa: B007
-                choice = browser_shots.wants(
-                    sentence, names=[n for n in names if n in sentence],
-                    subject=title, avoid=last_scene_kind,
-                )  # fmt: skip
-                if choice:
+            # “It was not a plan. It was a dare.” is one correction told in two sentences.
+            # It is drawn where the take-back is said, not at the start of the segment.
+            taken, joined = None, ""
+            for start_at in range(len(spoken) - 1, -1, -1):
+                pair = " ".join(spoken[start_at : start_at + 2])
+                found = house_scenes.split_struck(pair) if len(spoken) > 1 else None
+                if found:
+                    taken, joined, at = found, pair, start_at
                     break
-            if not choice:
-                continue
-            sentence = spoken[at]
+            if taken and last_scene_kind != "struck":
+                choice, sentence = ("struck", {"text": joined, **taken}), joined
+            else:
+                for at, sentence in enumerate(spoken):  # noqa: B007
+                    choice = browser_shots.wants(
+                        sentence, names=[n for n in names if n in sentence],
+                        subject=title, avoid=last_scene_kind,
+                    )  # fmt: skip
+                    if choice:
+                        break
+                if not choice:
+                    continue
+                sentence = spoken[at]
             seconds = float(need["seconds"]) * len(sentence.split()) / total_words
             if seconds < 3.0:
                 continue
@@ -2437,7 +2453,7 @@ class SectionService:
                 brief=brief,
                 previous_frame=previous_frame, captions=bool(brief.get("captions", True)),
                 caption_style={**((profile or {}).get("captions") or {}),
-                               "accent": tuple(look.accent)},
+                               "accent": film_accent},
                 cancel=cancel,
             )  # fmt: skip
             report("rendering_preview", 0.85)
