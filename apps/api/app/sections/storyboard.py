@@ -9,32 +9,45 @@ the section is exactly ``frames`` long.
 from __future__ import annotations
 
 import re
+from itertools import zip_longest
+from pathlib import Path
 from typing import Any
 
 from app.sections import director, scene_spec
 from app.sections.script import entities
+from app.sections.subject import full_names
 from app.visual import cinema, origins, web_sources
 from app.visual.look import Look
 
 MIN_SEGMENT_SECONDS = 2.6
 MIN_SHOT_FRAMES = 36
 
+# A 3D scene is used only when the sentence is set in that place ("inside the factory",
+# "across the desert"). A word alone is not enough: "capital" is money, "the agency said"
+# is not a building, and "in the political landscape" is not a landscape.
+_IN = (
+    r"\b(?:in|inside|into|at|outside|through|across|over|above|behind|beneath|under|along|"
+    r"past|towards?|around|near|beyond|between|down|up)\s+(?:[\w'\u2019-]+\s+){0,3}?"
+)
+CROWD = re.compile(
+    r"\b(?:crowds?|protest(?:er)?s|thousands of (?:people|workers|men|women|soldiers|fans))\s+"
+    r"(?:\w+\s+)?(?:gather\w*|fill\w*|pour\w*|march\w*|pack\w*|lin(?:ed|ing)|storm\w*|"
+    r"surround\w*|flood\w*)\b",
+    re.I,
+)
 _THREE_D = (
-    ("factory", re.compile(r"\b(factor(?:y|ies)|industr\w+|refiner\w+|smokestacks?|mills?|"
-                           r"assembly lines?|manufactur\w+|steelworks|shipyards?)\b", re.I)),
-    ("city", re.compile(r"\b(cit(?:y|ies)|skyline|skyscrapers?|metropolis|downtown|urban|"
-                        r"capital)\b", re.I)),
-    ("terrain", re.compile(r"\b(mountains?|valleys?|deserts?|volcano\w*|canyons?|glaciers?|"
-                           r"highlands?|ridges?|plateau|isthmus|terrain|landscape)\b", re.I)),
-    ("crowd", re.compile(r"\b(crowds?|protest\w*|marche[sd]|rall(?:y|ies)|thousands of "
-                         r"(?:people|workers|men|women|soldiers)|labou?rers|workers)\b", re.I)),
-    ("institution", re.compile(r"\b(courthouses?|court ?rooms?|ministr(?:y|ies)|parliament|"
-                               r"congress|senate|city hall|headquarters|the agency|"
-                               r"department of \w+|police station|town hall)\b", re.I)),
-    ("archive", re.compile(r"\b(archives?|filing cabinets?|case files?|records? rooms?|"
-                           r"vaults?|evidence rooms?)\b", re.I)),
-    ("historical_environment", re.compile(r"\b(temples?|ruins|ancient|empires?|pharaohs?|"
-                                          r"colonnades?|forum|palaces?|antiquity)\b", re.I)),
+    ("factory", re.compile(_IN + r"(factor(?:y|ies)|refiner(?:y|ies)|assembly lines?|"
+                           r"steelworks|shipyards?)\b", re.I)),
+    ("city", re.compile(r"\b(skylines?|skyscrapers?)\b", re.I)),
+    ("terrain", re.compile(_IN + r"(mountains?|valleys?|deserts?|volcano(?:es)?|canyons?|"
+                           r"glaciers?|isthmus|craters?)\b", re.I)),
+    ("crowd", CROWD),
+    ("institution", re.compile(_IN + r"(courthouses?|city hall|town hall|police station|"
+                               r"parliament building|headquarters)\b", re.I)),
+    ("archive", re.compile(_IN + r"(archives?|filing cabinets?|records? rooms?|"
+                           r"evidence rooms?)\b", re.I)),
+    ("historical_environment", re.compile(_IN + r"(temples?|ruins of|palaces?|"
+                                          r"colonnades?)\b", re.I)),
 )  # fmt: skip
 
 KIND_NOTES: dict[str, dict[str, str]] = {
@@ -369,8 +382,7 @@ def three_d_template(text: str, places: list[dict[str, Any]]) -> tuple[str, str]
         if found:
             return (
                 template,
-                f"The narration describes “{found.group(0)}”: a built space reads "
-                "better as a 3D environment than as a flat card.",
+                f"The sentence is set in this place (“{found.group(0)}”), so it is built in 3D.",
             )
     return None
 
@@ -493,8 +505,11 @@ def requirements(
             forced_3d = True
         # Identity is a rule about people and bodies. A dam, a canyon or an ocean is a
         # subject the record should be about, which the subject match already checks.
-        named = [
-            n for n in found["people_or_organisations"] if not cinema.is_place_name(n)
+        # "Idris" and "Uncle Denzel" are looked for under the full names the film uses.
+        named = full_names(text, subject)
+        named += [
+            n for n in found["people_or_organisations"]
+            if n not in named and not cinema.is_place_name(n)
         ]
         # A render cannot show a real person: a sentence about someone named gets their
         # picture or footage, and the 3D scene waits for a sentence about a place.
@@ -526,7 +541,7 @@ def requirements(
                 "media_plan": media_plan(
                     text, named=named, three_d=choice, wants_footage=bool(wants_footage)
                 ),
-                "pictures": 2 if seconds >= 7.0 else 1,
+                "pictures": 2 if seconds >= 7.0 or (len(named) > 1 and seconds >= 4.5) else 1,
                 "three_d": (
                     {"template": choice[0], "reason": choice[1], "forced": forced_3d}
                     if choice
@@ -554,6 +569,33 @@ _DECORATIVE = {
     "crowd", "terrain", "blocks", "number", "year", "name", "statement", "atmosphere",
     "redacted",
 }  # fmt: skip
+
+
+def fitting_pictures(
+    need: dict[str, Any], pictures: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The pictures that may stand under this sentence, best first: one of each person it
+    names, in its order, then the rest. About nobody, any picture of the story fits.
+
+    Idris Elba was shown while the narrator said what Denzel did.
+    """
+    from app.sections.sourcing import verify_identity
+
+    names = list(need.get("identity_required") or [])
+    if not names:
+        return pictures
+    by_name = [
+        [
+            p for p in pictures
+            if verify_identity([name], str(p.get("record") or p.get("title") or ""))[0]
+            == "identity_confirmed_by_source_record"
+        ]
+        for name in names
+    ]  # fmt: skip
+    out: list[dict[str, Any]] = []
+    for turn in zip_longest(*by_name):
+        out += [p for p in turn if p is not None and p not in out]
+    return out
 
 
 def _prefer_real_pictures(
@@ -638,12 +680,10 @@ def limit_text_cards(beats: list[dict[str, Any]], cap: float) -> list[dict[str, 
     """Fold text cards into the neighbouring picture until they are at most ``cap`` of time.
 
     A folded card's frames go to the picture shot before it (or after it), so the picture
-    simply holds longer under the words. A card with no picture or graphic beside it to
-    fold into becomes a drawn place instead: a section with nothing real to show is no
-    longer a run of typed sentences (the review film was 93 % text cards that way).
+    simply holds longer under the words. With nothing beside it to fold into, the card
+    stays: the narrator's own words say more than a drawn room or corridor the story
+    never mentions. ``reuse_film_pictures`` keeps that case rare.
     """
-    from app.visual import cinema
-
     total = sum(int(b["_frames"]) for b in beats) or 1
     text = sum(int(b["_frames"]) for b in beats if b.get("kind") in TEXT_KINDS)
     if text / total <= cap:
@@ -667,22 +707,7 @@ def limit_text_cards(beats: list[dict[str, Any]], cap: float) -> list[dict[str, 
             None,
         )
         if host is None:
-            card = out[i]
-            words = str(card.get("text") or "")
-            last = next(
-                (str(b.get("place")) for b in reversed(out[:i]) if b.get("kind") == "atmosphere"),
-                "",
-            )
-            out[i] = {
-                **{k: v for k, v in card.items() if k.startswith("_") or k == "seconds"},
-                "kind": "atmosphere",
-                "place": cinema.place_for(words, avoid=last),
-                "seed": i + 1,
-                "transition": "dissolve",
-                "replaced_text_card": True,
-            }
-            text -= int(card["_frames"])
-            continue
+            break
         out[host] = {**out[host], "_frames": int(out[host]["_frames"]) + int(out[i]["_frames"])}
         out[host]["seconds"] = float(out[host].get("seconds", 0)) + float(out[i].get("seconds", 0))
         out[host]["absorbed_text_card"] = True
@@ -697,48 +722,96 @@ def limit_text_cards(beats: list[dict[str, Any]], cap: float) -> list[dict[str, 
 def repair_plan(beats: list[dict[str, Any]], run_length: int = 4) -> list[dict[str, Any]]:
     """Targeted repair of the plan before a frame is drawn; returns what was changed.
 
-    Fixes only the shot at fault: the fourth identical graphic in a row becomes a drawn
-    place (or, after drawn places, a held statement is never created: the place changes).
-    Text cards already folded or replaced by ``limit_text_cards`` are reported here too.
+    Fixes only the shot at fault: the fourth identical graphic in a row becomes the line
+    it stands for. Text cards folded by ``limit_text_cards`` are reported here too.
     """
-    from app.visual import cinema
-
     repairs: list[dict[str, Any]] = []
     for number, beat in enumerate(beats):
-        if beat.get("replaced_text_card"):
-            repairs.append({"shot": number + 1, "problem": "too_much_text",
-                            "action": "text card replaced by a drawn place"})  # fmt: skip
-        elif beat.get("absorbed_text_card"):
+        if beat.get("absorbed_text_card"):
             repairs.append({"shot": number + 1, "problem": "too_much_text",
                             "action": "a text card was folded into this shot"})  # fmt: skip
     pictures = {"still", "photo", "parallax", "annotated", "footage", *COMPOSED_KINDS}
     back = max(run_length, 2) - 1
     for number in range(back, len(beats)):
         run = [str(b.get("kind")) for b in beats[number - back : number + 1]]
-        if len(set(run)) != 1 or run[0] in pictures:
+        if len(set(run)) != 1 or run[0] in pictures or run[0] in TEXT_KINDS:
             continue
         beat = beats[number]
-        if run[0] == "atmosphere":
-            places = {str(b.get("place")) for b in beats[number - back : number]}
-            if beat.get("place") in places:
-                beat["place"] = next(
-                    (p for p in cinema.PLACES if p not in places), beat.get("place")
-                )
-                repairs.append({"shot": number + 1, "problem": "repeated_device",
-                                "action": f"drawn place changed to {beat['place']}"})  # fmt: skip
+        words = " ".join(
+            str(beat.get(k) or "") for k in ("value", "text", "phrase", "label")
+        ).strip()  # fmt: skip
+        if len(words.split()) < 3:
             continue
-        words = str(beat.get("text") or beat.get("phrase") or "")
         beats[number] = {
             **{k: v for k, v in beat.items() if k.startswith("_") or k == "seconds"},
-            "kind": "atmosphere",
-            "place": cinema.place_for(words, avoid=""),
-            "seed": number + 1,
+            "kind": "statement",
+            "text": words,
             "transition": "dissolve",
             "repaired": run[0],
         }
         repairs.append({"shot": number + 1, "problem": "repeated_device",
-                        "action": f"{run[0]} repeated: replaced by a drawn place"})  # fmt: skip
+                        "action": f"{run[0]} repeated: said as a line instead"})  # fmt: skip
     return repairs
+
+
+FILM_PICTURES = 60
+_KEPT = (
+    "media_kind", "asset_type", "asset_id", "provider", "external_id", "title", "creator",
+    "source_url", "file_url", "licence_name", "licence_url", "attribution", "rights_status",
+    "commercial_use", "verification_status", "verification_notes", "path", "sha256",
+    "content_type", "width", "height", "label", "credit", "record",
+)  # fmt: skip
+
+
+def remember_film_pictures(
+    pool: list[dict[str, Any]], assets: dict[int, list[dict[str, Any]]], shown_ids: set[str]
+) -> list[dict[str, Any]]:
+    """The real pictures the film has shown so far, newest last."""
+    out = {str(p["asset_id"]): p for p in pool}
+    for rows in assets.values():
+        for row in rows:
+            if (
+                row.get("media_kind") != "image" or row["asset_id"] not in shown_ids
+                or str(row.get("asset_type") or "").endswith("_generated")
+            ):  # fmt: skip
+                continue
+            out.pop(str(row["asset_id"]), None)
+            out[str(row["asset_id"])] = {
+                k: (str(row[k])[:600] if k == "record" else row[k]) for k in _KEPT if k in row
+            }
+    return list(out.values())[-FILM_PICTURES:]
+
+
+def reuse_film_pictures(
+    needs: list[dict[str, Any]],
+    assets: dict[int, list[dict[str, Any]]],
+    pool: list[dict[str, Any]],
+    exclude: set[str],
+) -> list[dict[str, Any]]:
+    """Give a sentence with no picture one the film already showed; returns those added.
+
+    The reference films come back to a photograph with a new crop and move rather than
+    cut to something unrelated. A sentence about a person only gets that person's
+    picture; one about nobody takes the least recently shown picture of the story.
+    """
+    ready = [
+        p for p in pool if p["asset_id"] not in exclude and Path(str(p.get("path"))).is_file()
+    ]
+    added: list[dict[str, Any]] = []
+    taken: set[str] = set()
+    for number, need in enumerate(needs):
+        if need.get("bite") or any(
+            a["media_kind"] in {"image", "video"} for a in assets.get(number, [])
+        ):
+            continue
+        fits = fitting_pictures(need, [p for p in ready if p["asset_id"] not in taken])
+        for picture in fits[: int(need.get("pictures") or 1)]:
+            taken.add(str(picture["asset_id"]))
+            row = {**picture, "segment": number, "selected": True, "rejected_reason": "",
+                   "reused_from_film": True, "metadata": {}}  # fmt: skip
+            assets.setdefault(number, []).append(row)
+            added.append(row)
+    return added
 
 
 def _give_cards_a_backdrop(beats: list[dict[str, Any]]) -> None:
@@ -835,10 +908,13 @@ def build(
         planned = _prefer_real_pictures(
             planned,
             pictures,
-            [
-                a for other, rows in sorted(assets.items()) if other != number
-                for a in rows if a["media_kind"] == "image"
-            ],
+            fitting_pictures(
+                need,
+                [
+                    a for other, rows in sorted(assets.items()) if other != number
+                    for a in rows if a["media_kind"] == "image"
+                ],
+            ),
         )
         if directives.get("pace") == "slower" and len(planned) > 1:
             planned = planned[: max(1, len(planned) - 1)]
@@ -857,8 +933,14 @@ def build(
         by_path = {a["path"]: a for rows in assets.values() for a in rows} | {
             a["path"]: a for a in chosen
         }
-        section_pictures = [a["path"] for _, rows in sorted(assets.items()) for a in rows
-                            if a["media_kind"] == "image"]  # fmt: skip
+        section_pictures = [
+            a["path"]
+            for a in fitting_pictures(
+                need,
+                [a for _, rows in sorted(assets.items()) for a in rows
+                 if a["media_kind"] == "image"],
+            )
+        ]  # fmt: skip
         for beat, count in kept:
             beat["seconds"] = count / fps
             beat["_frames"] = count
@@ -986,6 +1068,7 @@ def build(
                         "title": u.get("title"),
                         "licence": u.get("licence_name"),
                         "verification_status": u.get("verification_status"),
+                        "reused_from_film": bool(u.get("reused_from_film")),
                     }
                     for u in used
                 ],

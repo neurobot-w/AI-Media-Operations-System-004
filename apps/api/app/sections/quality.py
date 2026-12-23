@@ -48,6 +48,7 @@ REPAIRS: dict[str, dict[str, str]] = {
     "repeated_device": {"instruction": "vary the visual treatments", "scope": "storyboard"},
     "repeated_asset": {"instruction": "different pictures", "scope": "assets"},
     "black_frames": {"instruction": "different pictures", "scope": "assets"},
+    "no_picture_found": {"instruction": "different pictures", "scope": "assets"},
     "too_few_pictures": {"instruction": "different pictures", "scope": "assets"},
     "graphic_held_long": {"instruction": "vary the visual treatments", "scope": "storyboard"},
     "frozen_picture": {"instruction": "different pictures", "scope": "assets"},
@@ -248,12 +249,20 @@ def check_section(
             "Add a second picture or a graphic for that sentence.",
         ))  # fmt: skip
     typography = sum(s["frames"] for s in shots if s["kind"] in TEXT_KINDS)
-    if typography / frames > TEXT_LIMIT:
+    nothing_real = not any(s["kind"] in PICTURE_KINDS for s in shots)
+    if nothing_real and typography:
+        findings.append(_finding(
+            "no_picture_found", "warn", "visual",
+            "No picture or clip that fits this section was found, so it shows the "
+            "narrator's words as motion graphics.",
+            "Add a picture or clip under Your material, or request “different pictures”.",
+        ))  # fmt: skip
+    elif typography / frames > TEXT_LIMIT:
         findings.append(_finding(
             "too_much_text", "fail", "visual",
             f"{typography / frames:.0%} of the section is words on the screen (the limit is "
             f"{TEXT_LIMIT:.0%}); the reference film shows text cards in about one shot in ten.",
-            "Run the repair: text cards are replaced by pictures, diagrams or drawn places.",
+            "Run the repair: text cards give way to the pictures beside them.",
         ))  # fmt: skip
     pictures = sum(s["frames"] for s in shots if s["kind"] in PICTURE_KINDS)
     if pictures / frames < MIN_PICTURE_SHARE and seconds >= 10:
@@ -497,7 +506,14 @@ def composition_findings(sections: list[dict[str, Any]]) -> list[dict[str, Any]]
     findings: list[dict[str, Any]] = []
     shot_rows = [shot for section in sections for shot in (section.get("shots") or [])]
     all_frames = sum(int(shot["frames"]) for shot in shot_rows) or 1
-    text_frames = sum(int(shot["frames"]) for shot in shot_rows if shot["kind"] in TEXT_KINDS)
+    # A section no picture exists for is counted by too_few_pictures below, not here.
+    text_frames = sum(
+        int(shot["frames"])
+        for section in sections
+        if any(shot["kind"] in PICTURE_KINDS for shot in (section.get("shots") or []))
+        for shot in section["shots"]
+        if shot["kind"] in TEXT_KINDS
+    )
     picture_frames = sum(
         int(shot["frames"]) for shot in shot_rows if shot["kind"] in PICTURE_KINDS
     )

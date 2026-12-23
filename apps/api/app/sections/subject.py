@@ -69,6 +69,45 @@ _STOP = frozenset(
 )
 
 
+# Family words before a first name: a form of address, not part of the name.
+_KIN = frozenset(
+    "uncle aunt auntie cousin brother sister grandpa grandma papa mama".split()
+)
+# First names that are also ordinary words: not trusted where a sentence starts.
+_ALSO_WORDS = frozenset(
+    "will mark may grace hope faith bill rose art chase drew grant frank rich miles pat "
+    "joy sue dawn guy jack rob".split()
+)
+
+
+def full_names(sentence: str, subject: dict[str, Any] | None) -> list[str]:
+    """The film's people a sentence mentions, by their full names.
+
+    "Idris" and "Uncle Denzel" are Idris Elba and Denzel Washington when the film names
+    them so. A part shared by two people of the film ("Herrman") points to neither.
+    """
+    people = [str(p) for p in (subject or {}).get("people") or [] if len(str(p).split()) >= 2]
+    owners: dict[str, set[str]] = {}
+    for person in people:
+        for part in person.split():
+            owners.setdefault(part.casefold(), set()).add(person)
+    found: list[tuple[int, str]] = []
+    for word in re.finditer(r"\b[A-Z][A-Za-z-]{2,}", sentence or ""):
+        part = word.group(0).casefold()
+        whole = [p for p in owners.get(part, ()) if p.casefold() in (sentence or "").casefold()]
+        who = whole or list(owners.get(part, ()))
+        if len(who) != 1:
+            continue
+        opens = not sentence[: word.start()].strip(" \"'\u201c\u2018") or bool(
+            re.search(r"[.!?]\W*$", sentence[: word.start()])
+        )
+        if opens and not whole and (part in _ALSO_WORDS or part in NOT_NAMES):
+            continue
+        if who[0] not in [name for _, name in found]:
+            found.append((word.start(), who[0]))
+    return [name for _, name in found]
+
+
 def clean_names(text: str) -> list[str]:
     """Proper names in a sentence: two or three capitalised words, none a function word.
 
@@ -81,6 +120,8 @@ def clean_names(text: str) -> list[str]:
             words = words[1:]
         while words and words[-1].casefold() in NOT_NAMES:
             words = words[:-1]
+        if len(words) == 2 and words[0].casefold() in _KIN:
+            continue  # "Uncle Denzel" is a nickname; no source record is filed under it
         if len(words) < 2:
             continue
         name = " ".join(words)
@@ -302,7 +343,8 @@ def queries_for(
     people = [str(p) for p in subject.get("people") or []]
     orgs = [str(p) for p in subject.get("organisations") or []]
     places = [str(p) for p in subject.get("places") or []]
-    said_names = clean_names(sentence)
+    said_names = full_names(sentence, subject)
+    said_names += [n for n in clean_names(sentence) if n not in said_names]
     said_places = clean_places(sentence)
     years = _YEAR.findall(sentence)
     era = subject.get("era") or []

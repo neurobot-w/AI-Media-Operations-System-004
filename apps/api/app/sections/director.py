@@ -66,8 +66,7 @@ WHY = {
     "versions": "the sentence sets one account against another",
     "name": "a person is introduced and no picture of them is on file",
     "statement": "a short line that carries the point; nothing real exists to show",
-    "atmosphere": "no picture of this moment exists; a drawn place holds the mood "
-    "instead of a text card",
+    "atmosphere": "a drawn place (films made before real pictures were reused)",
     "crowd": "the sentence counts people",
     "terrain": "the sentence is about land",
     "blocks": "the sentence compares amounts",
@@ -177,8 +176,8 @@ def film_brief(
             [
                 "real pictures full frame", "pictures with leader-line labels",
                 "node-link diagrams", "two-account comparisons", "flip clocks",
-                "struck-out pages", "maps and globes", "big figures", "drawn places with dust",
-                "3D scenes",
+                "struck-out pages", "maps and globes", "big figures",
+                "3D scenes where the story is set in one",
             ],
             INFERRED,
             "reading of the reference's contact sheet, not a measurement",
@@ -188,8 +187,9 @@ def film_brief(
         settings[key] = _tag(value, EDITED, "set by a person for this film")
     rules = [
         "A real, verified picture of the subject is always preferred to a graphic.",
-        "A sentence with nothing real to show gets a diagram or a drawn place, not its own "
-        "words typed on the screen.",
+        "A sentence with nothing real to show comes back to a picture the film already "
+        "showed, or a diagram of what it says; never a drawn room the story does not mention.",
+        "3D is used only when the sentence is set in that place.",
         "No generated likeness of a real person; no illustration poses as a real document.",
         "Camera, cut and sound follow the sentence: a hard cut on a short blunt line, a "
         "dissolve between pictures of one subject, a dip to black at a chapter change.",

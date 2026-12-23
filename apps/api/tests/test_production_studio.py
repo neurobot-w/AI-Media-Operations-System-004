@@ -274,7 +274,7 @@ async def test_an_added_clip_is_heard_with_its_own_sound(
     assert any(a["asset_id"] == f"your_material:{added['id']}" for a in shot["assets"])
     # The narrator is silent for the whole clip: no sentence overlaps it.
     a, b = shot["start_seconds"], shot["end_seconds"]
-    assert 7.0 <= b - a <= 10.5
+    assert 11.0 <= b - a <= 14.5  # the 12 second clip is heard whole
     spoken = current["audio_cues"]["narration"]["sentences"]
     before = next(s for s in spoken if s["index"] == sentence)
     assert before["end"] <= a + 0.01

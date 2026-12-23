@@ -366,7 +366,7 @@ def prepare_photo(
     black and white (``palette="mono"``); a black and white or tinted picture becomes
     the graded duotone print.
     """
-    from app.visual import footage
+    from app.visual import faces, footage
 
     try:
         with Image.open(path) as source:
@@ -374,14 +374,14 @@ def prepare_photo(
     except (OSError, ValueError):
         return None
     tall = original.height > original.width * 1.15
+    # A standing portrait cropped to a wide frame keeps the head, not the waistcoat.
+    at = faces.centering(path, box) or (0.5, 0.14 if tall else 0.35)
     if palette != "mono" and footage.is_colour(original):
-        fitted = ImageOps.fit(original, box, Image.LANCZOS, centering=(0.5, 0.14 if tall else 0.35))
+        fitted = ImageOps.fit(original, box, Image.LANCZOS, centering=at)
         return footage.colour_grade(fitted)
     image = ImageOps.autocontrast(original.convert("L"), cutoff=1)
     image = ImageEnhance.Contrast(image).enhance(1.2)
-    # A standing portrait cropped to a wide frame keeps the head, not the waistcoat.
-    tall = image.height > image.width * 1.15
-    image = ImageOps.fit(image, box, Image.LANCZOS, centering=(0.5, 0.14 if tall else 0.35))
+    image = ImageOps.fit(image, box, Image.LANCZOS, centering=at)
     return ImageOps.colorize(image, black=(9, 12, 20), white=(240, 236, 224), mid=(112, 122, 136))
 
 
@@ -1656,9 +1656,18 @@ _PEOPLE = re.compile(
     r"villagers|inhabitants|employees|adults|teenagers|Americans|Britons|everyone)\b",
     re.IGNORECASE,
 )
+# Drawn land and drawn crowds only where the sentence is set there: "on the island",
+# "across the desert". "A mountain of debt" and "thrilled fans" are neither.
 _LAND = re.compile(
-    r"\b(island|islands|volcano|volcanic|crater|mountains?|valley|coast(?:line)?|ocean|sea|"
-    r"desert|jungle|forest|glacier|ridge|caldera|landscape|plains?|cliffs?|shore)\b",
+    r"\b(?:in|into|on|onto|at|across|through|over|above|beneath|under|along|around|near|"
+    r"beyond|between|down|up|off|towards?)\s+(?:[\w'\u2019-]+\s+){0,2}?"
+    r"(?:islands?|volcano|crater|mountains?|valley|coast(?:line)?|ocean|sea|desert|jungle|"
+    r"forest|glacier|ridge|caldera|plains|cliffs?|shore)\b(?!\s+of\s+(?-i:[a-z]))",
+    re.IGNORECASE,
+)
+_CROWD = re.compile(
+    r"\b(?:crowds?|protest(?:er)?s|thousands of (?:people|workers|men|women|soldiers|fans))\s+"
+    r"(?:\w+\s+)?(?:gather|fill|pour|march|pack|lined|lining|storm|surround|flood)\w*",
     re.IGNORECASE,
 )
 
@@ -1882,35 +1891,24 @@ def plan_beats(
         signature_count[kind] = signature_count.get(kind, 0) + 1
         shown[f"kind:{kind}"] = shown.get(f"kind:{kind}", 0) + 1
 
-    def drawn_place(sentence: str) -> dict[str, Any]:
-        """A lit, drawn place for a sentence no picture exists for (never a text card)."""
-        last = ""
-        if "place:last" in shown:
-            last = cinema.PLACES[shown["place:last"] % len(cinema.PLACES)]
-        place = cinema.place_for(sentence, avoid=last)
-        shown["place:last"] = cinema.PLACES.index(place)
-        shown["place:count"] = shown.get("place:count", 0) + 1
-        return {"kind": "atmosphere", "place": place, "seed": shown["place:count"]}
-
-    def no_picture(sentence: str, names: list[str]) -> dict[str, Any]:
-        """What to show when nothing real exists: a diagram, a struck-out page, a drawn
-        place; a typed line only for a short sentence and never twice running."""
+    def no_picture(sentence: str, names: list[str]) -> dict[str, Any] | None:
+        """What to show when nothing real exists: a struck-out page for a sentence about
+        a record, else the line itself, once a scene. ``None`` keeps the shot before it on
+        screen. Never a drawn room or corridor: the story did not mention one."""
         recent = [b["kind"] for b in beats[-3:]]
         record = cinema.redacted_from(sentence, _keyword(sentence))
         if record and "redacted" not in recent and often("redacted", 1, 6):
             count("redacted")
             record["seed"] = shown.get("kind:redacted", 0)
             return record
-        if (
-            len(sentence) <= 90
-            and not {"statement", "name"} & set(recent)
-            and signature_count.get("text", 0) < 1
+        if not beats or (
+            not {"statement", "name"} & set(recent) and signature_count.get("text", 0) < 1
         ):
             signature_count["text"] = signature_count.get("text", 0) + 1
             if names and first_time(f"name:{names[0]}"):
                 return {"kind": "name", "text": names[0], "label": title[:60]}
             return {"kind": "statement", "text": sentence, "highlight": _keyword(sentence)}
-        return drawn_place(sentence)
+        return None
 
     used_images = 0
     mapped: set[str] = set()
@@ -1969,6 +1967,7 @@ def plan_beats(
             count("versions")
         elif (
             len(linked := cinema.linked_names(sentence, clean_names(sentence))) >= 2
+            and not images  # pictures of the people beat boxes with their names in
             and often("network", 1, 4)
             and first_time("network:" + "|".join(sorted(linked)))
         ):
@@ -1995,7 +1994,7 @@ def plan_beats(
         elif (
             wants("crowd")
             and _PEOPLE.search(sentence)
-            and (not figure or _scenery().crowd_ratio(sentence))
+            and (_scenery().crowd_ratio(sentence) or (not figure and _CROWD.search(sentence)))
         ):
             ratio = _scenery().crowd_ratio(sentence)
             beat = {
@@ -2017,7 +2016,8 @@ def plan_beats(
                 mapped.update(p["name"] for p in places[:1])
             signature_count["terrain"] = signature_count.get("terrain", 0) + 1
             shown["kind:terrain"] = shown.get("kind:terrain", 0) + 1
-        elif wants("blocks") and figure and not date:
+        elif wants("blocks") and len(_FIGURE.findall(sentence)) >= 2 and not date:
+            # Columns compare amounts; a single figure is shown as the figure.
             found = [m.group(0).strip() for m in _FIGURE.finditer(sentence)][:4]
             after = sentence.split(figure.group(0), 1)[-1].strip(" ,.")
             items = [{"value": f, "label": _figure_label(sentence, f)} for f in found]
@@ -2102,7 +2102,12 @@ def plan_beats(
             beats[-1]["_s"] = f"{beats[-1].get('_s', '')} {sentence}".strip()
             continue
         else:
-            beat = no_picture(sentence, names)
+            drawn = no_picture(sentence, names)
+            if drawn is None:
+                beats[-1]["_w"] += words
+                beats[-1]["_s"] = f"{beats[-1].get('_s', '')} {sentence}".strip()
+                continue
+            beat = drawn
         beat["_w"] = words
         beat["_s"] = sentence
         beats.append(beat)
@@ -2181,10 +2186,15 @@ def plan_beats(
                         "highlight": beat.get("highlight") or "",
                         "label": beat.get("source") or "On the record",
                     }
-                elif beat["kind"] != "atmosphere" and spoken:
-                    # A drawn place carries the rest of the sentence, not the sentence
-                    # typed out again.
-                    extra = drawn_place(spoken)
+                elif (
+                    beat["kind"] not in {"statement", "name", "quote"}
+                    and spoken
+                    and signature_count.get("text", 0) < 1
+                ):
+                    signature_count["text"] = signature_count.get("text", 0) + 1
+                    extra = {
+                        "kind": "statement", "text": spoken, "highlight": _keyword(spoken),
+                    }  # fmt: skip
                 elif person and signature_count.get("text", 0) < 1:
                     used_names.add(person)
                     signature_count["text"] = signature_count.get("text", 0) + 1

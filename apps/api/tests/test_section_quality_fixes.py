@@ -29,13 +29,12 @@ def test_text_cards_fold_into_the_neighbouring_picture() -> None:
     assert any(b.get("absorbed_text_card") for b in out)
 
 
-def test_cards_become_drawn_places_when_a_section_has_no_picture() -> None:
-    # The review film was 93 % text cards because a section with no picture kept them.
+def test_cards_never_become_drawn_places_when_a_section_has_no_picture() -> None:
+    # A drawn corridor stood in for a sentence about two actors meeting.
     beats = [_beat("statement", 48, text="One"), _beat("name", 48, text="Two")]
     out = storyboard.limit_text_cards(beats, 0.08)
     assert sum(b["_frames"] for b in out) == 96
-    assert all(b["kind"] == "atmosphere" for b in out)
-    assert out[0]["replaced_text_card"] is True
+    assert [b["kind"] for b in out] == ["statement", "name"]
 
 
 def test_remaining_cards_sit_on_the_nearest_picture() -> None:

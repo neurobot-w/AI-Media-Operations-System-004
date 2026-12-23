@@ -140,6 +140,14 @@ def verify_identity(required: list[str], record: str) -> tuple[str, str]:
     )
 
 
+def names_in(people: list[str], record: str) -> set[str]:
+    """Which of these people the source's record names in full."""
+    return {
+        n for n in people
+        if verify_identity([n], record)[0] == "identity_confirmed_by_source_record"
+    }  # fmt: skip
+
+
 MIN_TEXT_RELEVANCE = 0.15
 # After the reviewer said the pictures do not match the words.
 STRICT_TEXT_RELEVANCE = 0.3
@@ -577,7 +585,8 @@ class Sourcing:
         seen: set[tuple[str, str]] = set()
         unavailable: set[str] = set()
         searches: list[dict[str, Any]] = []
-        for query in need["queries"]:
+        people = [str(n) for n in need.get("identity_required") or []]
+        for position, query in enumerate(need["queries"]):
             images, down = await self._search_images(query, skip, need.get("source_pages"))
             videos, vdown = (
                 await self._search_video(query) if need.get("wants_footage") else ([], [])
@@ -601,7 +610,8 @@ class Sourcing:
                     or self._text(c, sentence) >= UNANCHORED_TEXT_RELEVANCE
                 )
             ]
-            if len(usable) >= 6:
+            # Two people named: both are looked for, not only the first.
+            if len(usable) >= 6 and not set(people) & set(need["queries"][position + 1 :]):
                 break
         for candidate in considered:
             candidate["asset_id"] = f"{candidate['provider']}:{candidate['external_id']}"[:120]
@@ -744,7 +754,21 @@ class Sourcing:
         selected: list[dict[str, Any]] = []
         wanted_pictures = int(need.get("pictures") or 1)
         have_video = False
-        for candidate in ranked:
+        waiting = list(ranked)
+        held_back: list[dict[str, Any]] = []
+        while waiting or held_back:
+            if not waiting:
+                waiting, held_back = held_back, []
+                people = []  # nobody new was found: a second picture of the first is fine
+            candidate = waiting.pop(0)
+            if len(people) > 1 and candidate["media_kind"] == "image":
+                shows = names_in(people, candidate["record"])
+                if shows and shows <= {
+                    n for s in selected if s["media_kind"] == "image"
+                    for n in names_in(people, s["record"])
+                }:  # fmt: skip
+                    held_back.append(candidate)
+                    continue
             pictures = sum(1 for s in selected if s["media_kind"] == "image")
             if candidate["media_kind"] == "video":
                 if have_video or not need.get("wants_footage"):
