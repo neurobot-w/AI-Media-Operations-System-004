@@ -105,6 +105,7 @@ def snapshot(
         "colour_votes": list(memory.get("colour_votes") or [0, 0]),
         "composed_count": int(memory.get("composed_count") or 0),
         "composed_pictures": list(memory.get("composed_pictures") or [])[-200:],
+        "film_pictures": list(memory.get("film_pictures") or []),
         "assets_in_section": [a["asset_id"] for a in assets if a.get("selected")],
         "unresolved": (
             ["A sentence is in progress: the next section opens on a straight cut."]
@@ -129,6 +130,7 @@ def opening_check(previous: dict[str, Any] | None, storyboard: dict[str, Any]) -
         for shot in storyboard["shots"]
         for a in shot["assets"]
         if a["asset_id"] in set(previous.get("used_assets") or [])
+        and not a.get("reused_from_film")  # brought back on purpose, never a mistake
     ]
     return {
         "applied": True,

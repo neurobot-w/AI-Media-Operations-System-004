@@ -29,6 +29,7 @@ from typing import Any
 
 from app.visual.browser_scenes import house
 from app.visual.browser_scenes.house import esc
+from app.visual.faces import css_position
 
 __all__ = ["THEMES", "Element", "chapter_card", "plan_run", "scene", "theme_for"]
 
@@ -167,7 +168,12 @@ def headline(text: str, highlight: str = "", kicker: str = "") -> Element:
 
 def person(name: str, role: str = "", picture: str = "") -> Element:
     size = 112 if len(name) <= 16 else 88 if len(name) <= 26 else 66
-    portrait = "<div class='portrait'><img data-asset='p'></div>" if picture else ""
+    portrait = (
+        f"<div class='portrait'><img data-asset='p' "
+        f"style='object-position:{css_position(picture, (400, 490))}'></div>"
+        if picture
+        else ""
+    )
     html = (
         f"<div class='card pad person{' with' if picture else ''}'>{portrait}"
         f"<div class='who'><div class='nm' style='font-size:{size}px'>{_w(name)}</div>"
@@ -374,7 +380,8 @@ def document(text: str, kind: str = "", dated: str = "") -> Element:
 def photo(picture: str, label: str = "", callout: str = "", wide: bool = False) -> Element:
     w, h = (1500, 845) if wide else (1220, 690)
     html = (
-        "<div class='print'><div class='plate'><img data-asset='p'></div><div class='scan'></div></div>"
+        "<div class='print'><div class='plate'><img data-asset='p' "
+        f"style='object-position:{css_position(picture, (w, h))}'></div><div class='scan'></div></div>"
         + (f"<div class='ptag'>{esc(label.upper()[:56])}</div>" if label else "")
         + (f"<div class='pco'><i></i><span>{esc(callout.upper()[:40])}</span></div>" if callout else "")
     )

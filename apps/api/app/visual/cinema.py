@@ -491,9 +491,10 @@ def countdown_ticks(beat: dict[str, Any]) -> list[float]:
 # --------------------------------------------------------------------------- redacted
 
 RECORD_WORDS = re.compile(
-    r"\b(files?|records?|reports?|paperwork|documents?|forms?|ledgers?|memos?|letters?|"
-    r"sealed|withheld|classified|redacted|unreported|never (?:filed|reported|recorded)|"
-    r"no (?:report|record|file)s?|case file|audit|subsid(?:y|ies)|payments?|cheques?|checks?)\b",
+    r"\b(sealed|withheld|classified|redacted|unreported|never (?:filed|reported|recorded)|"
+    r"no (?:report|record|file)s?|case files?|confidential|paperwork|ledgers?|memos?|audit|"
+    r"(?:the|a|an|its|his|her|their|official|police|court|internal|secret) "
+    r"(?:files?|records|reports?|documents?))\b",
     re.I,
 )
 
@@ -657,36 +658,6 @@ def notes_from_label(label: str) -> list[str]:
 # ------------------------------------------------------------------------- atmosphere
 
 PLACES = ("room", "corridor", "house", "desk", "street", "archive", "field", "courtroom")
-_PLACE_WORDS = {
-    "house": r"\b(home|house|household|famil(?:y|ies)|lived|neighbou?rs?|trailer|yard|kitchen|"
-    r"bedroom|basement|door)\b",
-    "corridor": r"\b(office|agency|department|hospital|school|prison|jail|clinic|institution|"
-    r"services|bureau|headquarters|ward|station)\b",
-    "desk": r"\b(files?|reports?|records?|paperwork|payments?|cheques?|checks?|money|dollars|"
-    r"subsid\w+|forms?|signed|ledger|audit|letter|phone|call(?:ed|s)?)\b",
-    "street": r"\b(street|road|town|city|drove|car|truck|highway|block|neighbou?rhood|corner|"
-    r"walked|bus)\b",
-    "archive": r"\b(archive|evidence|case|investigat\w+|detectives?|police|sheriff|years later|"
-    r"cold case|boxes|shelves)\b",
-    "field": r"\b(search(?:ed|es|ing)?|missing|vanish\w*|disappear\w*|river|woods|field|farm|"
-    r"lake|forest|buried|remains|creek|land)\b",
-    "courtroom": r"\b(court|judge|jury|trial|charged?|charges|guilty|plea(?:ded)?|sentenc\w+|"
-    r"prosecut\w+|verdict|lawyer|attorney)\b",
-}
-_PLACE_RE = {k: re.compile(v, re.I) for k, v in _PLACE_WORDS.items()}
-
-
-def place_for(sentence: str, avoid: str = "") -> str:
-    """The drawn place that fits a sentence; never the one just used."""
-    scores = {name: len(rx.findall(sentence)) for name, rx in _PLACE_RE.items()}
-    ranked = sorted(scores, key=lambda n: (-scores[n], PLACES.index(n)))
-    best = [n for n in ranked if scores[n] > 0 and n != avoid]
-    if best:
-        return best[0]
-    rest = [p for p in PLACES if p != avoid]
-    return rest[sum(ord(c) for c in sentence) % len(rest)]
-
-
 def _glow(size: tuple[int, int], box: tuple[float, float, float, float], strength: float,
           blur: float) -> Image.Image:  # fmt: skip
     small = (size[0] // 8, size[1] // 8)

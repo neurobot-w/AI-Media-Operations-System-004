@@ -30,6 +30,7 @@ from typing import Any
 
 from app.visual.browser_scenes import board, browser, house
 from app.visual.browser_scenes.house import _camera, _frame, _scene, _words, esc
+from app.visual.faces import css_position
 
 logger = logging.getLogger(__name__)
 
@@ -167,11 +168,11 @@ def year(*, value: str, text: str, label: str, ghost: str, accent: Any = None,
 
 
 def picture(*, label: str, callout: str = "", accent: Any = None, move: str = "slow_push",
-            framed: bool = False) -> dict[str, Any]:  # fmt: skip
+            framed: bool = False, position: str = "50% 30%") -> dict[str, Any]:  # fmt: skip
     """A real picture filling the frame with a slow camera move, a soft vignette and fine
     grain; its label in small mono type, and a callout drawn onto it when it has one.
     ``framed`` sets it as a print on the dark ground instead."""
-    plate = "<div class='plate'><img class='pic'></div>"
+    plate = f"<div class='plate'><img class='pic' style='object-position:{position}'></div>"
     body = (
         (f"<div class='vignette'></div><div class='print'>{plate}</div>" if framed else plate)
         + "<div class='shade'></div><div class='grain'></div>"
@@ -265,7 +266,8 @@ def scene_for(beat: dict[str, Any], *, label: str, number: int, accent: Any, cam
         labels = [str(x) for x in beat.get("labels") or [] if x]
         move = _PICTURE_MOVES[number % len(_PICTURE_MOVES)]
         return picture(label=labels[0] if labels else "", callout=str(beat.get("callout") or ""),
-                       accent=accent, move=move, framed=kind == "photo"), {"picture": images[0]}  # fmt: skip
+                       accent=accent, move=move, framed=kind == "photo",
+                       position=css_position(images[0], (1920, 1080))), {"picture": images[0]}  # fmt: skip
     return None
 
 

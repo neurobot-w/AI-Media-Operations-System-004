@@ -63,7 +63,7 @@ from app.sections.narration import (
 from app.sections.narration import spans as heard_spans
 from app.sections.sourcing import DEFAULT_POLICY, Sourcing
 from app.sections.sourcing import period_year as sourcing_period
-from app.sections.subject import film_subject
+from app.sections.subject import anchors, clean_names, film_subject
 from app.storytelling.story_shape import choose_shape, genre_look
 from app.visual import blender3d, origins, web_sources
 from app.visual.browser_scenes import board as browser_board
@@ -1874,9 +1874,14 @@ class SectionService:
             "composed_count": int((previous or {}).get("composed_count") or 0),
             "composed_pictures": list((previous or {}).get("composed_pictures") or []),
             "board_theme": str((previous or {}).get("board_theme") or ""),
+            "film_pictures": list((previous or {}).get("film_pictures") or []),
         }
         subject = dict(brief.get("film_subject") or {})
-        if not subject:
+        # Films started before nicknames were dropped may still list "Uncle Denzel".
+        subject["people"] = [
+            p for p in subject.get("people") or [] if len(str(p).split()) < 2 or clean_names(p)
+        ]
+        if not anchors(subject):
             # Productions started before the subject was recorded work it out now.
             subject = film_subject(title, [str(r.get("text") or "") for r in script])
         folder = self.version_folder(pid, index, version)
@@ -2047,6 +2052,10 @@ class SectionService:
                         "rate-limiting the shared address, then request a revision.",
                     }
                 )  # fmt: skip
+        # A sentence with no picture of its own comes back to one the film has shown.
+        considered += storyboard.reuse_film_pictures(
+            needs, chosen, memory["film_pictures"], exclude
+        )
         report("sourcing_assets", 1.0)
 
         # ---- generated assets: 3D where the storyboard asked for it
@@ -2197,6 +2206,10 @@ class SectionService:
                 if not choice:
                     continue
                 sentence = spoken[at]
+            if choice[0] == "network" and any(
+                c.get("selected") and c["media_kind"] == "image" for c in chosen.get(number, [])
+            ):
+                continue  # their pictures beat boxes with their names in
             seconds = float(need["seconds"]) * len(sentence.split()) / total_words
             if seconds < 3.0:
                 continue
@@ -2332,6 +2345,9 @@ class SectionService:
                 candidate["selected"] = False
                 candidate["rejected_reason"] = "Downloaded, but the cut had no room to show it."
         memory["used_assets"] = sorted(set(memory["used_assets"]) | shown_ids)
+        memory["film_pictures"] = storyboard.remember_film_pictures(
+            memory["film_pictures"], chosen, shown_ids
+        )
         report("generating_assets", 1.0)
 
         # ---- narration stem

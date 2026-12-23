@@ -109,7 +109,6 @@ def test_sentences_become_the_new_devices() -> None:
     )
     assert network and len(network["nodes"]) == 2
     assert cinema.redacted_from(SCRIPT[3])["kind"] == "redacted"
-    assert cinema.place_for("He lived in a mobile home.") in cinema.PLACES
 
 
 @pytest.mark.parametrize(
@@ -169,7 +168,8 @@ def test_a_scene_with_no_picture_is_not_a_run_of_text_cards() -> None:
     kinds = [b["kind"] for b in beats]
     text = sum(b["seconds"] for b in beats if b["kind"] in {"statement", "name", "quote"})
     assert text / sum(b["seconds"] for b in beats) <= 0.4
-    assert set(kinds) & {"atmosphere", "countdown", "versions", "redacted", "network"}
+    assert "atmosphere" not in kinds
+    assert set(kinds) & {"countdown", "versions", "redacted", "network"}
 
 
 # ---------------------------------------------------------------- director and scene plan
@@ -272,10 +272,11 @@ def test_the_scene_plan_is_validated_frame_for_frame() -> None:
 # ---------------------------------------------------------------- repair and the gate
 def test_the_plan_is_repaired_at_the_shot_at_fault() -> None:
     beats = [
-        {"kind": "number", "_frames": 48, "seconds": 2.0, "text": str(n)} for n in range(5)
+        {"kind": "number", "_frames": 48, "seconds": 2.0, "text": f"{n} people were there"}
+        for n in range(5)
     ]
     repairs = storyboard.repair_plan(beats)
-    assert [b["kind"] for b in beats][:4] == ["number", "number", "number", "atmosphere"]
+    assert [b["kind"] for b in beats][:4] == ["number", "number", "number", "statement"]
     assert repairs and repairs[0]["shot"] == 4 and repairs[0]["problem"] == "repeated_device"
     assert sum(b["_frames"] for b in beats) == 240  # no frame lost
     assert storyboard.interpret("vary the visual treatments")["vary"] is True

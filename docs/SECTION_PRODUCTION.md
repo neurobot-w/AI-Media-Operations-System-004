@@ -78,6 +78,10 @@ person is generated.
 
 ## 3D
 
+A 3D scene is planned only when the sentence is set in that place ("inside the factory",
+"across the desert"), when it links two far-apart places (globe), or when a reviewer asks
+for one. A word on its own ("raised capital", "the agency said") never triggers it.
+
 `app/visual/blender3d.py` drives a real Blender process (`blender -b -P blender_scene.py`) with six
 procedural templates: globe (real coastline data), terrain, city, factory, crowd (anonymous
 silhouettes) and historical environment. The render record (engine, Blender version, samples,
@@ -188,10 +192,16 @@ the section (`scene_spec_invalid`, cannot be acknowledged).
 | `countdown` | a sentence states a span of time |
 | `redacted` | a sentence is about a record; drawn page, labelled an illustration |
 | `annotated` | a verified picture whose source record names what is in it |
-| `atmosphere` | nothing real exists to show: a drawn, lit place with floating dust |
 
-A sentence with no picture becomes a diagram or a drawn place, not its own words on a
-card. At most one short statement or name card per scene.
+A sentence with no picture of its own, in order: a diagram of what it says, a picture the
+film already showed (a sentence about a person only gets that person's picture), the line
+itself once per scene, or the previous shot held longer. Drawn rooms and corridors
+(`atmosphere`) are never planned; the renderer remains for films already made. A section
+with no picture at all carries the `no_picture_found` warning.
+
+People are searched by the full names the film uses ("Uncle Denzel" is Denzel Washington);
+when a sentence names two, a picture of each is looked for. A picture never stands under a
+sentence about somebody else. Crops are placed on the face when one is found (`visual/faces.py`).
 
 **Repair.** Before rendering, the plan is repaired at the shot at fault (a text card
 over the limit, a device four times in a row) and the repair is listed in the Quality

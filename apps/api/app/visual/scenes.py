@@ -18,6 +18,7 @@ from typing import Any
 import numpy as np
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
 
+from app.visual import faces
 from app.visual import origins as o
 
 PAPER = (236, 232, 222)
@@ -239,6 +240,11 @@ def draw_collage(scene: Any, frame: Image.Image, beat: dict[str, Any], t: float)
     left, top = (back.width - w) * 0.35, (back.height - h) * 0.45
     shot = back.resize((o.WIDTH, o.HEIGHT), Image.BILINEAR, box=(left, top, left + w, top + h))
     slide = _ease((t - 0.35) / 0.7)
+    # The paper covers the right half: the picture moves left so its face stays clear.
+    face = faces.face_x(images[0], (o.WIDTH, o.HEIGHT))
+    if face is not None and len(images) > 1:
+        away = int(o.WIDTH * min(0.45, max(0.0, face - 0.24)) * slide * slide)
+        shot.paste(shot.crop((away, 0, o.WIDTH, o.HEIGHT)), (0, 0))
     shot = ImageEnhance.Brightness(shot).enhance(1.0 - 0.3 * slide)
     canvas = shot.convert("RGBA")
     # The paper: a tall sheet torn down its left edge, sliding in from the right.
